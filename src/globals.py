@@ -7,7 +7,8 @@ from .tracker_manager import TrackerManager
 from .trackers import azure as _azure_tracker  # noqa: F401
 from .trackers import jira as _jira_tracker  # noqa: F401
 from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_key
-from .trackers.process import categories, guess_category, is_open
+from .trackers.process import (categories, combined_column, first_state, guess_category,
+                                is_open)
 from collections import defaultdict
 from dataclasses import dataclass
 import asyncio
@@ -351,6 +352,35 @@ class TrackerEngine:
         Resolved)."""
         return pd.Series([is_open(s, c) for s, c in zip(df["state"], categories(df))],
                          index=df.index, dtype=bool)
+
+    def combined_columns(self, df: pd.DataFrame) -> pd.Series:
+        """Each item's column on the combined Board — To do or In progress by
+        the state category its own project's process gave it
+        (process.combined_column); None where it is not open."""
+        return pd.Series([combined_column(s, c) for s, c in zip(df["state"], categories(df))],
+                         index=df.index, dtype=object)
+
+    def combined_types(self) -> tuple:
+        """The combined Board's type chips: every board's types, leaf-first —
+        each at the lowest level any project has it (Task, Bug, User Story,
+        Issue, …)."""
+        depth: dict = {}
+        for _, customer, project in self.boards():
+            for d, types in enumerate(reversed(self.levels(customer, project))):
+                for t in types:
+                    depth[t] = min(depth.get(t, d), d)
+        return tuple(sorted(depth, key=depth.get))
+
+    def first_state(self, customer_name: str, project: str | None, wtype: str,
+                    category: str) -> str | None:
+        """The state a card dropped in `category`'s column of the combined
+        Board gets: that category's first for its type in its own project's
+        process — by the tracker's state names where there is none (Jira).
+        May do one blocking HTTP call (state_options) — call via to_thread
+        from async code."""
+        process = self.process(customer_name, project)
+        options = () if process is not None else self.state_options(customer_name, project, wtype)
+        return first_state(process, wtype, category, options)
 
     def get_work_item_options(self, customer_name: str | None = None,
                               project: str | None = None):

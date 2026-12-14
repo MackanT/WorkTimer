@@ -51,6 +51,33 @@ def is_open(state, category) -> bool:
     return category in (None, PROPOSED, IN_PROGRESS)
 
 
+# The combined Board's columns (6.4.0, D31): the state categories every
+# process shares — Done hidden, as on every board.
+TO_DO_COLUMN, IN_PROGRESS_COLUMN = "To do", "In progress"
+COMBINED_COLUMNS = {TO_DO_COLUMN: PROPOSED, IN_PROGRESS_COLUMN: IN_PROGRESS}
+
+
+def combined_column(state, category) -> str | None:
+    """An item's column on the combined Board: To do when not started, In
+    progress once started (a state of unknown category too) — None when it
+    is not open (is_open: finished, removed or Resolved)."""
+    if not is_open(state, category):
+        return None
+    return TO_DO_COLUMN if category == PROPOSED else IN_PROGRESS_COLUMN
+
+
+def first_state(process, wtype, category, options=()) -> str | None:
+    """The first state of `category` for `wtype` in workflow order — the
+    state a card dropped in that category's column gets. From the process;
+    without one (Jira), or where it has no states for the type, the first of
+    `options` (the tracker's state names) whose name says that category.
+    None when there is none."""
+    states = process.states.get(wtype) if process is not None else None
+    if states:
+        return next((s for s, c in states.items() if c == category), None)
+    return next((s for s in options if guess_category(s) == category), None)
+
+
 @dataclass(frozen=True)
 class Level:
     name: str            # the backlog's name, also its board's (e.g. Stories)
