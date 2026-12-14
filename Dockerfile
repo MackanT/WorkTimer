@@ -20,17 +20,31 @@ RUN apt-get update \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
-# Install dependencies
+# The user the app runs as (USER below). uid/gid 1000: the server's data-pg/,
+# mounted at /app/data, is owned by 1000:1000 to match (docs/staging.md).
+RUN groupadd --gid 1000 worktimer \
+ && useradd --uid 1000 --gid worktimer --create-home --shell /usr/sbin/nologin worktimer
+
+# Install dependencies, as root. Each step hands what it wrote to the app's
+# user in the same layer: a chown in a later layer would copy the whole .venv
+# into that layer again.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project
+    uv sync --locked --no-install-project \
+ && chown -R worktimer:worktimer /app/.venv
 
-ADD . /app
+ADD --chown=worktimer:worktimer . /app
 
+# -h: .venv/bin/python is a link to the system Python, which stays root's.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked
+    uv sync --locked \
+ && find /app \( ! -user worktimer -o ! -group worktimer \) -exec chown -h worktimer:worktimer {} +
+
+USER worktimer
 
 EXPOSE 8080
 
-ENTRYPOINT ["uv", "run", "-m", "main"]
+# --no-sync: start-up runs the environment built above as it is, and never
+# tries to sync it again.
+ENTRYPOINT ["uv", "run", "--no-sync", "-m", "main"]

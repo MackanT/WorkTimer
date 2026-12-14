@@ -46,6 +46,9 @@ WORKTIMER_READONLY_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')
 PG_APP_PORT=8080
 EOF
 
+# The app runs as uid 1000, not root: its data folder must be that user's
+install -d -o 1000 -g 1000 data-pg
+
 scripts/staging.sh up       # build, migrate, start app + backups
 ```
 
@@ -54,6 +57,27 @@ Then, on your PC: `ssh worktimer` (keeps the tunnel open) and browse
 
 Recommended in the Hetzner console: a **Cloud Firewall** allowing inbound
 port 22 only (the server listens on nothing else anyway).
+
+Once the app has started, save its token key in your password manager
+(below, under Backups).
+
+## Once: the first update where the app is not root (6.4.0)
+
+From 6.4.0 the app runs as the user `worktimer` (uid/gid 1000) instead of
+root, but everything it wrote into `data-pg/` until then is root's: the token
+key, notes, settings and saved preferences. Hand the folder over once, with
+the app stopped so nothing new is written meanwhile, then update as usual:
+
+```bash
+cd /opt/worktimer
+docker compose --profile postgres stop worktimer-pg
+sudo chown -R 1000:1000 data-pg
+scripts/staging.sh up
+```
+
+Skipped, the app can't read the token key or write notes, settings and
+saved preferences. Only `data-pg/` needs it: the database is a Docker
+volume, and the backup service still runs as root.
 
 ## Every week: import and compare
 
@@ -129,6 +153,12 @@ not live only on it:
   server**: before deleting it, turn the one to keep into a snapshot.
   A manual snapshot (kept until deleted, about a cent per GB and month) is
   worth taking before big changes.
+- **The token key** (`data-pg/.pat_key`, the key to everyone's tracker
+  tokens): you keep it in your password manager —
+  `ssh worktimer cat /opt/worktimer/data-pg/.pat_key` shows it. It is never
+  pulled with the backups: they land in OneDrive next to the dumps, and a
+  dump together with its key opens every tracker token. It doesn't change
+  once the app has made it, so one copy is enough.
 - **Copies on your PC:** from the WorkTimer checkout,
 
   ```powershell
@@ -151,7 +181,7 @@ not live only on it:
 | `backups-pg/` | 14 days | the database and the files |
 | `backups-pg/` inside the oldest Hetzner image | about 3 weeks | the same, via a temporary server made from the image |
 | `backups-pg/monthly/` | 12 months, one per month | the same |
-| The copies on your PC | as long as they are kept | the same, but no token key |
+| The copies on your PC | as long as they are kept | the same; the token key is in your password manager |
 
 A mistake found late is usually one user's: rather than roll everyone back,
 restore an older dump into a scratch database, copy that user's missing rows
@@ -173,6 +203,7 @@ docker compose --profile postgres stop worktimer-pg
 docker compose --profile postgres run --rm backup \
   pg_restore --clean --if-exists -d worktimer /backups/worktimer_<stamp>.dump
 tar -xzf backups-pg/files_<stamp>.tar.gz -C data-pg   # the files too, if needed
+chown -R 1000:1000 data-pg   # the app's user; archives from before 6.4.0 hold root's files
 docker compose --profile postgres start worktimer-pg
 ```
 
@@ -183,10 +214,13 @@ newer ones stay.
 From a copy on your PC (the server lost): set a new server up as above
 (`staging.sh up`), `scp` the dump and the file archive into its
 `/opt/worktimer/backups-pg/`, then restore the same way. The token key is
-not in the copies: everyone enters their tracker tokens again, and saved
-preferences start over. Checked 2026-09-29: a dump restored into a scratch
-database held every entry, customer, work item, tracker token and security
-rule of the live one at dump time.
+not in the copies: while the app is stopped for the restore, put the one
+from your password manager into `data-pg/.pat_key` (`chown 1000:1000`,
+`chmod 600`) and the tracker tokens work again — without it everyone enters
+their tokens again. Saved preferences start over either way. Checked
+2026-09-29: a dump restored into a scratch database held every entry,
+customer, work item, tracker token and security rule of the live one at
+dump time.
 
 ## Monitoring
 

@@ -57,7 +57,7 @@ case "${1:-}" in
             echo "snapshot: $(stat -c %y "$file" | cut -d. -f1)"
         } > "$report"
         set +e
-        "${compose[@]}" exec -T worktimer-pg uv run -m src.importer \
+        "${compose[@]}" exec -T worktimer-pg uv run --no-sync -m src.importer \
             /app/data/import/worktimer.db --replace --check-reports "${tokens[@]}" 2>&1 | tee -a "$report"
         status=${PIPESTATUS[0]}
         set -e

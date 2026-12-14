@@ -52,7 +52,7 @@ services:
   migrate:
     image: worktimer-app:pg
     profiles: ["postgres"]
-    entrypoint: ["uv", "run", "-m", "src.migrator"]
+    entrypoint: ["uv", "run", "--no-sync", "-m", "src.migrator"]
     environment:
       - DATABASE_URL_ADMIN=postgresql://postgres:${POSTGRES_PASSWORD:-worktimer-dev}@postgres:5432/worktimer
       - WORKTIMER_APP_PASSWORD=${WORKTIMER_APP_PASSWORD:-worktimer-app-dev}
@@ -142,8 +142,10 @@ services:
   # (http://worktimer-pg:8080) — nothing new listens on the server, and every
   # request has passed the Access login first. The tunnel's public hostname
   # and target are set in the Cloudflare dashboard.
+  # Pinned to a release (not :latest), so an update arrives only when this
+  # line changes; CLOUDFLARED_IMAGE in .env overrides it.
   cloudflared:
-    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:2026.12.0}
     profiles: ["hosted"]
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
