@@ -5,30 +5,68 @@ timestamps all read the time through here, so the move to UTC storage with
 per-user local display (docs/v6_plan.md §4) is a change to this module and its
 callers' intent — not a hunt through the codebase.
 
-Both functions currently return exactly what the standard library does: the
-server's local time, naive. Technical timing — cache ages, retry cooldowns,
-unique filenames, the 2 AM sync scheduler — deliberately keeps using the
-standard library directly, because in v6 "local" becomes the *user's*
-timezone, which is the wrong clock for server housekeeping.
+Each user has a time zone (``users.timezone``, 6.4.0). Calendar code passes it
+in explicitly — ``clock.now_local(core.timezone)`` — and gets that zone's
+wall-clock time, naive. There is no global or context variable holding a zone
+(spec D23). Called without a zone, both functions still return the server's
+local time, as before. Technical timing — cache ages, retry cooldowns, unique
+filenames, the 2 AM sync scheduler — deliberately keeps using the standard
+library directly: "local" is the *user's* zone, which is the wrong clock for
+server housekeeping.
 
 Call as ``clock.now_local()`` (module attribute), so tests can freeze time by
 patching one name.
 """
 
 from datetime import date, datetime, tzinfo
+from functools import cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+
+# A new user's zone — the users.timezone column's default (migration 0001).
+DEFAULT_ZONE = "Europe/Stockholm"
+
+# The IANA regions a user picks a zone from; the old aliases outside them
+# (US/Eastern, Etc/GMT+5, EST5EDT, …) are left out of the list.
+_REGIONS = frozenset({"Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic",
+                      "Australia", "Europe", "Indian", "Pacific"})
 
 
-def now_local() -> datetime:
-    """The current local date and time (naive, server clock)."""
-    return datetime.now()
+def now_local(zone: tzinfo | None = None) -> datetime:
+    """The current local date and time, naive: the wall-clock time in `zone`
+    (the user's), or the server's clock without one."""
+    if zone is None:
+        return datetime.now()
+    return now_in(zone)
 
 
-def today_local() -> date:
-    """The current local date (server clock)."""
-    return date.today()
+def today_local(zone: tzinfo | None = None) -> date:
+    """The current local date: the date in `zone` (the user's), or the
+    server's without one."""
+    if zone is None:
+        return date.today()
+    return now_in(zone).date()
 
 
 def now_in(tz: tzinfo) -> datetime:
     """The current wall-clock time in `tz`, naive — "now" on the calendar of a
     user whose timezone is known (v6: users.timezone)."""
     return datetime.now(tz).replace(tzinfo=None)
+
+
+@cache
+def zone_names() -> tuple[str, ...]:
+    """The time zones a user can pick, sorted: every IANA Region/City zone,
+    and UTC."""
+    return tuple(sorted(name for name in available_timezones()
+                        if name.split("/", 1)[0] in _REGIONS)) + ("UTC",)
+
+
+def user_zone(name) -> ZoneInfo:
+    """`name` as a zone a user can have; ValueError for anything else — an
+    unknown name, or one outside zone_names()."""
+    if not isinstance(name, str) or name not in zone_names():
+        raise ValueError(f"'{name}' is not a time zone (pick one like Europe/Stockholm)")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"'{name}' is not a time zone (pick one like Europe/Stockholm)") from None

@@ -5,7 +5,7 @@ Toolbar-tab layout (the app's standard idiom) with four sections:
   - DevOps  (sync controls + per-customer contacts/assignees)
   - Tags    (work-item tag table + add/edit dialog)
   - Theme   (colour pickers for the app palette)
-  - Data    (database backup, time & billing defaults, about/version)
+  - Data    (database backup, time zone, time & billing defaults, about/version)
 
 Each section renders as cards with a consistent accent header; per-section
 actions (Add / Reset / Save) live inside the section they affect.
@@ -426,6 +426,45 @@ def _render_import_card(core) -> None:
         import_button.on_click(_do_import)
         ui.upload(on_upload=_on_upload, auto_upload=True, max_file_size=IMPORT_MAX_BYTES,
                   label="Choose a file").props('accept=".db,.gz,.zip" flat bordered').classes("w-full")
+
+
+async def _render_timezone_card(core) -> None:
+    """The user's time zone (users.timezone): the day "today" is and the date
+    a new entry gets. Saved as soon as it is picked; this tab uses it at once."""
+    muted = UI_STYLES.get_layout_classes("muted_text")
+    try:
+        names = await core.query_engine.function_db("get_timezone_names")
+    except Exception as ex:
+        core.logger.error(f"Loading the time zones failed: {ex}")
+        names = []
+    current = core.timezone.key
+    if current not in names:
+        names = [current, *names]  # set outside the app — still shown as is
+
+    with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
+        ui.label("Time zone").classes(
+            f"text-sm font-semibold text-{core.theme.get('accent')}"
+        )
+        ui.label(
+            "Your dates follow this zone: what \"today\" is and which day a new "
+            "entry belongs to. Changing it doesn't move existing entries — they "
+            "keep their dates."
+        ).classes("text-xs " + muted + " mb-2")
+
+        async def _on_zone(e):
+            if not e.value or e.value == core.timezone.key:
+                return
+            try:
+                zone = await core.set_timezone(e.value)
+                ui.notify(f"Time zone set to {zone.key}", type="positive")
+            except Exception as ex:
+                core.logger.error(f"Saving the time zone failed: {ex}")
+                ui.notify(f"Save failed: {ex}", type="negative")
+                zone_in.value = core.timezone.key
+
+        zone_in = ui.select(
+            names, value=current, label="Time zone", with_input=True, on_change=_on_zone,
+        ).props("dense outlined options-dense").classes("w-72")
 
 
 def _render_time_settings_card(core) -> None:
@@ -1715,5 +1754,6 @@ async def settings_page(tab: str = None):
                     _render_backup_card(core)
                     _render_import_card(core)
                     render_excel_import_card(core)
+                    await _render_timezone_card(core)
                     _render_time_settings_card(core)
                     await _render_about_card(core)

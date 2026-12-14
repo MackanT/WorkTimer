@@ -104,7 +104,7 @@ def test_the_guard_recognises_the_sql_that_used_to_live_in_pages():
 #
 # Anything on the user's calendar reads the time through src/clock.py. The
 # exceptions are technical timing, where the *server's* clock is the right one
-# (in v6 "local" becomes the user's timezone) — allowed per enclosing
+# ("local" is the user's time zone, users.timezone) — allowed per enclosing
 # function, so unrelated edits don't break the list. Epoch timers
 # (time.time(): retry cooldowns, unique filenames) aren't calendar reads and
 # aren't scanned.
@@ -162,6 +162,34 @@ def test_calendar_time_is_read_through_src_clock():
         "function to TECHNICAL_CLOCK_READS with a reason):\n" + "\n".join(offenders))
     stale = set(TECHNICAL_CLOCK_READS) - seen
     assert not stale, f"allowlist entries with no clock read left: {sorted(stale)}"
+
+
+# ── the user's zone is passed, never ambient (6.4.0, spec D23) ──────────────
+#
+# Calendar code gets the user's zone as an argument (core.timezone, passed
+# down): clock.py takes it as a parameter and keeps none of its own, and no
+# context variable carries one.
+
+
+def test_the_users_zone_is_passed_explicitly():
+    clock_tree = ast.parse((SRC / "clock.py").read_text(encoding="utf-8"))
+    params = {f.name: [a.arg for a in f.args.args] for f in clock_tree.body
+              if isinstance(f, ast.FunctionDef)}
+    assert params["now_local"] == ["zone"] and params["today_local"] == ["zone"]
+    assert not any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(clock_tree)), (
+        "src/clock.py must not keep a zone of its own")
+
+    offenders = []
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = ([a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                     if isinstance(node, (ast.Import, ast.ImportFrom)) else
+                     [node.attr] if isinstance(node, ast.Attribute) else
+                     [node.id] if isinstance(node, ast.Name) else [])
+            if any(n.split(".")[0] in ("contextvars", "ContextVar") for n in names):
+                offenders.append(f"{path.relative_to(SRC.parent)}:{node.lineno}")
+    assert not offenders, (
+        "Pass the user's zone down explicitly, not in a context variable:\n" + "\n".join(offenders))
 
 
 # ── one place sets the transaction's user (v6 phase 1.4) ────────────────────

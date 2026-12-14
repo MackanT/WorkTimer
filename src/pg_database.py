@@ -220,6 +220,7 @@ class PgDatabase:
         # pat_crypto keeps the Fernet key (.pat_key) beside "the database
         # file"; for Postgres that is secrets_dir — data/, as in 5.x.
         self.db_file = os.path.join(secrets_dir, "postgres")
+        self._timezone_names: list[str] | None = None  # get_timezone_names()
 
     # ── plumbing ────────────────────────────────────────────────────────────
 
@@ -274,6 +275,38 @@ class PgDatabase:
     def execute_query(self, query: str, params=None) -> None:
         with self._tx() as conn:
             conn.execute(query, params)
+
+    # ── the user's time zone (6.4.0, D21) ───────────────────────────────────
+
+    def get_timezone_names(self) -> list[str]:
+        """The zones a user can pick: clock.zone_names() that this Postgres
+        knows too — a newer Debian moved old aliases such as Asia/Calcutta to
+        tzdata-legacy, which Python may still list. Read once per instance."""
+        if self._timezone_names is None:
+            with self._tx() as conn:
+                known = {row[0] for row in conn.execute("select name from pg_timezone_names")}
+            self._timezone_names = [name for name in clock.zone_names() if name in known]
+        return list(self._timezone_names)
+
+    def get_user_timezone(self) -> str:
+        """The signed-in user's time zone, an IANA name (users.timezone)."""
+        with self._tx() as conn:
+            return self._one(conn, "select timezone from users where key_user = app_user()")
+
+    def set_user_timezone(self, name: str) -> str:
+        """Set the signed-in user's time zone; returns its name. ValueError for
+        a zone the app doesn't offer, before the database is reached, and for
+        one this Postgres doesn't know (every local time would fail on it).
+        Existing entries keep their dates: fk_date is stored, not derived."""
+        zone = clock.user_zone(name)
+        with self._tx() as conn:
+            if not self._one(conn, "select exists (select from pg_timezone_names where name = %s)",
+                             (zone.key,)):
+                raise ValueError(f"The database does not know the time zone '{zone.key}'")
+            if conn.execute("update users set timezone = %s where key_user = app_user()",
+                            (zone.key,)).rowcount != 1:
+                raise ValueError("No signed-in user to set the time zone for")
+        return zone.key
 
     # ── time entries: the one write path ────────────────────────────────────
 

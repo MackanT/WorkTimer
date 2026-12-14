@@ -2,7 +2,7 @@ import asyncio
 import logging
 from .. import clock
 
-from nicegui import ui, app
+from nicegui import app, context, ui
 from . import (
     time_tracking_page,
     log_page,
@@ -141,6 +141,21 @@ document.addEventListener('keydown', function (e) {
 """
 
 
+# The browser's own time zone, an IANA name such as "Europe/London".
+BROWSER_ZONE_JS = "Intl.DateTimeFormat().resolvedOptions().timeZone"
+# app.storage.user (under the user's key): the browser zones the user chose to
+# keep their own zone in — no notice in those again.
+ZONE_KEPT_PREF = "timezone_kept_for"
+
+
+def offer_browser_zone(user_zone: str, browser_zone, kept, offered) -> bool:
+    """Whether the shell offers to switch to the browser's zone: the browser
+    reports a zone the user could pick (`offered`), it isn't the user's own,
+    and the user hasn't chosen "Keep" while in it (`kept`)."""
+    return (isinstance(browser_zone, str) and browser_zone != user_zone
+            and browser_zone not in (kept or ()) and browser_zone in offered)
+
+
 def _render_signed_out() -> None:
     with ui.column().classes("w-full items-center justify-center").style("height: 80vh;"):
         ui.icon("lock", size="xl").classes("text-grey-6")
@@ -260,12 +275,70 @@ async def _setup_spa_shell() -> bool:
 
         asyncio.create_task(_maybe_show_post_update_news())
 
+        # Time-zone notice — when the browser is in another zone than the
+        # user's (users.timezone), offer to switch; "Keep" is remembered for
+        # that browser zone. The browser answers only once it is connected.
+        client = context.client
+        _zone_notice_host = ui.element("div").classes("hidden")
+
+        def _show_zone_notice(browser_zone: str):
+            user_zone = core.timezone.key
+            kept_key = pref_key(core.user_key, ZONE_KEPT_PREF)
+            with _zone_notice_host, ui.dialog().props("seamless position=bottom") as dlg, \
+                    ui.card().classes("rounded-lg"):
+
+                async def _use():
+                    try:
+                        zone = await core.set_timezone(browser_zone)
+                        ui.notify(f"Time zone set to {zone.key} — existing entries keep "
+                                  "their dates", type="positive")
+                    except Exception as ex:
+                        core.logger.error(f"Switching the time zone failed: {ex}")
+                        ui.notify(f"Could not switch the time zone: {ex}", type="negative")
+                    dlg.close()
+
+                def _keep():
+                    kept = list(app.storage.user.get(kept_key) or [])
+                    app.storage.user[kept_key] = [*kept, browser_zone]
+                    dlg.close()
+
+                with ui.row().classes("items-center gap-3 no-wrap"):
+                    ui.icon("schedule", size="sm").classes("text-amber-400")
+                    ui.label(f"Your browser is in {browser_zone}, but your dates follow "
+                             f"{user_zone}.").classes("text-sm")
+                    ui.button(f"Use {browser_zone}", on_click=_use).props(
+                        "color=primary dense no-caps")
+                    ui.button(f"Keep {user_zone}", on_click=_keep).props(
+                        "flat dense no-caps color=grey-5")
+            dlg.on("hide", lambda: dlg.delete())  # shell-lived — don't accumulate
+            dlg.open()
+
+        zone_checked = []  # once per tab — connect handlers run on reconnects too
+
+        async def _check_browser_zone():
+            if zone_checked:
+                return
+            zone_checked.append(True)
+            try:
+                browser_zone = await client.run_javascript(BROWSER_ZONE_JS, timeout=3.0)
+                kept = app.storage.user.get(pref_key(core.user_key, ZONE_KEPT_PREF))
+                offered = await core.query_engine.function_db("get_timezone_names")
+                if offer_browser_zone(core.timezone.key, browser_zone, kept, offered):
+                    _show_zone_notice(browser_zone)
+            except Exception as ex:  # no answer from the browser: no notice
+                core.logger.debug(f"No time-zone check: {ex!r}")
+
+        # On connect, not client.connected(): awaiting that here would send
+        # the page before the shell is built.
+        client.on_connect(_check_browser_zone)
+
         # Tracker-token expiry warning — once per browser per day: a tracker
         # whose token_expires date is within 30 days (or past) raises a toast,
         # so an expiring PAT / API token gets renewed before sync silently
         # starts failing. The date is set on the tracker (Data Input →
         # Trackers); trackers without one are never nagged about.
-        _today_str = str(clock.today_local())
+        _today = clock.today_local(core.timezone)  # the user's "today"
+        _today_str = str(_today)
         if app.storage.user.get(pref_key(core.user_key, "token_expiry_notified")) != _today_str:
 
             async def _check_token_expiry():
@@ -275,7 +348,7 @@ async def _setup_spa_shell() -> bool:
                     df = await core.query_engine.function_db("get_tracker_expiries")
                     notified = False
                     for _, r in df.iterrows():
-                        lvl = token_expiry_level(r["token_expires"])
+                        lvl = token_expiry_level(r["token_expires"], _today)
                         if lvl is None or lvl[0] == "ok":
                             continue
                         level, days = lvl

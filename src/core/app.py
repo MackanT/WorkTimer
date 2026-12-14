@@ -10,8 +10,11 @@ from collections import deque
 from typing import Optional, Dict
 
 import asyncio
+from zoneinfo import ZoneInfo
+
 from nicegui import app, ui
 
+from .. import clock
 from ..auth import AuthError
 from ..config import ConfigLoader
 from ..pg_connection import LOCAL_USER
@@ -78,6 +81,10 @@ class AppCore:
         self._tracker_initialized = False
         self._tracker_last_attempt = 0
         self._tracker_no_customers = False
+
+        # The user's time zone (users.timezone) — read at engine start; until
+        # then the default. Calendar code gets it passed down (spec D23).
+        self.timezone = ZoneInfo(clock.DEFAULT_ZONE)
 
         self.logger.info("AppCore initialized")
 
@@ -227,6 +234,7 @@ class AppCore:
             )
             await self.query_engine.refresh()
             self.logger.info("Query engine initialized")
+            self.timezone = await self._load_timezone()
 
             self._initialized = True
             self.logger.info("Local engines initialized successfully")
@@ -235,6 +243,23 @@ class AppCore:
             self.logger.error(f"Failed to initialize local engines: {e}")
             self.event_bus.notify(f"Initialization failed: {e}", type_="negative")
             raise
+
+    async def _load_timezone(self) -> ZoneInfo:
+        """The user's stored zone; the default when Python doesn't know it."""
+        name = await self.query_engine.function_db("get_user_timezone")
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            self.logger.warning(f"Unknown time zone '{name}' — using {clock.DEFAULT_ZONE}")
+            return ZoneInfo(clock.DEFAULT_ZONE)
+
+    async def set_timezone(self, name: str) -> ZoneInfo:
+        """Save `name` as the user's time zone and use it in this tab from now
+        on (their other open tabs pick it up on their next load). ValueError
+        for a zone the user can't have; nothing changes then."""
+        self.timezone = ZoneInfo(await self.query_engine.function_db("set_user_timezone", name))
+        self.logger.info(f"Time zone set to {self.timezone.key}")
+        return self.timezone
 
     async def initialize_trackers(self):
         """
