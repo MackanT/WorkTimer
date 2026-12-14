@@ -15,12 +15,13 @@ The rules (§8):
 * Times: 5.x stores naive local times; they get the user's zone and become
   UTC. In the repeated autumn hour the first occurrence is taken (an entry
   that would then end before it starts ends in the second one); a time in
-  the skipped spring hour is read as standard time. Tasks' timestamps were
-  UTC already (SQLite's current_timestamp).
+  the skipped spring hour is read as standard time.
 * An entry's day is its start's local date — 5.x also cached it (date_key),
   and a start edited later could leave that stale.
 * ``git_id = 0`` ("no work item") becomes NULL.
 * Tracker tokens the importing server can't read are left out — re-enter them.
+* To-do tasks are left out: WorkTimer no longer has them (src/importer.py
+  says how many).
 
 Anything the v6 schema would refuse is a *problem*: the import stops with a
 list of what to fix in 5.x (its query editor can write). Nothing is guessed.
@@ -44,7 +45,7 @@ from .pat_crypto import decrypt_pat
 
 SQLITE_HEADER = b"SQLite format 3\x00"
 EXPORT_TABLES = ("trackers", "customers", "customer_wages", "projects", "bonuses",
-                 "time_entries", "tasks", "saved_queries", "work_items")
+                 "time_entries", "saved_queries", "work_items")
 
 
 @dataclass
@@ -148,10 +149,6 @@ def transform(tables: dict, zone: str) -> V5Import:
     def local_iso(value) -> str | None:
         stamp = _naive(value)
         return utc(stamp).isoformat() if stamp else None
-
-    def utc_iso(value) -> str | None:  # values 5.x wrote with current_timestamp
-        stamp = _naive(value)
-        return stamp.replace(tzinfo=timezone.utc).isoformat() if stamp else None
 
     # ── trackers ──
     tracker_keys = set()
@@ -339,39 +336,6 @@ def transform(tables: dict, zone: str) -> V5Import:
             problem(f"Bonus periods {earlier['key_bonus']} (from {earlier['valid_from']}, "
                     f"to {earlier['valid_to'] or 'open'}) and {later['key_bonus']} (from "
                     f"{later['valid_from']}) overlap — end the first before the second begins")
-
-    # ── tasks (names → keys; unknown names are dropped, with a note) ──
-    lost = set()
-    for r in _rows(tables.get("tasks")):
-        customer = name_key.get(r.get("customer_name")) if r.get("customer_name") else None
-        if r.get("customer_name") and customer is None:
-            lost.add(r["customer_name"])
-        project = None
-        if r.get("project_name"):
-            matches = [p["key_project"] for p in out["projects"]
-                       if p["project_name"] == r["project_name"]
-                       and (customer is None or p["fk_customer"] == customer)]
-            project = matches[0] if len(matches) == 1 else None
-            if project is None:
-                lost.add(r["project_name"])
-            elif customer is None:
-                customer = next(p["fk_customer"] for p in out["projects"] if p["key_project"] == project)
-        out["tasks"].append({
-            "key_task": r["task_id"], "fk_customer": customer, "fk_project": project,
-            "fk_parent_task": r.get("parent_task_id"), "title": r.get("title") or "(untitled)",
-            "description": r.get("description"), "status": r.get("status") or "To Do",
-            "priority": r.get("priority") or "Medium",
-            "is_completed": bool(int(r.get("completed") or 0)),
-            "assigned_to": r.get("assigned_to"), "due_date": _date(r.get("due_date")),
-            "estimated_hours": _money(r.get("estimated_hours") or 0),
-            "actual_hours": _money(r.get("actual_hours") or 0),
-            "progress_pct": int(r.get("progress_percentage") or 0), "tags": r.get("tags"),
-            "completed_at": utc_iso(r.get("completed_at")),
-            "created_at": utc_iso(r.get("created_at")), "updated_at": utc_iso(r.get("updated_at")),
-        })
-    if lost:
-        note(f"Tasks named customers or projects that don't exist; imported without them: "
-             f"{', '.join(sorted(map(str, lost)))}")
 
     # ── saved queries: the user's own (5.x's defaults make way for v6's) ──
     custom = [r for r in _rows(tables.get("queries")) if not int(r.get("is_default") or 0)]

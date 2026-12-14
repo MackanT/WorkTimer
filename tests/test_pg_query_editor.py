@@ -40,7 +40,7 @@ def test_a_users_query_sees_only_their_rows(db, pg_schema_db):
 @pytest.mark.parametrize("query", [
     "delete from customers",
     "update customers set color = 'x'",
-    "insert into tasks (title) values ('x')",
+    "insert into saved_queries (query_name, query_sql) values ('x', 'select 1')",
     "create table planted (x int)",
     "drop table customers",
 ])

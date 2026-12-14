@@ -291,14 +291,7 @@ def test_the_time_tracker_knows_each_customers_currency(db):
     assert dict(zip(df["customer_name"], df["currency"])) == {"Acme": "SEK", "Euro GmbH": "EUR"}
 
 
-# ── tasks and trackers ──────────────────────────────────────────────────────
-
-
-def test_a_task_for_an_unknown_customer_is_refused(db):
-    ok, message, task = db.insert_task("Orphan", customer_name="Nobody")
-
-    assert (ok, task) == (False, None)
-    assert "No customer named 'Nobody'" in message
+# ── trackers ────────────────────────────────────────────────────────────────
 
 
 def test_tracker_tokens_round_trip_through_the_key_in_secrets_dir(db, tmp_path):
@@ -665,6 +658,7 @@ def test_a_backup_is_an_export_of_the_users_own_data(db, pg_schema_db, tmp_path)
     assert (export["format"], export["format_version"], export["user"]["bk_user"]) == (
         "worktimer-v6-export", 1, "local")
     tables = export["tables"]
+    assert "tasks" not in tables  # WorkTimer no longer has them (6.4.0)
     assert [c["customer_name"] for c in tables["customers"]] == ["Acme"]  # not 'Theirs'
     assert {r["fk_user"] for rows in tables.values() for r in rows} == {1}
     first, deleted = tables["time_entries"]

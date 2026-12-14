@@ -6,7 +6,8 @@ database with its notes, tracker key and settings (src/import_bundle.py) —
 and a v6 export (the app's own backup, .json.gz). Two steps, then a report:
 
 1. ``prepare`` — read, transform and check; nothing is written. Problems
-   (data v6 would refuse) stop here, with what to fix.
+   (data v6 would refuse) stop here, with what to fix. To-do tasks (5.x, or
+   an export from before 6.4.0) are skipped, with a note saying how many.
 2. ``load`` — one transaction, into an empty account unless ``replace``.
 3. The report: entries, hours and cost per customer, before and after, side
    by side — the numbers must match, to the öre.
@@ -76,6 +77,16 @@ def _export_totals(export: dict) -> pd.DataFrame:
                         columns=["customer", "entries", "hours", "cost"])
 
 
+def _tasks_skipped(rows) -> list[str]:
+    """The note for a file's to-do tasks — WorkTimer no longer has them, so
+    they are skipped, never a reason to stop. `rows`: a 5.x table or an
+    export's list (None: the file has none)."""
+    count = 0 if rows is None else len(rows)
+    if not count:
+        return []
+    return [f"{count} task{'' if count == 1 else 's'} skipped (WorkTimer no longer has tasks)"]
+
+
 def prepare(path, db: PgDatabase, pat_key_file=None) -> Prepared:
     """Read and check a file for import into `db`'s account — nothing is written."""
     if import_bundle.is_bundle(path):
@@ -94,7 +105,7 @@ def prepare(path, db: PgDatabase, pat_key_file=None) -> Prepared:
             zone = db._timezone(conn).key
         result = importer_v5.transform(tables, zone)
         return Prepared("5.x database", result.export, importer_v5.totals(tables),
-                        result.problems, result.notes)
+                        result.problems, result.notes + _tasks_skipped(tables.get("tasks")))
     if head.startswith(GZIP_HEADER):
         with gzip.open(path, "rb") as f:
             raw = f.read(MAX_EXPORT_BYTES + 1)
@@ -106,7 +117,8 @@ def prepare(path, db: PgDatabase, pat_key_file=None) -> Prepared:
         if export.get("format_version") != 1:
             raise ValueError(f"Export format {export.get('format_version')} is newer than "
                              "this WorkTimer — update it first")
-        notes, unreadable = [], []
+        notes = _tasks_skipped(export["tables"].pop("tasks", None))
+        unreadable = []
         for tracker in export["tables"].get("trackers", []):  # tokens: this server's key
             stored = tracker.get("pat_token")
             tracker["pat_token"] = decrypt_pat(stored, db.db_file, db.log_engine) or None if stored else None

@@ -144,19 +144,50 @@ def test_dst_entries_keep_their_billed_duration(db, v5_file, day, started_utc, h
     assert (e["started_at"].isoformat(), e["duration_hours"]) == (started_utc, hours)
 
 
-def test_tasks_queries_and_work_items_come_along(db, v5_file):
+def test_queries_and_work_items_come_along(db, v5_file):
     prepared, _ = _report(db, v5_file)
 
-    tasks = db.get_tasks("Created (Oldest First)", show_completed=True)
-    assert set(tasks["title"]) == {"Release", "Notes", "Changelog", "Old client work"}
-    child = tasks[tasks.title == "Changelog"].iloc[0]
-    parent = tasks[tasks.title == "Release"].iloc[0]
-    assert child["parent_task_id"] == parent["task_id"]
-    assert tasks[tasks.title == "Old client work"].iloc[0]["customer_name"] is None
     assert "mine" in db.get_query_list()["query_name"].tolist()
     assert db.get_visible_devops_items()["title"].tolist() == ["Platform"]
-    assert any("Nobody Ltd" in n for n in prepared.notes)
     assert any("rewrite them" in n for n in prepared.notes)
+
+
+def test_a_5x_files_tasks_are_skipped_and_counted(db, v5_file):
+    """WorkTimer no longer has to-do tasks (6.4.0): the import goes on without them."""
+    prepared, result = _report(db, v5_file)
+
+    assert "4 tasks skipped (WorkTimer no longer has tasks)" in prepared.notes
+    assert "tasks" not in prepared.counts
+    assert result["match"].all(), result.to_string()
+
+
+def test_an_older_exports_tasks_are_skipped_and_counted(db, v5_file, tmp_path):
+    """An export from before 6.4.0 has a tasks table (still format_version 1)."""
+    import gzip
+    import json
+
+    _report(db, v5_file)
+    path = db.backup_to(str(tmp_path / "export.json.gz"))
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        export = json.load(f)
+    acme = next(c["key_customer"] for c in export["tables"]["customers"]
+                if c["customer_name"] == "Acme")
+    export["tables"]["tasks"] = [
+        {"key_task": 1, "fk_user": 1, "fk_customer": acme, "fk_parent_task": None,
+         "title": "Release", "status": "To Do", "created_at": "2026-09-01T07:00:00+00:00"},
+        {"key_task": 2, "fk_user": 1, "fk_customer": acme, "fk_parent_task": 1,
+         "title": "Changelog", "status": "Done", "created_at": "2026-09-01T07:05:00+00:00"},
+    ]
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        json.dump(export, f)
+
+    prepared = importer.prepare(path, db)
+    result = importer.load(prepared, db, replace=True)
+
+    assert prepared.kind == "v6 export"
+    assert "2 tasks skipped (WorkTimer no longer has tasks)" in prepared.notes
+    assert "tasks" not in prepared.counts
+    assert result["match"].all(), result.to_string()
 
 
 def test_tracker_tokens_come_along_with_the_5x_key(db, v5_file):
