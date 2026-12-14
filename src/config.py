@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ## Configuration Models ##
@@ -49,8 +49,7 @@ class ConfigUI(BaseModel):
         customer: {add: {...}, update: {...}}
     """
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
     def model_dump(self, **kwargs) -> dict:
         """Return raw dict of all pages"""
@@ -62,8 +61,7 @@ class QueryConfig(BaseModel):
 
     query: Dict[str, Any] = Field(default_factory=dict)
 
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class ThemeConfig(BaseModel):

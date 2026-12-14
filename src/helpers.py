@@ -222,7 +222,7 @@ def extract_table_name(query_text: str) -> str:
 def extract_id_from_text(
     text: str, pattern: str = r":\s*(\d+)\s*-", group: int = 1
 ) -> int | None:
-    """
+    r"""
     Extract numeric ID from text using a regex pattern.
 
     Generic utility for extracting IDs from formatted strings like:

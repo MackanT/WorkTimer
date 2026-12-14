@@ -28,7 +28,7 @@ _STAGED_IMAGES: dict = {}  # token -> (filename, bytes, monotonic timestamp, use
 _STAGED_URL_RE = _re.compile(r"/staged_image/([0-9a-f]{32})")
 
 
-STAGED_MAX_BYTES = 10 * 1024 * 1024  # per image
+STAGED_MAX_BYTES = 10 * 1024 * 1024  # per image, staged or uploaded (/upload_devops_image)
 STAGED_MAX_PER_USER = 30
 
 
@@ -117,7 +117,11 @@ async def upload_devops_image(request: Request, file: UploadFile = File(...)):
         return {"error": "Missing customer"}
     # Item-scoped stores (Jira) attach to the work item being edited.
     work_item_id = form.get("work_item_id")
-    content = await file.read()
+    # One byte past the cap tells a too-large image apart without reading
+    # (or holding) the rest of it — staged or sent on, the same limit.
+    content = await file.read(STAGED_MAX_BYTES + 1)
+    if len(content) > STAGED_MAX_BYTES:
+        return {"error": "Image too large (10 MB at most)"}
     # Add-form paste for an item-scoped store: no item exists yet — stage
     # the bytes; add_work_item uploads them right after the create.
     if form.get("stage") and not work_item_id:
