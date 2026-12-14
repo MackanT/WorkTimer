@@ -528,7 +528,7 @@ async def query_editor_page():
                     # to the historical default).
                     editor = ui.codemirror(
                         app.storage.user.get(query_key, ""),
-                        language="SQLite",
+                        language="PostgreSQL",
                         theme=str(app.storage.user.get(
                             pref_key(core.user_key, "query_editor_theme"), "dracula")),
                     ).classes("w-full h-full")

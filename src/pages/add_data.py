@@ -154,7 +154,7 @@ def _wire_tracker_projects(core, widgets: dict, data_fetcher) -> None:
         return
     customer, tracker, project = (widgets[n] for n in ("customer_name", "tracker_name",
                                                        "tracker_project"))
-    extra = widgets.get("extra_tracker_projects")  # Postgres: more projects of the org
+    extra = widgets.get("extra_tracker_projects")  # more projects of the org (Update tab)
     cache: dict = {}
     latest = {"n": 0}  # a customer change and its tracker change both refresh: the last wins
     seen = {"options": [], "devops": False}
@@ -540,9 +540,6 @@ async def render_entity_form(
     # Deep-copy: the config dicts are shared process-wide; assign_dynamic_options
     # writes options into the field dicts, which must not leak across clients.
     fields = copy.deepcopy(form_config.get("fields", []))
-    # A field marked `backend:` exists only there (a customer's currency: Postgres).
-    backend = getattr(getattr(core.query_engine, "db", None), "backend", "sqlite")
-    fields = [f for f in fields if f.get("backend", backend) == backend]
     action = form_config.get("action", {})
 
     data_sources = await prepare_data_sources(core, entity_type, operation)
@@ -763,8 +760,8 @@ async def prepare_data_sources(core: AppCore, entity_type: str, operation: str) 
                     data_sources["tracker_project_current"] = {}
                     data_sources["expected_work_pct"] = {}
                     data_sources["color"] = {}
-                    data_sources["wage_current"] = {}  # the rate in force today (Postgres)
-                    data_sources["extra_projects_current"] = {}  # Postgres
+                    data_sources["wage_current"] = {}  # the rate in force today
+                    data_sources["extra_projects_current"] = {}
                     tdf = await QE.function_db("get_trackers")
                     data_sources["tracker_types"] = (
                         dict(zip(tdf["tracker_name"], tdf["integration_type"]))

@@ -30,7 +30,8 @@ from .excel_import import render_excel_import_card
 
 def _render_backup_card(core) -> None:
     """Database backup as a Settings card: back up to the local backups/ folder
-    (auto-synced via OneDrive) or download a copy. SQLite online backup, safe live."""
+    (auto-synced via OneDrive) or download a copy: an export of the user's data
+    (gzipped JSON), safe while the app runs."""
     db_file = core.query_engine.file_name
     muted = UI_STYLES.get_layout_classes("muted_text")
 
@@ -291,12 +292,10 @@ IMPORT_MAX_BYTES = 95 * 1024 * 1024  # under Cloudflare's 100 MB request limit
 
 
 def _render_import_card(core) -> None:
-    """Import a WorkTimer 5.x database or a v6 export (Postgres only; v6 Phase
-    4). Checked first — nothing is written until Import — then loaded in one
-    transaction, with the numbers before and after, side by side."""
+    """Import a WorkTimer 5.x database or a v6 export (v6 Phase 4). Checked
+    first — nothing is written until Import — then loaded in one transaction,
+    with the numbers before and after, side by side."""
     db = core.query_engine.db
-    if getattr(db, "backend", "sqlite") != "postgres":
-        return
     from .. import import_bundle, importer
     from .notepad import get_notes_dir
 
@@ -455,12 +454,7 @@ def _render_time_settings_card(core) -> None:
                 ["up", "nearest", "down"], label="Rounding mode",
                 value=str(ts.get("rounding_mode", "up") or "up"),
             ).props("dense outlined").classes("w-36")
-            currency_in = ui.input(
-                label="Currency suffix", value=str(ts.get("currency", "") or ""),
-            ).props("dense outlined").classes("w-32")
-            # On Postgres each customer has its own currency, shown instead.
-            currency_in.set_visibility(
-                getattr(core.query_engine.db, "backend", "sqlite") != "postgres")
+            # No currency field: each customer has its own currency.
             hours_in = ui.number(
                 label="Target hours/day", min=0, step=0.5,
                 value=float(ts.get("target_hours_per_day", 8) or 8),
@@ -474,7 +468,8 @@ def _render_time_settings_card(core) -> None:
             values = {
                 "rounding_minutes": int(round_in.value or 0),
                 "rounding_mode": str(mode_in.value or "up"),
-                "currency": str(currency_in.value or ""),
+                # The stored suffix (Reports' unit for an empty period) is kept.
+                "currency": str(ts.get("currency", "") or ""),
                 "target_hours_per_day": float(hours_in.value or 8),
                 "target_percent": float(pct_in.value or 100),
             }
@@ -1579,7 +1574,7 @@ def _render_editor_skin_card(core: AppCore) -> None:
                     "from time_entries\n"
                     "group by customer_name\n"
                     "order by amount desc;",
-                    language="SQLite",
+                    language="PostgreSQL",
                 )
                 .classes("flex-1")
                 .style("height: 150px; min-width: 16rem;")

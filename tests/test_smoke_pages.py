@@ -1,85 +1,39 @@
 """Page smoke test: open every page as a simulated user (NiceGUI's `user`
-fixture) against a seeded throwaway database.
+fixture) against a seeded throwaway Postgres database.
 
 The user fixture fails a test on any ERROR log, so this catches pages that
-break while building — the safety net for Phase 2, which swaps the database
-layer underneath every page. Interactions (button clicks) are not covered.
+break while building. Interactions (button clicks) are not covered.
 
 Isolation — this test must never touch real data:
 * NiceGUI storage points at a throwaway directory (root conftest.py) and is
   asserted before NiceGUI's fixtures can clear it;
-* the app is pointed at a seeded temp database, and teardown asserts that
-  data/worktimer.db was never opened;
+* the app is pointed at a seeded throwaway database (DATABASE_URL), its data/
+  folder at a temp folder, and teardown asserts that the page ran on it;
 * the update check and the internet probe are stubbed, so it runs offline.
+The fixtures and the seed live in tests/_smoke.py.
 """
 
 import asyncio
 import logging
-from pathlib import Path
 
 import pytest
-from nicegui.storage import Storage
-from nicegui.testing import User
 
-from src import globals as wt_globals
-from src.core import app as core_app
-from src.database import Database
-from src.pages import root
-from src.services import update_checker
+psycopg = pytest.importorskip("psycopg")
+from nicegui.testing import User  # noqa: E402
 
-from _smoke import PAGES, page_built, seed
+from src.core import app as core_app  # noqa: E402
+from src.pages import root  # noqa: E402
+from src.pg_connection import PgConfig, Pools  # noqa: E402
+from src.pg_database import PgDatabase  # noqa: E402
+
+from _smoke import PAGES, app_url, isolated_app, page_built, projects_engine  # noqa: E402, F401
 
 # One event loop for the module, as in production: the app keeps module-level
 # asyncio.Locks (core/app.py _tracker_init_locks) bound to the first loop
 # that uses it, so a fresh loop per test fails with "bound to a different
 # event loop" — a harness artifact, not an app bug.
-pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module")]
-
-ROOT = Path(__file__).resolve().parents[1]
-REAL_DB = (ROOT / "data" / "worktimer.db").resolve()
-REAL_STORAGE = (ROOT / ".nicegui").resolve()
-
-
-
-def _seed(path: Path) -> None:
-    lg = logging.getLogger("smoke.seed")
-    lg.handlers = [logging.NullHandler()]
-    lg.propagate = False
-    db = Database(str(path), lg)
-    db.initialize_db()
-    seed(db)
-    db.close()
-
-
-@pytest.fixture(scope="module")
-def seeded_db(tmp_path_factory):
-    path = tmp_path_factory.mktemp("smoke") / "worktimer.db"
-    _seed(path)
-    yield path
-    # Close the app's shared connection so the temp file can be removed.
-    for key in [k for k in wt_globals._shared_databases
-                if isinstance(k, str) and Path(k).resolve() == path.resolve()]:
-        wt_globals._shared_databases.pop(key).close()
-
-
-@pytest.fixture(autouse=True)
-def isolated_app(seeded_db, monkeypatch):
-    # Autouse, so this runs before NiceGUI's own fixtures reset — and clear —
-    # storage.
-    assert Storage.path.resolve() != REAL_STORAGE, (
-        "NiceGUI storage points at the real .nicegui/ — its test fixtures would "
-        "delete it. The root conftest.py must set NICEGUI_STORAGE_PATH first.")
-    monkeypatch.setenv("DB_NAME", str(seeded_db))
-    monkeypatch.setattr(core_app, "_config_loaders", {})  # re-read DB_NAME
-    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", update_checker._current_version)
-
-    async def offline(self):
-        return False  # skips tracker initialisation, which would need network
-
-    monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
-    yield
-    opened = {Path(key).resolve() for key in wt_globals._shared_databases if isinstance(key, str)}
-    assert REAL_DB not in opened, "a smoke test opened the real data/worktimer.db"
+pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
+              pytest.mark.postgres]
 
 
 @pytest.mark.parametrize("path", list(PAGES))
@@ -132,17 +86,18 @@ async def test_the_notepad_reopens_the_note_open_last(user: User, tmp_path, monk
     await user.should_not_see("alpha body text")
 
 
-async def test_tracker_customers_are_listed_for_their_contacts(user: User, seeded_db):
+async def test_tracker_customers_are_listed_for_their_contacts(user: User, app_url, tmp_path):
     """Settings → Trackers → contacts: a customer linked to a tracker is listed
     without being added by hand — and its Default Assignee card appears even
     with no default yet (a select refused the empty value, and the card
     failed). Last: it links a seeded customer to a tracker."""
     from nicegui import ui
 
-    db = Database(str(seeded_db), logging.getLogger("smoke.seed"))
+    pools = Pools(PgConfig(app_url), max_size=1)
+    db = PgDatabase(pools, logging.getLogger("smoke.seed"), secrets_dir=str(tmp_path))
     db.insert_tracker("Ops DevOps", "devops", org_url="ops", pat_token="pat")
     db.update_customer("Beta", "Beta", tracker_name="Ops DevOps")
-    db.close()
+    pools.close()
 
     await user.open("/settings")
     await page_built()
@@ -154,39 +109,6 @@ async def test_tracker_customers_are_listed_for_their_contacts(user: User, seede
     await user.should_see("Default Assignee")
 
 
-def _projects_engine(core, projects: dict, items: list):
-    """A TrackerEngine over cached `items` (customer, id, project, title) —
-    connections covering `projects` {customer: [main, …]}, none connected
-    for real."""
-    from collections import defaultdict
-
-    import pandas as pd
-
-    from src.globals import TrackerEngine
-    from src.tracker_manager import TrackerManager
-    from src.trackers.registry import create_provider_for_row
-
-    log = logging.getLogger("smoke.projects")
-    clients = {}
-    for customer, names in projects.items():
-        client = create_provider_for_row({
-            "customer_name": customer, "pat_token": "pat", "org_url": "acme",
-            "tracker_project": names[0], "integration_type": "devops"}, log)
-        client.projects, client.project_name = list(names), names[0]
-        clients[customer] = client
-    manager = TrackerManager.__new__(TrackerManager)
-    manager.clients, manager.log = clients, log
-    engine = TrackerEngine(core.query_engine, log)
-    engine.manager, engine.preload_started = manager, True
-    engine.columns_cache = defaultdict(dict)
-    engine.df = pd.DataFrame([{
-        "customer_name": c, "type": "User Story", "id": i, "title": t, "state": "New",
-        "parent_id": None, "board_column": "New", "board_column_done": 0, "assigned_to": "",
-        "changed_date": "2026-09-01T10:00:00", "priority": 2, "description": "", "project": p,
-        "display_name": f"User Story: {i} - {t}"} for c, i, p, t in items])
-    return engine
-
-
 async def test_each_tracker_project_gets_its_own_board_tab(user: User):
     from nicegui import ui
 
@@ -195,7 +117,7 @@ async def test_each_tracker_project_gets_its_own_board_tab(user: User):
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = _projects_engine(
+    core.tracker_engine = projects_engine(
         core, {"Acme": ["Platform", "Mobile"], "Beta": ["Ops"]},
         [("Acme", 1, "Platform", "Platform story"), ("Acme", 2, "Mobile", "Mobile story"),
          ("Beta", 3, "Ops", "Beta story")])
@@ -224,7 +146,7 @@ async def test_the_stop_dialog_picks_the_project_then_its_work_item(user: User):
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    engine = _projects_engine(
+    engine = projects_engine(
         core, {"Acme": ["Platform", "Mobile"]},
         [("Acme", 1, "Platform", "Platform story"), ("Acme", 2, "Mobile", "Mobile story"),
          ("Acme", 4, "Mobile", "Other mobile story")])
@@ -251,7 +173,7 @@ async def test_one_project_customers_get_no_project_choice(user: User):
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    engine = _projects_engine(core, {"Beta": ["Ops"]}, [("Beta", 3, "Ops", "Beta story")])
+    engine = projects_engine(core, {"Beta": ["Ops"]}, [("Beta", 3, "Ops", "Beta story")])
 
     with user.client:
         id_input, _ = build_devops_selector(engine, "Beta", 0, False)
@@ -271,7 +193,7 @@ async def test_an_item_added_on_a_project_tab_is_created_in_that_project(user: U
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = engine = _projects_engine(
+    core.tracker_engine = engine = projects_engine(
         core, {"Acme": ["Platform", "Mobile"]},
         [("Acme", 1, "Platform", "Platform story"), ("Acme", 2, "Mobile", "Mobile story")])
     created = []
@@ -337,7 +259,7 @@ async def test_the_add_form_offers_the_chosen_projects_types_and_states(user: Us
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = engine = _projects_engine(
+    core.tracker_engine = engine = projects_engine(
         core, {"Acme": ["Platform", "Data"]}, [("Acme", 1, "Platform", "Platform story")])
     engine.manager.clients["Acme"]._processes = {"Platform": AGILE, "Data": _basic()}
     for key, types in (("Acme", AGILE.types), ("Acme · Platform", AGILE.types),
@@ -377,7 +299,7 @@ async def test_the_task_chip_shows_states_and_a_drop_changes_the_state(user: Use
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = engine = _projects_engine(core, {"Beta": ["Ops"]},
+    core.tracker_engine = engine = projects_engine(core, {"Beta": ["Ops"]},
                                                     [("Beta", 3, "Ops", "Beta story")])
     engine.manager.clients["Beta"]._processes = {"Ops": AGILE}
     engine.df.loc[len(engine.df)] = {**engine.df.iloc[0].to_dict(), "type": "Task", "id": 7,
@@ -434,7 +356,7 @@ async def test_a_card_lists_its_open_children_and_its_plus_adds_one(user: User):
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = engine = _projects_engine(core, {"Beta": ["Ops"]},
+    core.tracker_engine = engine = projects_engine(core, {"Beta": ["Ops"]},
                                                     [("Beta", 3, "Ops", "Beta story")])
     engine.manager.clients["Beta"]._processes = {"Ops": AGILE}
     story = engine.df.iloc[0].to_dict()
@@ -480,7 +402,7 @@ async def test_the_stop_dialog_offers_open_items_of_any_process_tasks_included(u
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    engine = _projects_engine(
+    engine = projects_engine(
         core, {"Acme": ["Platform", "Data"]},
         [("Acme", 1, "Platform", "Story"), ("Acme", 2, "Platform", "Done story"),
          ("Acme", 3, "Platform", "A task"), ("Acme", 4, "Data", "Doing issue"),
@@ -536,7 +458,7 @@ async def test_an_edited_add_dialog_stays_open_and_cancel_asks_first(user: User)
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
-    core.tracker_engine = engine = _projects_engine(core, {"Beta": ["Ops"]},
+    core.tracker_engine = engine = projects_engine(core, {"Beta": ["Ops"]},
                                                     [("Beta", 3, "Ops", "Beta story")])
     engine.columns_cache["Beta"] = {t: ["New", "Active"] for t in ("Epic", "Feature", "User Story")}
     with user.client:

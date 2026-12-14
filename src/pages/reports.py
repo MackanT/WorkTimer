@@ -418,11 +418,12 @@ async def reports_page():
     }
 
     def _currency_of(row, columns):
-        # None on SQLite (5.x has no currencies): one unnamed currency.
+        # The row's currency code; None for a row without one.
         return row["currency"] if "currency" in columns and pd.notna(row["currency"]) else None
 
     def _money(amount, cur):
-        """An amount with its currency code — on SQLite, the suffix setting."""
+        """An amount with its currency code — without one (an empty period),
+        the suffix setting."""
         unit = cur or currency
         return f"{amount:,.0f} {unit}" if unit else f"{amount:,.0f}"
 

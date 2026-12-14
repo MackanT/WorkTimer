@@ -1,13 +1,31 @@
-"""What the page smoke tests share (tests/test_smoke_pages.py on SQLite,
-tests/test_smoke_pages_pg.py on Postgres): the pages, the seed data — written
-through the public data-layer API, so it seeds either backend — and the wait
-for a page to finish building."""
+"""What the page smoke tests share (tests/test_smoke_pages.py and
+tests/test_smoke_pages_pg.py, both on Postgres): the pages, the seed data —
+written through the public data-layer API — the fixtures that put the app on a
+seeded throwaway database, a tracker engine over cached work items, and the
+wait for a page to finish building.
+
+A module uses the fixtures by importing them:
+``from _smoke import app_url, isolated_app``.
+"""
 
 import asyncio
+import logging
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
+import pytest
 from nicegui import background_tasks
+from nicegui.storage import Storage
+from psycopg.conninfo import make_conninfo
+
+from src import globals as wt_globals
+from src.core import app as core_app
+from src.pg_connection import PgConfig, Pools
+from src.pg_database import PgDatabase
+from src.services import update_checker
+
+REAL_STORAGE = (Path(__file__).resolve().parents[1] / ".nicegui").resolve()
 
 PAGES = {  # path -> text proving the page rendered seeded data (None: build check only)
     "/time": "Acme",
@@ -61,6 +79,79 @@ def seed(db) -> None:
         {"customer_name": "Acme", "type": "Task", "id": 102, "title": "Session timeout",
          "state": "New", "parent_id": 101, "changed_date": "2026-09-20T10:00:00"},
     ]), mode="append")
+
+
+@pytest.fixture(scope="module")
+def app_url(pg_schema_db_module, pg_logins, tmp_path_factory):
+    """The app role's URL for a database seeded once per module; the app's
+    shared connection pool is closed when the module is done."""
+    url = make_conninfo(pg_schema_db_module, user="worktimer_app",
+                        password=pg_logins["worktimer_app"])
+    quiet = logging.getLogger("smoke.seed")
+    quiet.handlers = [logging.NullHandler()]
+    quiet.propagate = False
+    pools = Pools(PgConfig(url), max_size=1)
+    seed(PgDatabase(pools, quiet, secrets_dir=str(tmp_path_factory.mktemp("seed"))))
+    pools.close()
+    yield url
+    for key in [k for k in wt_globals._shared_databases if isinstance(k, tuple) and k[0] == url]:
+        wt_globals._shared_databases.pop(key)
+    if url in wt_globals._shared_pools:
+        wt_globals._shared_pools.pop(url).close()
+
+
+@pytest.fixture(autouse=True)
+def isolated_app(app_url, tmp_path_factory, monkeypatch):
+    """The app on the seeded database, offline, never touching real data.
+    Autouse, so it runs before NiceGUI's own fixtures reset — and clear —
+    storage."""
+    assert Storage.path.resolve() != REAL_STORAGE, (
+        "NiceGUI storage points at the real .nicegui/ — its test fixtures would "
+        "delete it. The root conftest.py must set NICEGUI_STORAGE_PATH first.")
+    monkeypatch.setenv("DATABASE_URL", app_url)
+    # data/ for the PAT key and backups: a throwaway folder, not the real one.
+    monkeypatch.setenv("DB_NAME", str(tmp_path_factory.mktemp("data") / "worktimer.db"))
+    monkeypatch.setattr(core_app, "_config_loaders", {})  # re-read DB_NAME
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", update_checker._current_version)
+
+    async def offline(self):
+        return False  # skips tracker initialisation, which would need network
+
+    monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
+    yield
+    # The page ran on Postgres: the app opened the data layer for DATABASE_URL.
+    assert isinstance(wt_globals._shared_databases.get((app_url, 1)), PgDatabase)
+
+
+def projects_engine(core, projects: dict, items: list):
+    """A TrackerEngine over cached `items` (customer, id, project, title) —
+    connections covering `projects` {customer: [main, …]}, none connected
+    for real."""
+    from collections import defaultdict
+
+    from src.globals import TrackerEngine
+    from src.tracker_manager import TrackerManager
+    from src.trackers.registry import create_provider_for_row
+
+    log = logging.getLogger("smoke.projects")
+    clients = {}
+    for customer, names in projects.items():
+        client = create_provider_for_row({
+            "customer_name": customer, "pat_token": "pat", "org_url": "acme",
+            "tracker_project": names[0], "integration_type": "devops"}, log)
+        client.projects, client.project_name = list(names), names[0]
+        clients[customer] = client
+    manager = TrackerManager.__new__(TrackerManager)
+    manager.clients, manager.log = clients, log
+    engine = TrackerEngine(core.query_engine, log)
+    engine.manager, engine.preload_started = manager, True
+    engine.columns_cache = defaultdict(dict)
+    engine.df = pd.DataFrame([{
+        "customer_name": c, "type": "User Story", "id": i, "title": t, "state": "New",
+        "parent_id": None, "board_column": "New", "board_column_done": 0, "assigned_to": "",
+        "changed_date": "2026-09-01T10:00:00", "priority": 2, "description": "", "project": p,
+        "display_name": f"User Story: {i} - {t}"} for c, i, p, t in items])
+    return engine
 
 
 async def page_built():

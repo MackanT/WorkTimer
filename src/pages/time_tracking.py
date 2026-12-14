@@ -79,7 +79,7 @@ class PageState:
         return float(row.iloc[0][column_name])
 
     def get_currency(self, customer_id: int) -> str:
-        """The customer's currency (SEK on SQLite, which has none)."""
+        """The customer's currency (SEK, the default, until the page data has it)."""
         df = self.ui_data_df
         if df is None or "currency" not in df.columns:
             return "SEK"
@@ -156,9 +156,14 @@ def build_devops_selector(tracker_engine, c_name, git_id, has_git_id):
     first as the recommended picks; everything else follows. A customer
     with several tracker projects picks the project first — the default
     work item's, else the main one — and the list shows its items; the
-    comment then goes to the chosen item, in its project."""
+    comment then goes to the chosen item, in its project.
+
+    No items loaded yet (`df` None, during the user's first sync) lists none."""
     id_checkbox = None
-    all_df = tracker_engine.df[tracker_engine.df["customer_name"] == c_name]
+    df = tracker_engine.df
+    if df is None:
+        df = pd.DataFrame(columns=["customer_name", "id", "state", "display_name"])
+    all_df = df[df["customer_name"] == c_name]
     projects = tracker_engine.projects(c_name)
     project_select = None
     if len(projects) > 1 and "project" in all_df.columns:

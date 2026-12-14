@@ -432,7 +432,7 @@ add_data_page:
           options: []
           optional: true
         # More projects of the same Azure DevOps org — each gets its own Board
-        # tab. Wired with the Tracker project in add_data.py; Postgres only.
+        # tab. Wired with the Tracker project in add_data.py.
         - name: extra_tracker_projects
           label: More tracker projects
           type: select
@@ -441,7 +441,6 @@ add_data_page:
           allow_custom: false
           options: []
           optional: true
-          backend: postgres
         - name: expected_work_pct
           label: Expected work %
           type: number
@@ -458,8 +457,8 @@ add_data_page:
           options_source: color
           parent: customer_name
           optional: true
-        # Postgres only: a rate from any date, re-pricing the time logged
-        # where it changes (previewed under the form).
+        # A rate from any date, re-pricing the time logged where it changes
+        # (previewed under the form).
         - name: wage
           label: Hourly rate
           type: number
@@ -469,14 +468,12 @@ add_data_page:
           options_source: wage_current
           parent: customer_name
           optional: true
-          backend: postgres
         - name: rate_from
           label: Rate from
           type: date
           options: []
           options_source: today
           optional: true
-          backend: postgres
       action:
         function: "update_customer"
         main_action: "Customer"
