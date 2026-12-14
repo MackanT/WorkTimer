@@ -5,6 +5,7 @@ Handles loading and validation of all YAML configuration files.
 Uses Pydantic models for type safety and validation.
 """
 
+import math
 import os
 import shutil
 from dataclasses import dataclass
@@ -122,6 +123,23 @@ class ConfigDevOpsContacts(BaseModel):
 
 
 ## Configuration Loader ##
+
+# time_settings.long_timer_hours when it is missing or unreadable (6.4.0, D24).
+LONG_TIMER_HOURS_DEFAULT = 9.0
+
+
+def long_timer_hours(time_settings: Optional[dict]) -> float:
+    """The user's long-timer limit in hours (time_settings.long_timer_hours,
+    from config_ui.yml with the user's time_settings.yml merged over it):
+    0 = off. Missing, not a number or negative: the default, 9."""
+    value = (time_settings or {}).get("long_timer_hours", LONG_TIMER_HOURS_DEFAULT)
+    if isinstance(value, bool):
+        return LONG_TIMER_HOURS_DEFAULT
+    try:
+        hours = float(value)
+    except (TypeError, ValueError):
+        return LONG_TIMER_HOURS_DEFAULT
+    return hours if math.isfinite(hours) and hours >= 0 else LONG_TIMER_HOURS_DEFAULT
 
 
 def merge_description_templates(ui_yaml: dict, overrides: dict) -> None:

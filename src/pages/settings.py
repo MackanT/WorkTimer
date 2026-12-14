@@ -20,6 +20,7 @@ import shutil
 import tempfile
 import yaml
 from nicegui import app, ui
+from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
@@ -468,7 +469,8 @@ async def _render_timezone_card(core) -> None:
 
 
 def _render_time_settings_card(core) -> None:
-    """Edit the global time/billing defaults (the config's time_settings block).
+    """Edit the global time/billing defaults (the config's time_settings block)
+    and the long-timer limit (long_timer_hours, 6.4.0 D24).
 
     Saved to config/time_settings.yml — a small override file merged over
     config_ui.yml at load — so the commented main config is never rewritten."""
@@ -481,7 +483,8 @@ def _render_time_settings_card(core) -> None:
         )
         ui.label(
             "Global defaults used by Reports — a customer's own expected % "
-            "overrides the target where set."
+            "overrides the target where set. A timer running longer than "
+            "\"Warn after\" turns red and warns you once (0 = never)."
         ).classes("text-xs " + muted + " mb-2")
 
         with ui.row().classes("w-full gap-3 flex-wrap"):
@@ -502,6 +505,10 @@ def _render_time_settings_card(core) -> None:
                 label="Target %", min=0, step=5,
                 value=float(ts.get("target_percent", 100) or 100),
             ).props("dense outlined").classes("w-32")
+            long_in = ui.number(
+                label="Warn after (h)", min=0, step=0.5,
+                value=long_timer_hours(ts),
+            ).props("dense outlined").classes("w-36")
 
         def _save():
             values = {
@@ -511,6 +518,8 @@ def _render_time_settings_card(core) -> None:
                 "currency": str(ts.get("currency", "") or ""),
                 "target_hours_per_day": float(hours_in.value or 8),
                 "target_percent": float(pct_in.value or 100),
+                "long_timer_hours": long_timer_hours(
+                    {"long_timer_hours": long_in.value or 0}),
             }
             try:
                 _save_yaml(_config_path(core, "time_settings.yml"), values)

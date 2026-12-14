@@ -913,6 +913,22 @@ class PgDatabase:
             order by c.customer_name collate "C", p.project_name collate "C"
             """)
 
+    def get_running_timer_details(self) -> pd.DataFrame:
+        """Every running timer: its entry key (time_id), customer_name,
+        project_name and start_time (local), in get_running_timer_names'
+        order — what the shell's long-timer check reads (6.4.0, D25)."""
+        return self.fetch_query(
+            f"""
+            select te.key_time_entry as time_id, c.customer_name, p.project_name,
+                   {_local('te.started_at')} as start_time
+            from time_entries te
+            join projects p on p.key_project = te.fk_project
+            join customers c on c.key_customer = p.fk_customer
+            where te.ended_at is null and te.deleted_at is null
+            order by c.customer_name collate "C", p.project_name collate "C",
+                     te.key_time_entry
+            """)
+
     def get_running_timer_start(self, customer_id: int, project_id: int) -> pd.DataFrame:
         """start_time (local) of the project's latest running timer; empty if none."""
         return self.fetch_query(

@@ -57,13 +57,15 @@ navigation:
     enabled: true
 
 # Billing / time settings, used by the Reports page. Rounding here affects only
-# reports — never the live Time Tracker.
+# reports — never the live Time Tracker. A user's own time_settings.yml
+# (Settings → Data → "Time & billing defaults") is merged over this block.
 time_settings:
   rounding_minutes: 0      # default billing increment in minutes (0 = off; 6/15/30 common)
   rounding_mode: up        # up | nearest | down — billing usually rounds up (ceil)
   currency: ""             # appended to amounts, e.g. "kr"
   target_hours_per_day: 8  # 100% target = this many hours per workday (Mon–Fri)
   target_percent: 100      # default utilisation target (%); adjustable on the Reports page
+  long_timer_hours: 9      # a timer running longer turns its nav pill red and warns once (0 = off)
 
 board_devops_forms:
   add:

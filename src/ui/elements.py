@@ -129,17 +129,28 @@ class NavigationBar:
         except Exception as e:
             logger.exception(f"[Navigation] ERROR creating navigation: {e}")
 
-    def set_active_timers(self, names: list[str]) -> None:
-        """Update the nav bar active timer pills and the Time button icon/glow."""
+    # A running timer's pill; a long one (past the user's limit) is red.
+    TIMER_PILL_CLASSES = "text-xs border px-2 py-0.5 rounded-full whitespace-nowrap"
+    TIMER_PILL_COLOURS = "text-green-300 border-green-600"
+    LONG_TIMER_PILL_COLOURS = "text-red-300 border-red-600"
+
+    def set_active_timers(self, names: list[str], long=()) -> None:
+        """Update the nav bar active timer pills and the Time button icon/glow.
+
+        Args:
+            names: the running timers' labels ("Customer / Project").
+            long: the labels of those running past the user's long-timer
+                limit — their pills turn red (6.4.0, D25).
+        """
         btn = self.buttons.get("/time")
         active = bool(names)
+        long = set(long or ()) & set(names or ())
 
         if btn:
             if active:
                 btn.props("icon=timer")
-                btn.style(
-                    f"box-shadow: 0 0 0 2px {self.theme.get('info')}; border-radius: 4px;"
-                )
+                glow = self.theme.get("negative" if long else "info")
+                btn.style(f"box-shadow: 0 0 0 2px {glow}; border-radius: 4px;")
             else:
                 btn.props("icon=schedule")
                 btn.style("box-shadow: none;")
@@ -150,15 +161,15 @@ class NavigationBar:
         if not active:
             return
         with self._active_timers_row:
-            ui.icon("timer", size="xs").classes("text-green-400 shrink-0")
+            ui.icon("timer", size="xs").classes(
+                ("text-red-400" if long else "text-green-400") + " shrink-0")
             for name in names:
-                (
-                    ui.label(name)
-                    .classes(
-                        "text-xs text-green-300 border border-green-600"
-                        " px-2 py-0.5 rounded-full whitespace-nowrap"
-                    )
+                pill = ui.label(name).classes(
+                    f"{self.TIMER_PILL_CLASSES} "
+                    + (self.LONG_TIMER_PILL_COLOURS if name in long else self.TIMER_PILL_COLOURS)
                 )
+                if name in long:
+                    pill.tooltip("Running longer than your limit (Settings → Data)")
 
     def set_timer_active(self, active: bool, tooltip_lines: list[str] | None = None):
         """Legacy shim — delegates to set_active_timers."""
