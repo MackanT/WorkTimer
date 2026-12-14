@@ -188,6 +188,32 @@ preferences start over. Checked 2026-09-29: a dump restored into a scratch
 database held every entry, customer, work item, tracker token and security
 rule of the live one at dump time.
 
+## Monitoring
+
+Two [Healthchecks.io](https://healthchecks.io) checks email you when the app or
+the backups stop checking in:
+
+| Check | Period | Grace | Pinged by |
+|---|---|---|---|
+| app | 5 minutes | 10 minutes | the app, every 5 minutes after checking the database; `<url>/fail` when the database did not answer |
+| backup | 1 day | 2 hours | the `backup` service, after each backup; `<url>/fail` when the dump or the file archive failed |
+
+Put their ping URLs in the server's `/opt/worktimer/.env`, then
+`scripts/staging.sh up`:
+
+```bash
+HEALTHCHECK_APP_URL=https://hc-ping.com/<the app check's uuid>
+HEALTHCHECK_BACKUP_URL=https://hc-ping.com/<the backup check's uuid>
+```
+
+Unset, nothing pings. The pings go out only and carry no data; nothing new
+listens. One backup now (`docker compose --profile postgres run --rm backup
+--once`) turns the backup check green without waiting a day.
+
+Docker's own health check asks the app's `GET /healthz` every 30 s: 200 while
+the app reaches the database. `docker compose --profile postgres ps` shows
+`worktimer-pg` as healthy or unhealthy.
+
 ## Making it the official WorkTimer
 
 When the server is to become your daily WorkTimer — reached from any PC

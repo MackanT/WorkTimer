@@ -19,8 +19,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def server(tmp_path):
-    """The backup service's view: /data (the app's files), /backups, and a
-    pg_dump and date that answer from FAKE_STAMP."""
+    """The backup service's view: /data (the app's files), /backups, a
+    pg_dump and date that answer from FAKE_STAMP, and a curl that writes the
+    URL it was given to curl.log (and fails with FAKE_CURL_FAILS)."""
     bin_dir, data, backups = tmp_path / "bin", tmp_path / "data", tmp_path / "backups"
     for folder in (bin_dir, data, backups):
         folder.mkdir()
@@ -30,6 +31,11 @@ def server(tmp_path):
         'for a; do case $a in --file=*) f=${a#--file=};; esac; done\n'
         'printf %s "$FAKE_STAMP" > "$f"\n')
     (bin_dir / "date").write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_STAMP"\n')
+    (bin_dir / "curl").write_text(
+        '#!/bin/sh\n'
+        'for a; do url=$a; done\n'
+        f'printf "%s\\n" "$url" >> "{tmp_path / "curl.log"}"\n'
+        '[ -z "${FAKE_CURL_FAILS:-}" ] || exit 7\n')
     for shim in bin_dir.iterdir():
         shim.chmod(0o755)
     files = {
@@ -45,9 +51,10 @@ def server(tmp_path):
         (data / name).write_text(content)
 
     def run(stamp, **env):
+        base = {k: v for k, v in os.environ.items() if k != "HEALTHCHECK_BACKUP_URL"}
         return subprocess.run(
             ["sh", str(SCRIPT), "--once"], capture_output=True, text=True,
-            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            env={**base, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                  "BACKUP_DIR": str(backups), "BACKUP_DATA_DIR": str(data),
                  "FAKE_STAMP": stamp, **env})
 
@@ -108,3 +115,50 @@ def test_a_failed_dump_is_reported_and_leaves_nothing_behind(server):
     assert result.returncode == 1 and "backup FAILED" in result.stderr
     assert _names(backups, "worktimer_*") == [] and _names(backups / "monthly", "worktimer_*") == []
     assert _names(backups, "files_*") == ["files_2026-09-29_120000.tar.gz"]  # the files still
+
+
+# ── the monitoring's ping (docs/staging.md, Monitoring) ─────────────────────
+
+PING_URL = "https://hc-ping.example/0b1c"
+
+
+def _pinged(tmp_path) -> list[str]:
+    log = tmp_path / "curl.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_a_backup_pings_the_url_when_the_dump_and_the_files_were_written(server, tmp_path):
+    _, run = server
+
+    result = run("2026-09-29_120000", HEALTHCHECK_BACKUP_URL=PING_URL)
+
+    assert result.returncode == 0, result.stderr
+    assert _pinged(tmp_path) == [PING_URL]
+
+
+def test_a_failed_backup_pings_fail(server, tmp_path):
+    _, run = server
+
+    result = run("2026-09-29_120000", HEALTHCHECK_BACKUP_URL=PING_URL + "/", FAKE_DUMP_FAILS="1")
+
+    assert result.returncode == 1
+    assert _pinged(tmp_path) == [PING_URL + "/fail"]
+
+
+def test_a_failed_ping_never_fails_the_backup(server, tmp_path):
+    backups, run = server
+
+    result = run("2026-09-29_120000", HEALTHCHECK_BACKUP_URL=PING_URL, FAKE_CURL_FAILS="1")
+
+    assert result.returncode == 0 and "healthcheck ping failed" in result.stderr
+    assert _pinged(tmp_path) == [PING_URL]
+    assert (backups / "worktimer_2026-09-29_120000.dump").exists()
+
+
+def test_no_ping_without_a_url(server, tmp_path):
+    _, run = server
+
+    assert run("2026-09-29_120000").returncode == 0
+    assert run("2026-09-30_120000", HEALTHCHECK_BACKUP_URL="").returncode == 0
+
+    assert _pinged(tmp_path) == []

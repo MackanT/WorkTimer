@@ -132,6 +132,14 @@ class Pools:
         with self._app.connection() as conn:
             return conn.execute("select app_signed_in_users()").fetchone()[0]
 
+    def ping(self, timeout: float = 5.0) -> None:
+        """Raises unless the database answers: `select 1` on the app pool,
+        with no user set, so no row of anyone's data is read (the health
+        check, src/services/heartbeat.py). `timeout`: seconds to wait for a
+        connection."""
+        with self._app.connection(timeout=timeout) as conn:
+            conn.execute("select 1").fetchone()
+
     def close(self) -> None:
         self._app.close()
         if self._readonly is not None:

@@ -83,6 +83,17 @@ services:
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       - WORKTIMER_OWNER_EMAIL=${WORKTIMER_OWNER_EMAIL:-}
+      # Monitoring (docs/staging.md): a Healthchecks.io ping URL. Unset = off.
+      - HEALTHCHECK_APP_URL=${HEALTHCHECK_APP_URL:-}
+    # Up while GET /healthz answers 200, i.e. the app reaches its database
+    # (src/services/heartbeat.py); asked inside the container, with the
+    # image's python.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     # One user's runaway import can't starve the database of memory.
     mem_limit: ${WORKTIMER_MEM_LIMIT:-1536m}
     volumes:
@@ -99,8 +110,12 @@ services:
   # ./data-pg's notes and settings (not the token key); the newest BACKUP_KEEP
   # kept, and each month's first in monthly/ (newest BACKUP_KEEP_MONTHLY).
   # The app's own "Backup now" exports only the signed-in user's data.
+  # Its image is postgres:18 plus curl, for the monitoring's ping.
   backup:
-    image: postgres:18
+    build:
+      context: ./docker
+      dockerfile: backup.Dockerfile
+    image: worktimer-backup:latest
     profiles: ["postgres"]
     entrypoint: ["sh", "/pg_backup.sh"]
     environment:
@@ -111,6 +126,8 @@ services:
       - BACKUP_INTERVAL_SECONDS=${BACKUP_INTERVAL_SECONDS:-86400}
       - BACKUP_KEEP=${BACKUP_KEEP:-14}
       - BACKUP_KEEP_MONTHLY=${BACKUP_KEEP_MONTHLY:-12}
+      # Monitoring (docs/staging.md): a Healthchecks.io ping URL. Unset = off.
+      - HEALTHCHECK_BACKUP_URL=${HEALTHCHECK_BACKUP_URL:-}
     volumes:
       - ./scripts/pg_backup.sh:/pg_backup.sh:ro
       - ./backups-pg:/backups

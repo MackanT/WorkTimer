@@ -98,6 +98,11 @@ def main():
     from src.http_safety import install
 
     install(app)
+    # GET /healthz for Docker's health check, and the Healthchecks.io
+    # heartbeat when HEALTHCHECK_APP_URL is set (src/services/heartbeat.py).
+    from src.services import heartbeat
+
+    heartbeat.install(app)
     # A message from the browser may be up to 5 MB (Socket.IO's default is
     # 1 MB): a time report pasted for the Excel import arrives in one, and a
     # larger one would drop the connection instead of being refused politely.
