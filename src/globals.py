@@ -212,6 +212,10 @@ class TrackerEngine:
         self.preload_started = False
         # (customer, project) fetched in full by this engine — see _unsynced_customers.
         self._fully_fetched: set = set()
+        # True while the first sync after connecting runs (start_first_sync);
+        # the Board says "Syncing…" meanwhile when nothing is cached.
+        self.syncing = False
+        self._first_sync_task: asyncio.Task | None = None
 
     def _user_key(self) -> int:
         return getattr(self.query_engine, "user_key", 1)
@@ -270,11 +274,14 @@ class TrackerEngine:
         self._scheduled_tasks.extend([task1, task2])
 
     def stop_scheduled_updates(self):
-        """Stop all scheduled update tasks."""
+        """Stop all scheduled update tasks — and the first sync, if it still
+        runs: the engine is being replaced, and the new one syncs itself."""
         for task in self._scheduled_tasks:
             task.cancel()
         self._scheduled_tasks.clear()
         self._scheduled_started = False
+        if self._first_sync_task is not None and not self._first_sync_task.done():
+            self._first_sync_task.cancel()
 
     def has_customer_connection(self, customer_name: str) -> bool:
         """
@@ -389,25 +396,27 @@ class TrackerEngine:
                 result.setdefault(r["customer_name"], []).append(opt)
         return result
 
-    async def initialize(self):
-        """Initialize DevOps connections and data (without starting scheduled tasks)."""
+    def start_first_sync(self) -> asyncio.Task:
+        """Run first_sync() as a background task; `syncing` is True from now
+        until it ends. Kept here so stop_scheduled_updates() can stop it."""
+        self.syncing = True
+        self._first_sync_task = asyncio.create_task(self.first_sync())
+        return self._first_sync_task
+
+    async def first_sync(self):
+        """The sync after connecting, then the items loaded. It runs after the
+        connect timeout (app.py), so it may take as long as the tracker
+        needs. A failure is logged and ends it; the hourly sync tries again."""
+        self.syncing = True
         try:
-            await self.setup_manager()
-
-            if not self.manager.clients:
-                self.log.warning(
-                    "No customers with DevOps credentials. Skipping devops table generation.",
-                )
-                return
-
-            # Always update/rebuild devops data to reflect latest customer info
             self.log.info("Performing incremental DevOps update on startup.")
             await self.refresh_tracker_data(incremental=True)
             await self.load_df()
             self.log.info("DevOps preload complete.")
-
         except Exception as e:
-            self.log.error(f"Error during DevOps preload: {e}")
+            self.log.error(f"Error during the first DevOps sync: {e}")
+        finally:
+            self.syncing = False
 
     async def initialize_scheduled_tasks(self):
         """Initialize scheduled tasks after NiceGUI startup (separate from data initialization)."""
@@ -585,6 +594,7 @@ class TrackerEngine:
     async def _update_devops_locked(self, incremental: bool):
         max_ids = None
         changed_dates = None
+        fetching_in_full: set = set()  # (customer, project) — see below
         if incremental:
             self.log.info("Performing incremental update of devops data")
             max_id_df = await self.query_engine.function_db("get_devops_watermarks")
@@ -604,12 +614,12 @@ class TrackerEngine:
                 # A tracker project linked since (or cached before projects
                 # were recorded), or types not synced before (tasks), have
                 # older items the watermark would skip: such a customer is
-                # fetched in full, once.
+                # fetched in full — recorded once the merge is saved, below.
                 unsynced = await self._unsynced_customers()
                 for customer in unsynced:
                     max_ids.pop(customer, None)
                     changed_dates.pop(customer, None)
-                    self._fully_fetched.update(
+                    fetching_in_full.update(
                         (customer, p) for p in self.manager.projects(customer))
                 if unsynced:
                     self.log.info(f"Fetching in full (a project or type not synced yet): {sorted(unsynced)}")
@@ -649,6 +659,10 @@ class TrackerEngine:
                     f"DevOps full refresh complete — loaded {len(devops_df)} records"
                 )
 
+            # Only now, with the merge saved: a fetch that failed, raised or
+            # was cancelled leaves them unsynced, so the next sync fetches
+            # them in full again.
+            self._fully_fetched.update(fetching_in_full)
             await self.load_df()
 
             # Record sync timestamps

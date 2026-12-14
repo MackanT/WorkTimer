@@ -11,7 +11,7 @@ import asyncio
 import math
 import pandas as pd
 from nicegui import app, context, ui
-from ..core.app import AppCore
+from ..core.app import AppCore, get_tracker_engine
 from ..user_paths import pref_key
 from .. import helpers
 from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
@@ -135,6 +135,17 @@ async def board_page():
     def _columns_cache():
         """This user's engine's board-column cache (empty until trackers are up)."""
         return core.tracker_engine.columns_cache if core.tracker_engine is not None else {}
+
+    def _engine():
+        """The user's tracker engine as it is now — it may have connected
+        after this page was built (DO is then None)."""
+        return get_tracker_engine(core.user_key) or core.tracker_engine
+
+    def _first_sync_running() -> bool:
+        """The user's first tracker sync runs and nothing is cached yet: the
+        board says "Syncing…" rather than looking empty or unconfigured."""
+        eng = _engine()
+        return bool(eng is not None and getattr(eng, "syncing", False) and eng.df is None)
 
     # Seed known_cols from the ADO column cache (pre-loaded at startup).
     # Without this, the first render derives order from df insertion order which is arbitrary.
@@ -661,6 +672,15 @@ async def board_page():
                             ui.skeleton("rect", width="100%", height="72px")
             return
 
+        if _first_sync_running():
+            with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
+                ui.spinner(size="xl").classes(f"text-{muted}")
+                ui.label("Syncing…").classes(f"text-{muted} mt-2")
+                ui.label(
+                    "Your work items show here once the first sync with your tracker is done."
+                ).classes(f"text-xs text-{muted}")
+            return
+
         if not cust:
             with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
                 ui.icon("view_kanban", size="xl").classes(f"text-{muted}")
@@ -965,24 +985,31 @@ async def board_page():
 
     # Reload the board when a DevOps sync completes elsewhere (settings page
     # emits "devops_refreshed" after manual syncs; the background tracker
-    # init emits it when the connections land).
+    # init emits it when the connections land and when the first sync ends).
     page_client = context.client
+    # Built before the user's items were loaded — no engine yet, or its first
+    # sync still running with nothing cached: the tabs come from the items.
+    built_without_items = DO is None or DO.df is None or not board_names
 
     def _on_devops_refreshed(**_):
-        # Page built BEFORE the background init finished (engine/df missing)?
         # The customer tabs and closures can't be rebuilt by a soft refresh —
         # reload this page once, now that data exists (the automatic version
         # of the manual F5 that used to be needed).
-        eng = core.tracker_engine
-        if (DO is None or not board_names) and eng is not None:
-            if eng.df is not None and not eng.df.empty:
-                try:
-                    if board_container.id in page_client.elements:
-                        with page_client:
-                            ui.navigate.reload()
-                except Exception:
-                    pass  # page gone or client disconnected — nothing to do
-                return
+        eng = _engine()
+        if built_without_items and eng is not None and eng.df is not None and not eng.df.empty:
+            try:
+                if board_container.id in page_client.elements:
+                    with page_client:
+                        ui.navigate.reload()
+            except Exception:
+                pass  # page gone or client disconnected — nothing to do
+            return
+        if DO is None:
+            # No engine when built — nothing to reload; redraw, so "Syncing…"
+            # (or the empty state) shows as things now stand.
+            if board_container.id in page_client.elements:
+                render_board.refresh()
+            return
         asyncio.create_task(_reload_board_data(show_notify=False))
 
     core.event_bus.register_unique(
