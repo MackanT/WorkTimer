@@ -197,6 +197,10 @@ async def _setup_spa_shell() -> bool:
         # Background update check — fires once per process per 24 h. The badge
         # is clickable: it fetches main's changelog (the local one predates the
         # announced version) and shows the sections newer than this install.
+        # Only user 1 gets it (hosted: the owner, whose first sign-in took over
+        # user 1; single-user: the only user): its deploy command is the
+        # owner's to run. Everyone else hears of a new version from the
+        # post-update popup below, once it is deployed.
         async def _check_for_update():
             from ..services.update_checker import (
                 check_for_update,
@@ -227,7 +231,8 @@ async def _setup_spa_shell() -> bool:
             except Exception:
                 pass
 
-        asyncio.create_task(_check_for_update())
+        if core.user_key == LOCAL_USER:
+            asyncio.create_task(_check_for_update())
 
         # Post-update popup — once per install after a version change: show the
         # local changelog sections between the last-seen version and this one.
