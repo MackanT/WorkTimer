@@ -160,7 +160,6 @@ def _ids(db, customer, project):
 
 
 @pytest.mark.postgres
-@pytest.mark.backends("postgres")
 def test_running_timers_come_with_their_entry_key_and_local_start(db):
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")

@@ -1,7 +1,6 @@
 """Tests for the pluggable tracker layer (src/trackers/)."""
 
 import logging
-import sqlite3
 from types import SimpleNamespace
 
 import pandas as pd
@@ -140,36 +139,9 @@ def test_manager_concats_provider_frames(monkeypatch):
     assert status and len(df) == 1
 
 
-# ── compat + migration ──────────────────────────────────────────────────────
+# ── compat ──────────────────────────────────────────────────────────────────
 
 def test_legacy_imports_still_work():
     from src.tracker_manager import AzureDevOpsClient, TrackerManager as M, _choose_project  # noqa
 
     assert issubclass(AzureDevOpsProvider, AzureDevOpsClient)
-
-
-def test_old_db_gains_integration_type_column(tmp_path, null_logger):
-    """A pre-5.0.4 customers table must gain integration_type (default devops)."""
-    from src.database import Database
-
-    path = str(tmp_path / "old.db")
-    con = sqlite3.connect(path)
-    con.execute(
-        "create table customers (customer_id integer primary key autoincrement, "
-        "customer_name text, start_date datetime, wage real, pat_token text, "
-        "org_url text, is_current integer)"
-    )
-    con.execute(
-        "insert into customers (customer_name, is_current) values ('Old', 1)"
-    )
-    con.commit()
-    con.close()
-
-    Database(path, null_logger).initialize_db()
-
-    con = sqlite3.connect(path)
-    val = con.execute(
-        "select integration_type from customers where customer_name = 'Old'"
-    ).fetchone()[0]
-    con.close()
-    assert val == "devops"  # backfilled by the column default

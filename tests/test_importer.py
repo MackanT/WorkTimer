@@ -15,7 +15,7 @@ from src import importer  # noqa: E402
 from src.database import Database  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
 
-pytestmark = [pytest.mark.backends("postgres"), pytest.mark.postgres]
+pytestmark = pytest.mark.postgres
 
 
 def _quiet():

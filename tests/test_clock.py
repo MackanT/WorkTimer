@@ -67,22 +67,30 @@ def test_the_zones_a_user_can_pick():
             clock.user_zone(bad)
 
 
+@pytest.mark.postgres
 def test_starting_and_stopping_a_timer_read_the_clock(db, monkeypatch):
+    """The data layer asks the clock for now in the user's zone
+    (clock.now_in, which clock.now_local(zone) also goes through)."""
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
     cid, pid = _ids(db, "Acme", "Build")
+    zones = []
 
-    monkeypatch.setattr(clock, "now_local", lambda: datetime(2026, 9, 1, 9, 0, 0))
+    def at(wall_clock):
+        def now_in(tz):
+            zones.append(str(tz))
+            return wall_clock
+        return now_in
+
+    monkeypatch.setattr(clock, "now_in", at(datetime(2026, 9, 1, 9, 0, 0)))
     db.insert_time_row(cid, pid)  # start
-    monkeypatch.setattr(clock, "now_local", lambda: datetime(2026, 9, 1, 11, 30, 0))
+    monkeypatch.setattr(clock, "now_in", at(datetime(2026, 9, 1, 11, 30, 0)))
     db.insert_time_row(cid, pid)  # stop
 
-    [entry] = db.fetch_query(
-        "select start_time, end_time, date_key, total_time from time"
-    ).to_dict("records")
+    [entry] = db.get_completed_entries(cid, pid, 20260901, 20260901).to_dict("records")  # 1 Sept
     assert (entry["start_time"], entry["end_time"]) == ("2026-09-01 09:00:00", "2026-09-01 11:30:00")
-    assert entry["date_key"] == 20260901
     assert abs(entry["total_time"] - 2.5) < 1e-6
+    assert zones == [clock.DEFAULT_ZONE] * 2  # the user's zone, not the server's
 
 
 def test_date_presets_read_the_clock(monkeypatch):

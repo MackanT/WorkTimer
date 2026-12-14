@@ -15,7 +15,7 @@ from psycopg import errors  # noqa: E402
 from src import helpers  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
 
-pytestmark = [pytest.mark.backends("postgres"), pytest.mark.postgres]
+pytestmark = pytest.mark.postgres
 
 
 def _acme_with_an_entry(db, day="2026-09-01"):

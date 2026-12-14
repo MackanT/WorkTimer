@@ -33,7 +33,7 @@ from src.services import update_checker  # noqa: E402
 
 def on_postgres(test):
     """A data-layer test: `db` is the Postgres port, as user 1."""
-    return pytest.mark.postgres(pytest.mark.backends("postgres")(test))
+    return pytest.mark.postgres(test)
 
 
 def on_a_page(test):

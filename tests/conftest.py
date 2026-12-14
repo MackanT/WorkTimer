@@ -1,6 +1,12 @@
 """Shared pytest fixtures for the WorkTimer regression suite.
 
-Run with:  uv run pytest
+The app runs on Postgres only, and so do its tests: `db` is the data layer
+(src/pg_database.py) on a throwaway database of the dev Postgres
+(`docker compose up -d postgres`). Without it those tests are skipped. The
+SQLite engine (src/database.py) is only the 5.x importer's now; its tests
+ask for `sqlite_db` by name.
+
+Run with:  uv run pytest   (see tests/README.md)
 """
 
 import logging
@@ -27,43 +33,39 @@ def null_logger() -> logging.Logger:
     return lg
 
 
-def pytest_generate_tests(metafunc):
-    """Run `db` tests on every backend their module lists with
-    ``pytest.mark.backends("sqlite", "postgres")`` — how the Phase 0
-    characterisation tests become the oracle for the Postgres port
-    (docs/v6_implementation.md, Phase 2). Unmarked: SQLite only."""
-    marker = metafunc.definition.get_closest_marker("backends")
-    if marker and "db" in metafunc.fixturenames:
-        metafunc.parametrize("db", marker.args, indirect=True)
+@pytest.fixture
+def db(pg_schema_db, pg_logins, tmp_path, null_logger):
+    """The app's data layer, initialized: PgDatabase on a fresh copy of the
+    v6 schema, logged in as worktimer_app for user 1, its token key in
+    tmp_path. Skipped when the dev Postgres isn't running."""
+    from psycopg.conninfo import make_conninfo
+
+    from src.pg_connection import PgConfig, Pools
+    from src.pg_database import PgDatabase
+
+    pools = Pools(PgConfig(
+        make_conninfo(pg_schema_db, user="worktimer_app", password=pg_logins["worktimer_app"]),
+        make_conninfo(pg_schema_db, user="worktimer_readonly",
+                      password=pg_logins["worktimer_readonly"]),
+    ), min_size=1, max_size=2)
+    database = PgDatabase(pools, null_logger, secrets_dir=str(tmp_path))
+    database.initialize_db()
+    yield database
+    database.close()
 
 
 @pytest.fixture
-def db(request, tmp_path, null_logger):
-    """A fresh, initialized Database: a temp-file SQLite DB, or — for
-    backend "postgres" — the Postgres port on a fresh copy of the v6 schema,
-    logged in as worktimer_app for user 1.
+def sqlite_db(tmp_path, null_logger):
+    """The 5.x importer's engine: src/database.py's SQLite Database on a
+    temp file, initialized — what src/importer_v5.py opens a 5.x file with.
+    For tests of that engine only; the app itself runs on `db`.
 
     Closed in teardown so the file lock is released before pytest cleans tmp_path
     (Windows otherwise can't remove an open .db).
     """
-    if getattr(request, "param", "sqlite") == "postgres":
-        from psycopg.conninfo import make_conninfo
+    from src.database import Database
 
-        from src.pg_connection import PgConfig, Pools
-        from src.pg_database import PgDatabase
-
-        conninfo = request.getfixturevalue("pg_schema_db")
-        password = request.getfixturevalue("pg_logins")["worktimer_app"]
-        readonly = request.getfixturevalue("pg_logins")["worktimer_readonly"]
-        pools = Pools(PgConfig(
-            make_conninfo(conninfo, user="worktimer_app", password=password),
-            make_conninfo(conninfo, user="worktimer_readonly", password=readonly),
-        ), min_size=1, max_size=2)
-        database = PgDatabase(pools, null_logger, secrets_dir=str(tmp_path))
-    else:
-        from src.database import Database
-
-        database = Database(str(tmp_path / "test.db"), null_logger)
+    database = Database(str(tmp_path / "test.db"), null_logger)
     database.initialize_db()
     yield database
     database.close()
