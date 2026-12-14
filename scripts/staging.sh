@@ -18,7 +18,7 @@
 #   staging.sh status   containers, whether official, the latest reports
 set -euo pipefail
 cd "$(dirname "$0")/.."
-compose=(docker compose --profile postgres)
+compose=(docker compose)
 services=(migrate worktimer-pg backup)
 # Hosted (docs/hosted.md): with a tunnel token in .env, cloudflared runs too.
 if grep -qE '^CLOUDFLARE_TUNNEL_TOKEN=.+' .env 2>/dev/null; then

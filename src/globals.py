@@ -8,7 +8,6 @@ from .trackers import azure as _azure_tracker  # noqa: F401
 from .trackers import jira as _jira_tracker  # noqa: F401
 from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_key
 from .trackers.process import categories, guess_category, is_open
-from .database import Database
 from collections import defaultdict
 from dataclasses import dataclass
 import asyncio
@@ -21,12 +20,10 @@ from . import clock
 import pandas as pd
 
 
-# Process-wide Database instances. Every browser tab gets its own
-# AppCore/QueryEngine, but they share one data layer: on SQLite ONE connection
-# per file (per-tab connections only added lock contention, and
-# initialize_db() runs once per process instead of per tab); on Postgres one
-# PgDatabase per user, keyed (DATABASE_URL, user key), all on one set of
-# connection pools per DATABASE_URL — row-level security scopes each user's.
+# Process-wide data layers. Every browser tab gets its own AppCore/QueryEngine,
+# but they share one PgDatabase per user, keyed (DATABASE_URL, user key), all
+# on one set of connection pools per DATABASE_URL — row-level security scopes
+# each user's. initialize_db() runs once per user and process, not per tab.
 _shared_databases: dict = {}
 _shared_pools: dict = {}
 
@@ -143,30 +140,20 @@ async def signed_in_user(request) -> int | None:
 
 
 def _open_database(file_name: str, log_engine: logging.Logger, user_key: int):
-    """Postgres when DATABASE_URL is set (v6), otherwise the SQLite file — so
-    an install that hasn't moved keeps working on its own data. On Postgres,
-    file_name's folder still holds the PAT key and the backups."""
-    url = os.getenv("DATABASE_URL")
-    if url:
-        from .pg_database import PgDatabase
+    """The user's PgDatabase on DATABASE_URL — WorkTimer runs on Postgres only
+    (6.4.0; ConfigError without it). file_name's folder, data/, holds the PAT
+    key and the backups."""
+    from .pg_connection import database_url
+    from .pg_database import PgDatabase
 
-        db = PgDatabase(_shared_pools_for(url), log_engine, user_key=user_key,
-                        secrets_dir=os.path.dirname(os.path.abspath(file_name)))
-    else:
-        from .pg_connection import LOCAL_USER
-
-        if user_key != LOCAL_USER:
-            raise ValueError("SQLite has one user; signing in needs Postgres")
-        db = Database(file_name, log_engine)
+    db = PgDatabase(_shared_pools_for(database_url()), log_engine, user_key=user_key,
+                    secrets_dir=os.path.dirname(os.path.abspath(file_name)))
     db.initialize_db()
     return db
 
 
 def close_shared_databases() -> None:
-    """Close every shared data layer and pool (tests; shutdown)."""
-    for db in _shared_databases.values():
-        if getattr(db, "backend", "sqlite") == "sqlite":
-            db.close()
+    """Forget every shared data layer and close their pools (tests; shutdown)."""
     _shared_databases.clear()
     for pools in _shared_pools.values():
         pools.close()
@@ -177,8 +164,9 @@ class QueryEngine:
     def __init__(self, file_name: str, log_engine: logging.Logger, user_key: int = 1):
         self.file_name = file_name
         self.user_key = user_key
-        url = os.getenv("DATABASE_URL")
-        key = (url, user_key) if url else file_name
+        from .pg_connection import database_url
+
+        key = (database_url(), user_key)  # ConfigError without DATABASE_URL
         if key not in _shared_databases:
             _shared_databases[key] = _open_database(file_name, log_engine, user_key)
         self.db = _shared_databases[key]

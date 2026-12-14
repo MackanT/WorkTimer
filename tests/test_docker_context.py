@@ -8,6 +8,8 @@ the data/ mount, but readable by anyone with the image.
 6.4.0 (spec release-6-4-0, D6/D7): the image runs as its own user, not root;
 nothing started in a container syncs the environment again (`uv run
 --no-sync`), and cloudflared is pinned to a release instead of `:latest`.
+D9/D10: the app runs on Postgres only — compose's SQLite service is gone, the
+Postgres stack starts without a profile, and its services keep their names.
 """
 
 import json
@@ -142,3 +144,26 @@ def test_cloudflared_is_pinned_to_a_release(project_root):
     pinned = re.fullmatch(r"\$\{CLOUDFLARED_IMAGE:-cloudflare/cloudflared:([^}]+)\}", image)
     assert pinned, image  # still overridable with CLOUDFLARED_IMAGE
     assert re.fullmatch(r"\d{4}\.\d{1,2}\.\d+", pinned.group(1)), image
+
+
+# ── 6.4.0: Postgres only, under the names the tunnel and staging.sh use ────
+
+
+def test_the_postgres_stack_is_the_default(project_root):
+    services = _compose(project_root)["services"]
+
+    assert set(services) == {"postgres", "migrate", "worktimer-pg", "backup", "cloudflared"}
+    assert "worktimer" not in services  # the SQLite app
+    assert {name: s["profiles"] for name, s in services.items() if "profiles" in s} == {
+        "cloudflared": ["hosted"]}
+    # the tunnel's target, set in the Cloudflare dashboard: worktimer-pg:8080
+    assert any(port.endswith(":8080") for port in services["worktimer-pg"]["ports"])
+    assert all("DB_NAME" not in str(s.get("environment")) for s in services.values())
+
+
+def test_staging_starts_the_stack_without_the_postgres_profile(project_root):
+    script = (project_root / "scripts" / "staging.sh").read_text(encoding="utf-8")
+
+    assert "--profile postgres" not in script
+    assert "compose+=(--profile hosted)" in script  # the tunnel stays opt-in
+    assert "services=(migrate worktimer-pg backup)" in script

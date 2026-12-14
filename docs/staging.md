@@ -43,7 +43,6 @@ cat > .env <<EOF
 POSTGRES_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')
 WORKTIMER_APP_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')
 WORKTIMER_READONLY_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')
-PG_APP_PORT=8080
 EOF
 
 # The app runs as uid 1000, not root: its data folder must be that user's
@@ -70,7 +69,7 @@ the app stopped so nothing new is written meanwhile, then update as usual:
 
 ```bash
 cd /opt/worktimer
-docker compose --profile postgres stop worktimer-pg
+docker compose stop worktimer-pg
 sudo chown -R 1000:1000 data-pg
 scripts/staging.sh up
 ```
@@ -120,8 +119,8 @@ restarts the count (the next two imports must match on the new code).
 | `scripts/staging.sh status` | containers, whether official, and the latest reports' results |
 | `scripts/staging.sh up` | update: pull this branch, rebuild, restart — the data, settings and saved preferences stay |
 | `scripts/staging.sh official` | make this the official WorkTimer (below); imports are refused from then on |
-| `docker compose --profile postgres logs -f worktimer-pg` | the app's log |
-| `docker compose --profile postgres run --rm backup pg_restore --list /backups/<file>` | inspect a backup |
+| `docker compose logs -f worktimer-pg` | the app's log |
+| `docker compose run --rm backup pg_restore --list /backups/<file>` | inspect a backup |
 
 ## Backups
 
@@ -138,7 +137,7 @@ The newest 14 of each stay, and each month's first is also kept in
 One extra backup now, e.g. before a risky change:
 
 ```bash
-docker compose --profile postgres run --rm backup --once
+docker compose run --rm backup --once
 ```
 
 **Off the server** — the server is the only live copy, so its backups must
@@ -188,23 +187,23 @@ restore an older dump into a scratch database, copy that user's missing rows
 across, and drop it:
 
 ```bash
-docker compose --profile postgres run --rm backup createdb worktimer_scratch
-docker compose --profile postgres run --rm backup \
+docker compose run --rm backup createdb worktimer_scratch
+docker compose run --rm backup \
   pg_restore -d worktimer_scratch /backups/monthly/worktimer_<month>.dump
 # ... compare and copy, as the admin ...
-docker compose --profile postgres run --rm backup dropdb worktimer_scratch
+docker compose run --rm backup dropdb worktimer_scratch
 ```
 
 **Restore** (as the admin; the app stopped so nothing writes meanwhile), on
 the server in `/opt/worktimer`. This rolls **every** user back:
 
 ```bash
-docker compose --profile postgres stop worktimer-pg
-docker compose --profile postgres run --rm backup \
+docker compose stop worktimer-pg
+docker compose run --rm backup \
   pg_restore --clean --if-exists -d worktimer /backups/worktimer_<stamp>.dump
 tar -xzf backups-pg/files_<stamp>.tar.gz -C data-pg   # the files too, if needed
 chown -R 1000:1000 data-pg   # the app's user; archives from before 6.4.0 hold root's files
-docker compose --profile postgres start worktimer-pg
+docker compose start worktimer-pg
 ```
 
 `tar` can bring back one user's files only: add `./users/<key>` (or
@@ -241,11 +240,11 @@ HEALTHCHECK_BACKUP_URL=https://hc-ping.com/<the backup check's uuid>
 ```
 
 Unset, nothing pings. The pings go out only and carry no data; nothing new
-listens. One backup now (`docker compose --profile postgres run --rm backup
+listens. One backup now (`docker compose run --rm backup
 --once`) turns the backup check green without waiting a day.
 
 Docker's own health check asks the app's `GET /healthz` every 30 s: 200 while
-the app reaches the database. `docker compose --profile postgres ps` shows
+the app reaches the database. `docker compose ps` shows
 `worktimer-pg` as healthy or unhealthy.
 
 ## Making it the official WorkTimer

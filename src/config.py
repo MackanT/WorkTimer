@@ -155,13 +155,14 @@ class _ConfigSpec:
 
 
 def _db_path() -> str:
-    # `or`, not a getenv default: an empty DB_NAME (docker compose passes
-    # one for a variable missing from .env) would open data/ itself.
+    # The database is Postgres (DATABASE_URL); this path only names the data
+    # folder, its parent. `or`, not a getenv default: an empty DB_NAME
+    # (`DB_NAME=` in .env) would make data/ itself the path.
     return os.path.join("data", os.getenv("DB_NAME") or "worktimer.db")
 
 
 def _data_dir() -> Path:
-    """The data folder: the database's (the PAT key, backups, users' files)."""
+    """The data folder (the PAT key, backups, users' files)."""
     return Path(_db_path()).parent
 
 
@@ -297,7 +298,7 @@ class ConfigLoader:
         from .pg_connection import describe_database
 
         print(
-            f"  DB: {describe_database(self.configs['settings'].db_path)}, "
+            f"  DB: {describe_database()}, "
             f"Debug: {self.configs['settings'].debug_mode}"
         )
 
