@@ -74,7 +74,6 @@ WorkTimer has a fixed top navigation bar with the following pages:
 | **Board** | Kanban board + hierarchy view of tracker work items (shown when a tracker is configured) |
 | **Reports** | Time analytics dashboard — tiles, charts, CSV export |
 | **Query Editor** | Write and run SQL over your data |
-| **Tasks** | Built-in task manager — shown when switched on for this WorkTimer |
 | **Notepad** | Markdown notes organised in a sidebar |
 | **Log** | Real-time log of what WorkTimer does for you |
 | **Documentation** | This guide, plus the Excel import, shortcuts, changelog and tracker contacts |

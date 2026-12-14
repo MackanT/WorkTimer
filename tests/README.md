@@ -29,7 +29,6 @@ directly against the venv instead:
 | `test_ui_styles.py` | content-idempotent theme resolution, width fallback |
 | `test_events.py` | `register_unique` (no SPA handler stacking), register/unregister |
 | `test_notepad_logic.py` | checkbox toggle, title/filename derivation, save-note collision suffixing |
-| `test_tasks_logic.py` | task-id extraction, NULL-last sorting, `Task.from_df_row`, card signature |
 | `test_devops.py` | credential skipping, `get_description` 4-tuple, epic/feature/story hierarchy df |
 | `test_forms.py` | conditional field visibility, widget-class coverage of every config field type |
 | `test_globals.py` | shared DB connection, next-2 AM scheduler math |

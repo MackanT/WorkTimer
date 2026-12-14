@@ -9,7 +9,6 @@ from . import (
     query_editor_page,
     board_page,
     reports_page,
-    tasks_page,
     notepad_page,
     info_page,
     settings_page,
@@ -326,7 +325,6 @@ async def _setup_spa_shell() -> bool:
             "/board": board_page,
             "/reports": reports_page,
             "/query_editor": query_editor_page,
-            "/tasks": tasks_page,
             "/notepad": notepad_page,
             "/log": log_page,
             "/info": info_page,
@@ -347,7 +345,7 @@ async def root_page():
 # Direct Access Pages (for refresh support)
 # These allow refreshing on /time, /board, etc. without 404 errors.
 # Every route renders the same SPA shell, which routes to the matching sub-page
-# — registered in a loop instead of nine identical handler functions.
+# — registered in a loop instead of eight identical handler functions.
 # ============================================================================
 
 _SPA_ROUTES = [
@@ -355,7 +353,6 @@ _SPA_ROUTES = [
     "/board",
     "/reports",
     "/query_editor",
-    "/tasks",
     "/notepad",
     "/log",
     "/info",

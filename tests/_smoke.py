@@ -11,7 +11,6 @@ from nicegui import background_tasks
 
 PAGES = {  # path -> text proving the page rendered seeded data (None: build check only)
     "/time": "Acme",
-    "/tasks": "Write report",
     "/query_editor": "hours by customer",
     "/reports": None,
     "/board": None,
@@ -24,8 +23,8 @@ PAGES = {  # path -> text proving the page rendered seeded data (None: build che
 
 def seed(db) -> None:
     """Customers (one with a raise, one disabled), projects (one disabled),
-    completed entries across two months, a running timer, a bonus, tasks, a
-    saved query and cached work items."""
+    completed entries across two months, a running timer, a bonus, a saved
+    query and cached work items."""
     db.insert_bonus("2026-01-01", 10)
     db.insert_customer("Acme", "2026-01-01", 1000, tracker_project="PLAT",
                        expected_work_pct=50, color="#e11d48")
@@ -54,9 +53,6 @@ def seed(db) -> None:
     db.insert_timer_start_row(*ids("Beta", "Ops"), f"{now - timedelta(hours=1):%Y-%m-%d %H:%M}")
     db.disable_project("Beta", "Old")
     db.disable_customer("Gamma")
-    db.insert_task("Write report", priority="High", due_date=f"{now + timedelta(days=3):%Y-%m-%d}",
-                   customer_name="Acme", project_name="Build")
-    db.insert_task("Fix login", priority="Critical", customer_name="Beta", project_name="Ops")
     db.insert_saved_query("hours by customer",
                           "select customer_name, sum(total_time) as h from time group by customer_name")
     db.update_devops_data(pd.DataFrame([

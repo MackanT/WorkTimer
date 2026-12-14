@@ -88,10 +88,8 @@ class AppCore:
         configs = self.config_loader.load_all()
         self.settings = configs["settings"]
         self.ui_config = self.config_loader.get_raw_dict("ui")
-        self.tasks_config = self.config_loader.get_raw_dict("tasks")
         self.query_config = self.config_loader.get_raw_dict("query")
         self.devops_contacts = self.config_loader.get_raw_dict("devops_contacts")
-        self.task_visuals = self.config_loader.get_raw_dict("task_visuals")
         self.debug = self.settings.debug_mode
         self.theme = self.config_loader.get_raw_dict("theme")
         from ..helpers import UI_STYLES
