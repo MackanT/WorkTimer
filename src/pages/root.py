@@ -1,7 +1,5 @@
 import asyncio
 import logging
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone, tzinfo
 
 from .. import clock
 
@@ -20,6 +18,7 @@ from ..auth import AuthError
 from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..pg_connection import LOCAL_USER
+from ..timers import check_running_timers, timer_label
 from ..user_paths import pref_key
 from ..ui.command_palette import setup_command_palette
 
@@ -152,88 +151,14 @@ BROWSER_ZONE_JS = "Intl.DateTimeFormat().resolvedOptions().timeZone"
 ZONE_KEPT_PREF = "timezone_kept_for"
 
 
-def offer_browser_zone(user_zone: str, browser_zone, kept, offered) -> bool:
-    """Whether the shell offers to switch to the browser's zone: the browser
-    reports a zone the user could pick (`offered`), it isn't the user's own,
-    and the user hasn't chosen "Keep" while in it (`kept`)."""
-    return (isinstance(browser_zone, str) and browser_zone != user_zone
-            and browser_zone not in (kept or ()) and browser_zone in offered)
-
-
 # ── timers left running (6.4.0, spec D24, D25) ──────────────────────────────
+# The check itself is src/timers.py; the shell shows its pills and warnings.
 
 # How often the shell looks at the running timers, on every page.
 TIMER_CHECK_SECONDS = 60
 # app.storage.user (under the user's key): the warnings already shown, as
 # "long:<entry key>" / "yesterday:<entry key>" — each once per timer.
 TIMER_WARNED_PREF = "timer_warnings_shown"
-
-
-def timer_label(timer) -> str:
-    """A running timer's nav pill text: "Customer / Project"."""
-    return f"{timer['customer_name']} / {timer['project_name']}"
-
-
-@dataclass(frozen=True)
-class TimerCheck:
-    """What the shell does about the running timers.
-
-    long: entry keys of the timers past the limit (red pills).
-    warnings: (warning id, message) to show now — not shown before.
-    warned: the warning ids to remember: those shown before or now, of
-        timers still running (a stopped timer's are dropped).
-    """
-
-    long: frozenset
-    warnings: tuple
-    warned: tuple
-
-
-def check_running_timers(timers, limit_hours: float, now: datetime, zone: tzinfo,
-                         warned=()) -> TimerCheck:
-    """The long-timer check (D25) — no I/O, so it is tested on its own.
-
-    Args:
-        timers: running timers, records with time_id, customer_name,
-            project_name and start_time ("YYYY-MM-DD HH:MM:SS", the user's
-            local time) — get_running_timer_details().
-        limit_hours: the user's limit (time_settings.long_timer_hours);
-            0 = no long-timer warning and no red pill.
-        now: the user's wall-clock time, naive (clock.now_local(zone)).
-        zone: the user's zone, so a run across a DST change is measured right.
-        warned: warning ids shown before (app.storage.user).
-
-    Returns:
-        The red pills, the warnings to show now and the ids to remember. A
-        timer past the limit gets one warning; one whose start date is before
-        today (the user's) gets its own "running since yesterday" warning.
-    """
-    warned = set(warned or ())
-    today = now.date()
-    utc_now = now.replace(tzinfo=zone).astimezone(timezone.utc)
-    long, warnings, keep = set(), [], []
-    for timer in timers:
-        key = int(timer["time_id"])
-        start = datetime.strptime(str(timer["start_time"])[:19], "%Y-%m-%d %H:%M:%S")
-        ran = utc_now - start.replace(tzinfo=zone).astimezone(timezone.utc)
-        label = timer_label(timer)
-        due = []
-        if limit_hours > 0 and ran > timedelta(hours=limit_hours):
-            long.add(key)
-            since = f"{start:%H:%M}" if start.date() == today else f"{start:%Y-%m-%d %H:%M}"
-            due.append((f"long:{key}", f"Timer {label} has run for more than "
-                        f"{limit_hours:g} h (since {since}) — stop it if you're done."))
-        if start.date() < today:
-            when = ("yesterday" if start.date() == today - timedelta(days=1)
-                    else f"{start:%Y-%m-%d}")
-            due.append((f"yesterday:{key}", f"Timer {label} has been running since "
-                        f"{when} {start:%H:%M} — did you forget to stop it?"))
-        for warning_id, message in due:
-            if warning_id not in warned:
-                warnings.append((warning_id, message))
-        keep += [w for w in warned if w.rsplit(":", 1)[-1] == str(key)]
-        keep += [warning_id for warning_id, _ in due if warning_id not in warned]
-    return TimerCheck(frozenset(long), tuple(warnings), tuple(sorted(set(keep))))
 
 
 def _render_signed_out() -> None:
@@ -284,9 +209,12 @@ async def _setup_spa_shell() -> bool:
                 # warns instead.
                 except (RuntimeError, AssertionError):
                     warn = False
+            # The run is measured from each timer's absolute start, so a tab
+            # whose zone went stale (changed in another tab) agrees with the
+            # rest; dates are read in this tab's zone (src/timers.py).
             check = check_running_timers(
                 timers, long_timer_hours(core.ui_config.get("time_settings")),
-                clock.now_local(core.timezone), core.timezone, warned)
+                clock.now_utc(), core.timezone, warned)
             core.nav_bar.set_active_timers(
                 [timer_label(t) for t in timers],
                 long=[timer_label(t) for t in timers if int(t["time_id"]) in check.long])
@@ -441,7 +369,7 @@ async def _setup_spa_shell() -> bool:
                 browser_zone = await client.run_javascript(BROWSER_ZONE_JS, timeout=3.0)
                 kept = app.storage.user.get(pref_key(core.user_key, ZONE_KEPT_PREF))
                 offered = await core.query_engine.function_db("get_timezone_names")
-                if offer_browser_zone(core.timezone.key, browser_zone, kept, offered):
+                if clock.offer_browser_zone(core.timezone.key, browser_zone, kept, offered):
                     _show_zone_notice(browser_zone)
             except Exception as ex:  # no answer from the browser: no notice
                 core.logger.debug(f"No time-zone check: {ex!r}")

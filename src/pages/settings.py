@@ -24,25 +24,31 @@ from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
-from ..services.backups import create_backup, list_backups
+from ..pg_connection import LOCAL_USER
+from ..services.backups import KEEP, backups_dir, create_backup, list_backups
 from ..user_paths import pref_key
 from .excel_import import render_excel_import_card
 
 
 def _render_backup_card(core) -> None:
-    """Database backup as a Settings card: back up to the local backups/ folder
-    (auto-synced via OneDrive) or download a copy: an export of the user's data
-    (gzipped JSON), safe while the app runs."""
+    """Database backup as a Settings card: back up to the user's backups/
+    folder in the data folder (services/backups.py; under Docker the host's
+    data-pg/) or download a copy: an export of the user's data (gzipped
+    JSON), safe while the app runs."""
     db_file = core.query_engine.file_name
     muted = UI_STYLES.get_layout_classes("muted_text")
+    # backups/ for user 1, users/<key>/backups/ for anyone else.
+    folder = backups_dir(db_file, core.user_key).relative_to(
+        Path(db_file).resolve().parent).as_posix()
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
         ui.label("Database backup").classes(
             f"text-sm font-semibold text-{core.theme.get('accent')}"
         )
         ui.label(
-            "Consistent copies, safe while the app runs. Saved to a backups/ "
-            "folder next to the database; the newest 10 are kept."
+            f"Consistent copies, safe while the app runs. Saved to {folder}/ in "
+            f"WorkTimer's data folder (data-pg/{folder}/ under Docker); the newest "
+            f"{KEEP} are kept."
         ).classes("text-xs " + muted)
 
         list_col = ui.column().classes("w-full gap-0 mt-2 max-h-60 overflow-auto")
@@ -53,7 +59,7 @@ def _render_backup_card(core) -> None:
             with list_col:
                 if not files:
                     ui.label("No backups yet.").classes("text-sm " + muted)
-                for f in files[:10]:
+                for f in files[:KEEP]:
                     kb = f.stat().st_size / 1024
                     ui.label(f"{f.name}  ·  {kb:,.0f} KB").classes("text-xs " + muted)
 
@@ -90,7 +96,7 @@ def _render_backup_card(core) -> None:
             ).tooltip("Save a copy via your browser's download")
             ui.button("Backup now", icon="save", on_click=_backup_now).props(
                 "color=primary no-caps dense"
-            ).tooltip("Save a copy to the backups/ folder next to the database")
+            ).tooltip(f"Save a copy to {folder}/ in the data folder")
 
         _refresh()
 
@@ -518,8 +524,8 @@ def _render_time_settings_card(core) -> None:
                 "currency": str(ts.get("currency", "") or ""),
                 "target_hours_per_day": float(hours_in.value or 8),
                 "target_percent": float(pct_in.value or 100),
-                "long_timer_hours": long_timer_hours(
-                    {"long_timer_hours": long_in.value or 0}),
+                # Empty (None) = the default, 9; 0 = no warning.
+                "long_timer_hours": long_timer_hours({"long_timer_hours": long_in.value}),
             }
             try:
                 _save_yaml(_config_path(core, "time_settings.yml"), values)
@@ -538,7 +544,11 @@ def _render_time_settings_card(core) -> None:
 
 async def _render_about_card(core) -> None:
     """App version + update status (reuses the cached daily update check),
-    plus prefilled GitHub links for bug reports / feature requests."""
+    plus prefilled GitHub links for bug reports / feature requests.
+
+    The update status is user 1's only, like the nav badge (spec D3, D41):
+    hosted, the owner, whose deploy it is; single-user, the only user. Anyone
+    else sees the version, and the update check never runs for them."""
     from ..services.update_checker import (
         _current_version,
         check_for_update,
@@ -547,17 +557,18 @@ async def _render_about_card(core) -> None:
 
     muted = UI_STYLES.get_layout_classes("muted_text")
     version = _current_version()
-    status_txt, status_icon, status_cls = "Update check unavailable", "help", muted
-    try:
-        result = await check_for_update()
-        if result.get("available"):
-            status_txt = f"v{result['latest']} available — update with git pull"
-            status_icon, status_cls = "upgrade", "text-amber-400"
-        else:
-            status_txt = "Up to date"
-            status_icon, status_cls = "check_circle", "text-green-500"
-    except Exception:
-        pass
+    status = None  # (text, icon, classes) — none for a colleague
+    if core.user_key == LOCAL_USER:
+        status = ("Update check unavailable", "help", muted)
+        try:
+            result = await check_for_update()
+            if result.get("available"):
+                status = (f"v{result['latest']} available — update with git pull",
+                          "upgrade", "text-amber-400")
+            else:
+                status = ("Up to date", "check_circle", "text-green-500")
+        except Exception:
+            pass
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
         ui.label("About").classes(
@@ -565,8 +576,10 @@ async def _render_about_card(core) -> None:
         )
         with ui.row().classes("items-center gap-2 mt-1"):
             ui.label(f"WorkTimer v{version}").classes("text-sm text-white")
-            ui.icon(status_icon, size="xs").classes(f"{status_cls} shrink-0")
-            ui.label(status_txt).classes("text-xs " + muted)
+            if status:
+                status_txt, status_icon, status_cls = status
+                ui.icon(status_icon, size="xs").classes(f"{status_cls} shrink-0")
+                ui.label(status_txt).classes("text-xs " + muted)
         # Opens GitHub's new-issue form prefilled (version + run mode
         # included) — the user reviews and submits it there.
         with ui.row().classes("items-center gap-2 mt-2"):

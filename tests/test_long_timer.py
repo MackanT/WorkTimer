@@ -1,9 +1,11 @@
 """Timers left running (6.4.0, spec D24, D25): the user's limit
-(time_settings.long_timer_hours, default 9, 0 = off), the shell's check —
-which timers are past it and which warnings are due, each once per timer —
+(time_settings.long_timer_hours, default 9, 0 = off), the check in
+src/timers.py — which timers are past it and which warnings are due, each once
+per timer, measured from the absolute start so a tab with a stale zone agrees —
 the running timers' entry keys and start times from the data layer, and on a
 page: the red nav pill, the sticky warning, "running since yesterday" in the
-user's zone, limit 0 and the Settings field.
+user's zone, a tab whose zone went stale, limit 0 and the Settings field
+(empty = the default).
 
 The decision tests need nothing else. The page tests run the app on a
 throwaway Postgres database as user 1, like tests/test_user_timezone.py, with
@@ -13,7 +15,7 @@ the settings folder (user 1's time_settings.yml) in a temporary folder.
 import asyncio
 import logging
 import re
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -21,19 +23,24 @@ import pytest
 import yaml
 
 from src.config import LONG_TIMER_HOURS_DEFAULT, long_timer_hours
-from src.pages.root import check_running_timers
+from src.timers import TimerCheck, check_running_timers
 
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
 AUCKLAND = ZoneInfo("Pacific/Auckland")
+NEW_YORK = ZoneInfo("America/New_York")
 
 
-def _timer(time_id, start, customer="Acme", project="Build"):
+def _timer(time_id, start, zone=STOCKHOLM, customer="Acme", project="Build"):
+    """A running timer as get_running_timer_details() hands it out: started at
+    `start` on `zone`'s clock (the user's stored zone)."""
+    epoch = datetime.strptime(start, "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone).timestamp()
     return {"time_id": time_id, "customer_name": customer, "project_name": project,
-            "start_time": start}
+            "start_time": start, "start_epoch": epoch}
 
 
-def _at(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%d %H:%M")
+def _at(text: str, zone=STOCKHOLM) -> datetime:
+    """An instant: `text` on `zone`'s clock."""
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=zone)
 
 
 # ── the limit ───────────────────────────────────────────────────────────────
@@ -97,19 +104,38 @@ def test_only_the_long_timer_of_several_is_red():
 
 
 def test_a_timer_running_past_the_users_midnight_gets_its_own_warning():
-    """`now` and the start are the user's wall-clock time: 23:30 yesterday is
-    under the limit, but before today."""
-    check = check_running_timers([_timer(7, "2026-12-13 23:30:00")], 9,
-                                 _at("2026-12-14 00:15"), AUCKLAND)
+    """Dates are read in the user's zone: 23:30 yesterday is under the limit,
+    but before today."""
+    check = check_running_timers([_timer(7, "2026-12-13 23:30:00", AUCKLAND)], 9,
+                                 _at("2026-12-14 00:15", AUCKLAND), AUCKLAND)
 
     assert check.long == frozenset()
     assert check.warnings == (("yesterday:7", "Timer Acme / Build has been running since "
                                "yesterday 23:30 — did you forget to stop it?"),)
     assert check.warned == ("yesterday:7",)
 
-    started_today = check_running_timers([_timer(8, "2026-12-14 00:05:00")], 9,
-                                         _at("2026-12-14 00:15"), AUCKLAND)
+    started_today = check_running_timers([_timer(8, "2026-12-14 00:05:00", AUCKLAND)], 9,
+                                         _at("2026-12-14 00:15", AUCKLAND), AUCKLAND)
     assert started_today.warnings == ()
+
+
+def test_a_tab_whose_zone_is_stale_measures_the_same_run():
+    """The user moved to New York in another tab; this tab still has
+    Stockholm. The data layer hands out the start on the stored zone's clock
+    (19:55 in New York) and as an absolute time: the run is 5 minutes, not 6
+    hours, and the start's date is read in this tab's zone like "today"
+    (01:55 and 02:00 in Stockholm) — no warning of either kind."""
+    timer = _timer(7, "2026-12-14 19:55:00", NEW_YORK)
+    now = _at("2026-12-15 02:00", STOCKHOLM)  # 20:00 in New York
+
+    assert check_running_timers([timer], 4, now, STOCKHOLM) == TimerCheck(frozenset(), (), ())
+    assert check_running_timers([timer], 4, now, NEW_YORK) == TimerCheck(frozenset(), (), ())
+
+
+def test_now_must_be_an_instant():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        check_running_timers([_timer(7, "2026-12-14 08:00:00")], 9,
+                             _at("2026-12-14 09:00").replace(tzinfo=None), STOCKHOLM)
 
 
 def test_long_and_past_midnight_are_two_warnings_each_once():
@@ -160,7 +186,7 @@ def _ids(db, customer, project):
 
 
 @pytest.mark.postgres
-def test_running_timers_come_with_their_entry_key_and_local_start(db):
+def test_running_timers_come_with_their_entry_key_and_local_and_absolute_start(db):
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
     db.insert_project("Acme", "Support")
@@ -171,15 +197,21 @@ def test_running_timers_come_with_their_entry_key_and_local_start(db):
 
     details = db.get_running_timer_details()
 
-    assert list(details.columns) == ["time_id", "customer_name", "project_name", "start_time"]
+    assert list(details.columns) == ["time_id", "customer_name", "project_name", "start_time",
+                                     "start_epoch"]
     assert [tuple(r) for r in details[["customer_name", "project_name", "start_time"]].values] == [
         ("Acme", "Support", "2026-09-01 09:00:00"), ("Beta", "Ops", "2026-09-01 08:00:00")]
+    # Stockholm is UTC+2 in September: the starts as instants.
+    assert details["start_epoch"].tolist() == [
+        datetime(2026, 9, 1, 7, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 9, 1, 6, tzinfo=timezone.utc).timestamp()]
     # get_running_timer_names is as it was, for its callers.
     assert list(db.get_running_timer_names().columns) == ["customer_name", "project_name"]
 
     db.set_user_timezone("America/New_York")  # the start, on the user's clock
-    assert db.get_running_timer_details()["start_time"].tolist() == [
-        "2026-09-01 03:00:00", "2026-09-01 02:00:00"]
+    moved = db.get_running_timer_details()
+    assert moved["start_time"].tolist() == ["2026-09-01 03:00:00", "2026-09-01 02:00:00"]
+    assert moved["start_epoch"].tolist() == details["start_epoch"].tolist()  # the same instants
 
     db.delete_time_entry(int(details["time_id"].iloc[0]))  # the key is the entry's
     assert db.get_running_timer_details()["project_name"].tolist() == ["Ops"]
@@ -272,7 +304,7 @@ def _start(db, project: str, start: datetime) -> int:
 
 
 def _spy(monkeypatch):
-    """Record the shell's checks ((warned it read, result)) and every
+    """Record the shell's checks ((warned it read, result, timers)) and every
     notification ((message, keyword arguments)) — still shown."""
     from src.core import events
     from src.pages import root
@@ -282,7 +314,7 @@ def _spy(monkeypatch):
 
     def check(timers, limit_hours, now, zone, warned=()):
         result = real_check(timers, limit_hours, now, zone, warned)
-        checks.append((list(warned or ()), result))
+        checks.append((list(warned or ()), result, list(timers)))
         return result
 
     def notify(self, message, **kwargs):
@@ -343,7 +375,7 @@ async def test_a_long_timer_turns_red_and_warns_once_on_any_page(app_on_pg, user
     notes.clear()
     seen = len(checks)
     await _open(user, "/time")
-    await _until(lambda: any(f"long:{build}" in warned for warned, _ in checks[seen:]),
+    await _until(lambda: any(f"long:{build}" in warned for warned, *_ in checks[seen:]),
                  "a check that knows the warning was shown")
     assert not [m for m, _ in notes if LONG_WARNING in m]
     assert _pills(user)["Acme / Build"] is True
@@ -367,6 +399,38 @@ async def test_running_since_yesterday_follows_the_users_zone(app_on_pg, user, m
     await _until(lambda: any(expected in m for m, _ in notes), "the past-midnight warning")
     [(_, kwargs)] = [(m, k) for m, k in notes if expected in m]
     assert kwargs["timeout"] == 0 and kwargs["close_button"] == "Dismiss"
+
+
+@on_a_page
+async def test_a_tab_whose_zone_went_stale_measures_the_same_run(app_on_pg, user, monkeypatch):
+    """This tab opened on Stockholm; then the user moved to New York in another
+    tab and started a timer 5 minutes ago there. The data layer now hands out
+    the start on New York's clock, the tab still reads Stockholm's: the check
+    measures from the absolute start and reads both dates in Stockholm — no
+    long-timer warning (limit 4 h), no "since yesterday", no red pill."""
+    from src import clock
+    from src.pages import root
+
+    instant = datetime(2026, 12, 1, 1, 0, tzinfo=timezone.utc)  # 02:00 Stockholm, 20:00 NY
+    monkeypatch.setattr(clock, "now_in", lambda tz: instant.astimezone(tz).replace(tzinfo=None))
+    monkeypatch.setattr(root, "TIMER_CHECK_SECONDS", 0.1)  # the shell's minute, shortened
+    (app_on_pg.settings / "time_settings.yml").write_text("long_timer_hours: 4\n", "utf-8")
+    checks, notes = _spy(monkeypatch)
+
+    core = await _open(user, "/log")
+    assert core.timezone.key == "Europe/Stockholm"
+    app_on_pg.db.set_user_timezone("America/New_York")  # in another tab
+    _start(app_on_pg.db, "Build", datetime(2026, 11, 30, 19, 55))  # New York's clock
+
+    def checks_with_the_timer():
+        return [result for _, result, timers in checks if timers]
+
+    await _until(lambda: len(checks_with_the_timer()) >= 3, "checks that see the timer")
+    assert core.timezone.key == "Europe/Stockholm"  # still stale
+    assert all(result == TimerCheck(frozenset(), (), ())
+               for result in checks_with_the_timer())
+    assert not [m for m, _ in notes if "has run for more than" in m or "running since" in m]
+    assert _pills(user) == {"Acme / Build": False}
 
 
 @on_a_page
@@ -408,3 +472,16 @@ async def test_settings_edits_the_limit(app_on_pg, user):
     saved = yaml.safe_load((app_on_pg.settings / "time_settings.yml").read_text("utf-8"))
     assert saved["long_timer_hours"] == 4.5
     assert long_timer_hours(core.ui_config["time_settings"]) == 4.5  # the shell's next check
+
+    # Cleared, the field saves the default; 0 still turns the warning off.
+    for typed, stored in ((None, LONG_TIMER_HOURS_DEFAULT), (0, 0)):
+        with user.client:
+            field.value = typed
+        UserInteraction(user, {save}, None).click()
+        await _until(lambda: _stored_limit(app_on_pg.settings) == stored,
+                     f"the limit saved as {stored}")
+        assert long_timer_hours(core.ui_config["time_settings"]) == stored
+
+
+def _stored_limit(settings):
+    return yaml.safe_load((settings / "time_settings.yml").read_text("utf-8"))["long_timer_hours"]

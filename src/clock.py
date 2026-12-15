@@ -21,7 +21,7 @@ Call as ``clock.now_local(zone)`` (module attribute), so tests can freeze time
 by patching one name.
 """
 
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, timezone, tzinfo
 from functools import cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
@@ -56,6 +56,13 @@ def now_in(tz: tzinfo) -> datetime:
     return datetime.now(tz).replace(tzinfo=None)
 
 
+def now_utc() -> datetime:
+    """The current instant, timezone-aware in UTC — for how long something has
+    run, which no zone may change (a running timer, 6.4.0 D25). Read through
+    now_in, so a test freezing that freezes this too."""
+    return now_in(timezone.utc).replace(tzinfo=timezone.utc)
+
+
 @cache
 def zone_names() -> tuple[str, ...]:
     """The time zones a user can pick, sorted: every IANA Region/City zone,
@@ -73,3 +80,12 @@ def user_zone(name) -> ZoneInfo:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
         raise ValueError(f"'{name}' is not a time zone (pick one like Europe/Stockholm)") from None
+
+
+def offer_browser_zone(own_zone: str, browser_zone, kept, offered) -> bool:
+    """Whether to offer switching to the browser's zone (spec D21): the browser
+    reports a zone the user could pick (`offered`), it isn't the user's own
+    (`own_zone`, a name), and the user hasn't chosen "Keep" while in it
+    (`kept`)."""
+    return (isinstance(browser_zone, str) and browser_zone != own_zone
+            and browser_zone not in (kept or ()) and browser_zone in offered)

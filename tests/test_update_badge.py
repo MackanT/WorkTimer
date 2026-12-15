@@ -1,6 +1,9 @@
 """The "vX available" badge is user 1's alone (6.4.0, D3): hosted, that is the
 owner, whose first sign-in took over user 1; a colleague never gets it, but
-still gets the what's-new popup once a new version is deployed.
+still gets the what's-new popup once a new version is deployed. The same goes
+for Settings → Data → About (D41): the owner sees "vX available — update
+with …", a colleague the version only, and the update check never runs for
+them.
 
 Hosted mode on Postgres, as in tests/test_sign_in_pages_pg.py: simulated users
 carry Cloudflare Access tokens (tests/_access.py). The update check is faked,
@@ -31,6 +34,7 @@ pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scop
 
 OWNER_EMAIL = "ada@example.com"
 BADGE = "v99.0.0 available"
+ABOUT_NOTICE = "v99.0.0 available — update with"
 
 
 @pytest.fixture(scope="module")
@@ -44,16 +48,20 @@ def app_url(pg_schema_db_module, pg_logins):
         wt_globals._shared_pools.pop(url).close()
 
 
-def _latest_on_github(monkeypatch, latest: str | None) -> None:
+def _latest_on_github(monkeypatch, latest: str | None) -> list:
     """Fake the update check: `latest` is the version on GitHub's main
-    (None: nothing newer than this install)."""
+    (None: nothing newer than this install). Returns the list of the checks
+    made, which each append to."""
+    calls = []
 
     async def check_for_update(force: bool = False) -> dict:
+        calls.append(force)
         current = update_checker._current_version()
         return {"available": latest is not None, "latest": latest or current,
                 "current": current}
 
     monkeypatch.setattr(update_checker, "check_for_update", check_for_update)
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -115,3 +123,27 @@ async def test_every_user_still_gets_the_whats_new_popup_after_a_deploy(
 
     await browser.should_see("WorkTimer updated to v99.0.0")
     await browser.should_see("Changes since 6.0.0")
+
+
+async def test_about_shows_the_update_to_the_owner_only(create_user, monkeypatch):
+    calls = _latest_on_github(monkeypatch, "99.0.0")
+    current = update_checker._current_version()
+    colleague = _sign_in(create_user(), BOB, "bob@example.com")
+    await colleague.open("/settings?tab=data")
+    await page_built()
+    assert _user_key(colleague) != LOCAL_USER
+
+    await colleague.should_see(f"WorkTimer v{current}")
+    # No "vX available — update with …", and no "Update check unavailable".
+    await colleague.should_not_see("available")
+    await colleague.should_not_see("Up to date")
+    assert calls == []  # neither the About card nor the shell checked for them
+
+    owner = _sign_in(create_user(), ADA, OWNER_EMAIL)
+    await owner.open("/settings?tab=data")
+    await page_built()
+
+    assert _user_key(owner) == LOCAL_USER
+    await owner.should_see(f"WorkTimer v{current}")
+    await owner.should_see(ABOUT_NOTICE)
+    assert calls  # checked for the owner

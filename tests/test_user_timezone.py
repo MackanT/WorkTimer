@@ -24,7 +24,7 @@ from _smoke import REAL_STORAGE, app_url, page_built  # noqa: E402, F401
 from src import clock  # noqa: E402
 from src.core import app as core_app  # noqa: E402
 from src.pages import root  # noqa: E402
-from src.pages.root import offer_browser_zone  # noqa: E402
+from src.clock import offer_browser_zone  # noqa: E402
 from src.pg_connection import PgConfig, Pools  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
 from src.services import update_checker  # noqa: E402

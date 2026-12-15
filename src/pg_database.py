@@ -915,12 +915,16 @@ class PgDatabase:
 
     def get_running_timer_details(self) -> pd.DataFrame:
         """Every running timer: its entry key (time_id), customer_name,
-        project_name and start_time (local), in get_running_timer_names'
-        order — what the shell's long-timer check reads (6.4.0, D25)."""
+        project_name, start_time (local, for display) and start_epoch (the
+        start in seconds since 1970-01-01 UTC), in get_running_timer_names'
+        order — what the shell's long-timer check reads (6.4.0, D25). The
+        check measures from start_epoch, so a tab whose zone is stale gets the
+        same run time."""
         return self.fetch_query(
             f"""
             select te.key_time_entry as time_id, c.customer_name, p.project_name,
-                   {_local('te.started_at')} as start_time
+                   {_local('te.started_at')} as start_time,
+                   extract(epoch from te.started_at) as start_epoch
             from time_entries te
             join projects p on p.key_project = te.fk_project
             join customers c on c.key_customer = p.fk_customer
