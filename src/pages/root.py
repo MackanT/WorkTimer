@@ -279,8 +279,11 @@ async def _setup_spa_shell() -> bool:
             if warn:
                 try:
                     warned = list(app.storage.user.get(warned_key) or [])
-                except RuntimeError:  # no browser request behind this call:
-                    warn = False      # the next minute's check warns instead
+                # No browser request behind this call (RuntimeError), or one whose
+                # user storage is gone (NiceGUI asserts): the next minute's check
+                # warns instead.
+                except (RuntimeError, AssertionError):
+                    warn = False
             check = check_running_timers(
                 timers, long_timer_hours(core.ui_config.get("time_settings")),
                 clock.now_local(core.timezone), core.timezone, warned)
