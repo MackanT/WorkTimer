@@ -94,10 +94,11 @@ with a bare `datetime.now()` fails there.
 - NiceGUI stays on 2.x (`<3`) until the new front end replaces it.
 - **The shell** (`_setup_spa_shell` in src/pages/root.py) builds the nav bar, the command palette
   (Ctrl+K), the running-timer check every minute (a red pill past `time_settings.long_timer_hours`,
-  each warning once per timer), the update badge, the post-update popup, the browser-zone notice
-  and the token-expiry warnings, then `ui.sub_pages` with one route per page. A new page goes into
-  that map, `_SPA_ROUTES` and the navigation in config/config_ui.yml. "Data Input" opens entity
-  dialogs (src/pages/add_data.py), not a page.
+  each warning once per timer; the decision is src/timers.py, the shell only shows it), the update
+  badge, the post-update popup, the browser-zone notice and the token-expiry warnings, then
+  `ui.sub_pages` with one route per page. A new page goes into that map, `_SPA_ROUTES` and the
+  navigation in config/config_ui.yml. "Data Input" opens entity dialogs (src/pages/add_data.py),
+  not a page.
 - **From a background task or thread**, reach the UI through `core.event_bus.emit(...)` /
   `core.event_bus.notify(...)`. `core._setup_page_timers("page", *fns)` replaces a page's previous
   background tasks.
