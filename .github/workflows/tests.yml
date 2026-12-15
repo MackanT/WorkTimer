@@ -1,0 +1,38 @@
+# The test suite on every pull request and push to main, against Postgres 18
+# like the app (tests/README.md). WORKTIMER_REQUIRE_PG=1 makes an unreachable
+# Postgres fail the run: locally those tests are skipped instead.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    services:
+      # The tests' default admin URL (tests/conftest.py):
+      # postgresql://postgres:worktimer-dev@127.0.0.1:5432/postgres
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: worktimer-dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      WORKTIMER_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major tags since v8: its full release tag is the pin.
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: uv run --frozen pytest -q -rs

@@ -1,6 +1,8 @@
 # Tests
 
-Regression suite for WorkTimer. Run it locally before pushing.
+Regression suite for WorkTimer. Run it locally before pushing; GitHub Actions
+also runs it on every pull request and every push to `main`
+(`.github/workflows/tests.yml`, against a `postgres:18` service).
 
 ## Postgres is required
 
@@ -21,6 +23,14 @@ and logs in as the app's roles: tests never touch a real database.
 Without a reachable Postgres, every test that needs it is skipped with "Postgres
 not reachable" and the rest of the suite still runs. Skipped is not passed: before
 pushing, run with `-rs` and check that no such skip is listed.
+
+With `WORKTIMER_REQUIRE_PG=1` those tests fail instead of skipping, so the run
+fails. CI sets it, so a pull request never goes green on skipped Postgres tests;
+locally it is unset and they skip. Set it yourself to make a local run strict:
+
+```bash
+WORKTIMER_REQUIRE_PG=1 uv run pytest -rs
+```
 
 Run one test session at a time against a server: a session drops the `wt_test_*`
 databases that an interrupted run left behind, and gives the `worktimer_app` and

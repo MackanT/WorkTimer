@@ -2,9 +2,10 @@
 
 The app runs on Postgres only, and so do its tests: `db` is the data layer
 (src/pg_database.py) on a throwaway database of the dev Postgres
-(`docker compose up -d postgres`). Without it those tests are skipped. The
-SQLite engine (src/database.py) is only the 5.x importer's now; its tests
-ask for `sqlite_db` by name.
+(`docker compose up -d postgres`). Without it those tests are skipped,
+except where WORKTIMER_REQUIRE_PG=1 (CI), where they fail. The SQLite engine
+(src/database.py) is only the 5.x importer's now; its tests ask for
+`sqlite_db` by name.
 
 Run with:  uv run pytest   (see tests/README.md)
 """
@@ -78,12 +79,14 @@ def sqlite_db(tmp_path, null_logger):
 # `wsl docker compose up -d postgres` in the repo). Each test gets its own
 # throwaway database on it, so tests share no state and never touch a real
 # database. When the server isn't running, Postgres tests are skipped and the
-# rest of the suite still runs.
+# rest of the suite still runs — unless WORKTIMER_REQUIRE_PG=1 (set by
+# .github/workflows/tests.yml): then they fail, so CI never passes on skips.
 
 PG_ADMIN_URL = os.getenv(
     "WORKTIMER_TEST_PG_URL",
     "postgresql://postgres:worktimer-dev@127.0.0.1:5432/postgres",
 )
+PG_REQUIRED = os.getenv("WORKTIMER_REQUIRE_PG") == "1"
 PG_TEST_PREFIX = "wt_test_"
 
 
@@ -96,12 +99,16 @@ def _drop_database(admin, name: str) -> None:
 @pytest.fixture(scope="session")
 def pg_server() -> str:
     """Admin conninfo for the dev Postgres; skips the test when it's
-    unreachable. Also sweeps throwaway databases that a crashed earlier run
-    left behind (so two test sessions must not run at the same time)."""
+    unreachable (fails it when WORKTIMER_REQUIRE_PG=1). Also sweeps throwaway
+    databases that a crashed earlier run left behind (so two test sessions
+    must not run at the same time)."""
     psycopg = pytest.importorskip("psycopg")
     try:
         admin = psycopg.connect(PG_ADMIN_URL, autocommit=True, connect_timeout=3)
-    except psycopg.OperationalError:
+    except psycopg.OperationalError as exc:
+        if PG_REQUIRED:  # the URL is left out: WORKTIMER_TEST_PG_URL may hold a real password
+            pytest.fail(f"Postgres not reachable and WORKTIMER_REQUIRE_PG=1: {exc}",
+                        pytrace=False)
         pytest.skip("Postgres not reachable — start it with `docker compose up -d postgres` "
                     "(Docker in WSL: `wsl docker compose up -d postgres` in the repo)")
     with admin:
