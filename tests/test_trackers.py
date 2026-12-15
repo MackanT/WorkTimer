@@ -4,6 +4,9 @@ import logging
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
+import requests
+from azure.devops.exceptions import AzureDevOpsServiceError
 
 from src.trackers.azure import AzureDevOpsProvider
 from src.trackers.base import DEFAULT_TYPE_HIERARCHY, WORK_ITEM_COLUMNS
@@ -108,6 +111,55 @@ def test_fetch_work_items_empty_result(monkeypatch):
     assert df.empty and list(df.columns) == WORK_ITEM_COLUMNS
 
 
+class _Wit:
+    """The work-item-tracking client: its WIQL query answers `answer` — a
+    list of ids, or an exception it raises."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def query_by_wiql(self, wiql):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return SimpleNamespace(work_items=[SimpleNamespace(id=i) for i in self.answer])
+
+    def get_work_items(self, ids, expand=None):
+        return [SimpleNamespace(id=i, fields={
+            "System.WorkItemType": "User Story", "System.Title": f"Item {i}",
+            "System.TeamProject": "Platform"}) for i in ids]
+
+
+def _provider_answering(answer, customer="Acme"):
+    p = create_provider_for_row(_row(customer_name=customer), _log)
+    p.wit_client, p.project_name, p.projects = _Wit(answer), "Platform", ["Platform"]
+    return p
+
+
+FETCH_FAILURES = {
+    "provider error": AzureDevOpsServiceError(SimpleNamespace(
+        message="TF400813: not authorized", inner_exception=None, exception_id=None,
+        type_name=None, type_key="UnauthorizedRequestException", error_code=0,
+        event_id=0, custom_properties=None)),
+    "http error": requests.HTTPError("503 Server Error: Service Unavailable"),
+    "expired token": Exception("Your Personal Access Token has expired."),
+    "exception": ConnectionError("connection reset"),
+}
+
+
+@pytest.mark.parametrize("failure", FETCH_FAILURES)
+def test_a_failed_fetch_raises_instead_of_looking_like_no_items(failure):
+    """An empty frame means the customer has no items; a fetch that failed
+    must not look like that, or the sync would count it as done."""
+    with pytest.raises(RuntimeError, match="Error fetching work items"):
+        _provider_answering(FETCH_FAILURES[failure]).fetch_work_items()
+
+
+def test_a_customer_with_no_items_is_an_empty_frame():
+    df = _provider_answering([]).fetch_work_items()
+    assert df.empty and list(df.columns) == WORK_ITEM_COLUMNS
+    assert _provider_answering([]).get_workitem_level() == (False, "No work items found.")
+
+
 # ── the provider-neutral manager ────────────────────────────────────────────
 
 def test_manager_builds_clients_via_registry(monkeypatch):
@@ -135,8 +187,24 @@ def test_manager_concats_provider_frames(monkeypatch):
     monkeypatch.setattr(
         mgr.clients["Acme"], "fetch_work_items", lambda **kw: fake
     )
-    status, df = mgr.get_epics_feature_df()
-    assert status and len(df) == 1
+    status, df, failed = mgr.get_epics_feature_df()
+    assert status and len(df) == 1 and failed == set()
+
+
+@pytest.mark.parametrize("failure", FETCH_FAILURES)
+def test_the_manager_reports_a_failed_customer_and_returns_the_others(failure):
+    """Beta's items still load; Acme is reported failed — not as a customer
+    without items. Gamma really has none: not failed."""
+    mgr = TrackerManager.__new__(TrackerManager)
+    mgr.log = _log
+    mgr.clients = {"Acme": _provider_answering(FETCH_FAILURES[failure]),
+                   "Beta": _provider_answering([7, 8], customer="Beta"),
+                   "Gamma": _provider_answering([], customer="Gamma")}
+
+    status, df, failed = mgr.get_epics_feature_df()
+
+    assert status and failed == {"Acme"}
+    assert df["customer_name"].tolist() == ["Beta", "Beta"] and df["id"].tolist() == [7, 8]
 
 
 # ── compat ──────────────────────────────────────────────────────────────────

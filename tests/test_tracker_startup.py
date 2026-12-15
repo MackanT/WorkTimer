@@ -3,8 +3,9 @@
 Connecting has a timeout, the first sync none: a first sync slower than the
 timeout used to be cancelled with it, so the engine was never adopted and the
 sync was retried, and cancelled again, on every navigation. And a customer
-counts as fetched in full only once its merge is saved: a failed fetch used to
-be remembered as done, so the items the watermark skips never came.
+counts as fetched in full only once its merge is saved, and only when its own
+fetch succeeded: a failed fetch used to be remembered as done, so the items
+the watermark skips never came.
 
 Fakes only: no network, no database.
 """
@@ -19,6 +20,7 @@ import pytest
 
 from src.core import app as core_app
 from src.globals import TrackerEngine
+from src.tracker_manager import TrackerManager
 
 COLUMNS = ["customer_name", "id", "project", "type", "title", "state"]
 USER = 7
@@ -50,7 +52,9 @@ class _Tracker:
 
 
 class _Manager:
-    """What the engine uses of TrackerManager; `fetch` answers the sync."""
+    """What the engine uses of TrackerManager; `fetch` answers the sync as a
+    whole — (status, items), no customer failing on its own (the real
+    manager with a failing provider: the tests at the end)."""
 
     def __init__(self, projects: dict, fetch):
         self.clients = {customer: _Tracker() for customer in projects}
@@ -63,7 +67,8 @@ class _Manager:
         return self.clients.get(customer)
 
     def get_epics_feature_df(self, max_ids=None, changed_dates=None):
-        return self._fetch(max_ids, changed_dates)
+        status, items = self._fetch(max_ids, changed_dates)
+        return status, items, set()
 
 
 class _Store:
@@ -293,3 +298,81 @@ async def test_a_failed_full_fetch_is_retried_on_the_next_sync_a_saved_one_is_no
     await engine.refresh_tracker_data(incremental=True)  # from its watermark again
 
     assert asked == [{"Beta": 2}, {"Beta": 2}, {"Acme": 1, "Beta": 2}]
+
+
+# ── one customer's fetch fails: the real TrackerManager ─────────────────────
+
+
+class _Provider(_Tracker):
+    """A connected customer's provider: each fetch answers the next of
+    `answers` — its items, or an exception it raises — and records the
+    watermark it was asked from (None: in full)."""
+
+    def __init__(self, customer, projects, answers):
+        self.customer_name, self.projects = customer, list(projects)
+        self.answers, self.asked = list(answers), []
+
+    def fetch_work_items(self, min_id=None, min_changed_date=None):
+        self.asked.append(min_id)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _manager(*providers):
+    """The real TrackerManager over providers connected already."""
+    manager = TrackerManager.__new__(TrackerManager)  # no connect(): no network
+    manager.clients = {p.customer_name: p for p in providers}
+    manager.log = _logger()
+    return manager
+
+
+@pytest.mark.parametrize("beta_finds", ["items", "nothing"])
+async def test_a_customer_whose_fetch_failed_is_fetched_in_full_again_the_other_is_not(beta_finds):
+    """Each customer has a project with nothing cached (Mobile, Infra), so
+    both are fetched in full. Acme's fetch fails: only Beta — with items or
+    with none at all — counts as fetched in full, and its items load all the
+    same. The next sync asks Acme in full again, Beta from its watermark."""
+    found = (_items(("Beta", 9, "Ops", "User Story", "Monitor", "New"))
+             if beta_finds == "items" else _items())
+    acme = _Provider("Acme", ["Platform", "Mobile"], [
+        ConnectionError("connection reset"),
+        _items(("Acme", 5, "Mobile", "User Story", "Old story", "New"))])
+    beta = _Provider("Beta", ["Ops", "Infra"], [found, _items()])
+    store = _Store([("Acme", 1, "Platform", "User Story", "Login", "New"),
+                    ("Beta", 2, "Ops", "User Story", "Deploy", "New")])
+    engine = TrackerEngine(query_engine=store, log_engine=_logger())
+    engine.manager = _manager(acme, beta)
+
+    await engine.refresh_tracker_data(incremental=True)
+
+    assert engine._fully_fetched == {("Beta", "Ops"), ("Beta", "Infra")}
+    assert set(engine.df["title"]) == {"Login", "Deploy", *found["title"]}
+
+    await engine.refresh_tracker_data(incremental=True)
+
+    assert acme.asked == [None, None]  # in full, and in full again
+    assert beta.asked == [None, 9 if beta_finds == "items" else 2]  # then from its watermark
+    assert engine._fully_fetched == {("Acme", "Platform"), ("Acme", "Mobile"),
+                                     ("Beta", "Ops"), ("Beta", "Infra")}
+    assert "Old story" in set(engine.df["title"])
+
+
+@pytest.mark.parametrize("acme_fails", [True, False], ids=["acme fails", "both fetched"])
+async def test_a_full_refresh_keeps_the_cached_items_of_a_customer_whose_fetch_failed(acme_fails):
+    """The nightly refresh replaces the cache — merging instead while a
+    customer's fetch failed, whose items would otherwise go as if it had
+    none."""
+    acme = _Provider("Acme", ["Platform"],
+                     [ConnectionError("tracker unreachable") if acme_fails else _items()])
+    beta = _Provider("Beta", ["Ops"], [_items(("Beta", 3, "Ops", "User Story", "Monitor", "New"))])
+    store = _Store([("Acme", 1, "Platform", "User Story", "Login", "New"),
+                    ("Beta", 2, "Ops", "User Story", "Deploy", "New")])
+    engine = TrackerEngine(query_engine=store, log_engine=_logger())
+    engine.manager = _manager(acme, beta)
+
+    await engine.refresh_tracker_data(incremental=False)
+
+    assert sorted(engine.df["title"]) == (["Deploy", "Login", "Monitor"] if acme_fails
+                                          else ["Monitor"])

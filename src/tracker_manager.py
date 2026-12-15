@@ -282,16 +282,22 @@ class TrackerManager:
         )
 
     def get_epics_feature_df(self, max_ids: dict = None, changed_dates: dict = None):
-        """All customers' work items in the canonical WORK_ITEM_COLUMNS shape.
+        """All customers' work items in the canonical WORK_ITEM_COLUMNS shape,
+        and the customers whose fetch failed.
 
         Field mapping lives in each provider's fetch_work_items() — this just
-        concatenates per-customer frames.
+        concatenates per-customer frames. A provider raises when its fetch
+        fails (an empty frame means the customer has no items).
 
         Args:
             max_ids: Dict of {customer_name: max_id} for incremental refresh (new items)
             changed_dates: Dict of {customer_name: iso_datetime_str} for catching edits
+
+        Returns:
+            (True, df, failed): every other customer's items, and the set of
+            customer names whose fetch failed — none of their items is in df.
         """
-        frames = []
+        frames, failed = [], set()
         for customer_name, client in self.clients.items():
             # One provider's failure must never abort the whole preload — that
             # would blank every customer's board, not just the broken one.
@@ -304,12 +310,13 @@ class TrackerManager:
                 )
             except Exception as e:
                 self.log.error(f"Work-item fetch failed for {customer_name}: {e}")
+                failed.add(customer_name)
                 continue
             if df is not None and not df.empty:
                 frames.append(df)
 
         df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame([])
-        return (True, df)
+        return (True, df, failed)
 
     def set_board_column(
         self, customer_name: str, work_item_id: int, column_name: str
@@ -696,7 +703,8 @@ class AzureDevOpsClient:
             result = self.wit_client.query_by_wiql(wiql=wiql_query)
             ids = [item.id for item in result.work_items]
             if not ids:
-                return (False, "No work items found.")
+                # The full list is empty, not failed: (False, …) means an error there.
+                return (True, []) if return_full else (False, "No work items found.")
             all_items = []
             for batch in batched(ids, 200):
                 items = self.wit_client.get_work_items(batch, expand="All")

@@ -1005,7 +1005,7 @@ async def board_page():
         filter_state["combined"] = bool(e.value)
         app.storage.user[pref_key(core.user_key, "board_combined")] = filter_state["combined"]
         _apply_combined_ui()
-        render_type_chips.refresh()
+        render_view_controls.refresh()  # the chips, and their group's label: Level / Type
         render_board.refresh()
         render_done_zone.refresh()
 
@@ -1042,7 +1042,9 @@ async def board_page():
     @ui.refreshable
     def render_view_controls():
         if view_state["view"] == "board":
-            with toolbar_group(core.theme, "Type", divider_after=True):
+            # The combined board's chips are levels (D37), a tab's are types.
+            with toolbar_group(core.theme, "Level" if filter_state["combined"] else "Type",
+                               divider_after=True):
                 render_type_chips()
             with toolbar_group(core.theme, "Search", divider_after=False):
                 search_input = ui.input(

@@ -7,15 +7,17 @@ from .tracker_manager import TrackerManager
 from .trackers import azure as _azure_tracker  # noqa: F401
 from .trackers import jira as _jira_tracker  # noqa: F401
 from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_key
-from .trackers.process import (Process, categories, combined_column, combined_level,
-                                combined_levels, first_state, from_types, guess_category,
-                                is_open)
+from .trackers.process import (AGILE, TASK_LEVEL, WORKING_LEVEL, Level, Process, categories,
+                                combined_column, combined_level, combined_levels, first_state,
+                                from_types, guess_category, is_open)
+from .trackers.registry import available_providers, get_provider_class
 from collections import defaultdict
 from dataclasses import dataclass
 import asyncio
 import logging
 import os
 import datetime
+import threading
 import time
 import weakref
 from . import clock
@@ -28,6 +30,7 @@ import pandas as pd
 # each user's. initialize_db() runs once per user and process, not per tab.
 _shared_databases: dict = {}
 _shared_pools: dict = {}
+_shared_pools_lock = threading.Lock()
 
 
 def _seconds_until_next(hour: int, now: datetime.datetime | None = None) -> float:
@@ -74,6 +77,14 @@ def _seconds_until_offset(offset: float, period: float = 3600, now: float | None
     return (offset - now) % period or period
 
 
+def _default_processes() -> tuple:
+    """The levels each tracker assumes before it reads a project: Azure
+    DevOps' Agile, then every registered tracker's own hierarchy (Jira's
+    Epic, Story, Sub-task) — where a type's name says its level."""
+    classes = [get_provider_class(key) for key in available_providers()]
+    return (AGILE, *(from_types(cls.type_hierarchy(), cls.preferred_type()) for cls in classes))
+
+
 @dataclass
 class SaveData:
     function: str
@@ -86,40 +97,39 @@ class SaveData:
 def _shared_pools_for(url: str):
     """The connection pools for DATABASE_URL, opened once. A single-user
     process refuses a database people have signed in to: without a login it
-    would be open to anyone who reaches it (docs/v6_plan.md §2)."""
-    if url not in _shared_pools:
-        from .auth import auth_config
-        from .pg_connection import ConfigError, PgConfig, Pools
+    would be open to anyone who reaches it (docs/v6_plan.md §2). Requests
+    resolve their user in worker threads, so the first ones can arrive at
+    once: a lock lets one of them build the pools."""
+    with _shared_pools_lock:
+        if url not in _shared_pools:
+            from .auth import auth_config
+            from .pg_connection import ConfigError, PgConfig, Pools
 
-        pools = Pools(PgConfig.from_env())
-        signed_in = 0 if auth_config().multi_user else pools.signed_in_users()
-        if signed_in:
-            pools.close()
-            raise ConfigError(
-                f"This database has {signed_in} signed-in user(s): run it with "
-                "WORKTIMER_AUTH=cloudflare-access. Single-user mode has no login.")
-        _shared_pools[url] = pools
-    return _shared_pools[url]
+            pools = Pools(PgConfig.from_env())
+            signed_in = 0 if auth_config().multi_user else pools.signed_in_users()
+            if signed_in:
+                pools.close()
+                raise ConfigError(
+                    f"This database has {signed_in} signed-in user(s): run it with "
+                    "WORKTIMER_AUTH=cloudflare-access. Single-user mode has no login.")
+            _shared_pools[url] = pools
+        return _shared_pools[url]
 
 
 def user_key_for(identity) -> int:
     """The user a request acts as: user 1 in single-user mode (no identity),
     else the verified identity's user — created on its first sign-in; the
-    owner's first sign-in (WORKTIMER_OWNER_EMAIL) takes over user 1's data."""
+    owner's first sign-in (WORKTIMER_OWNER_EMAIL) takes over user 1's data.
+    DATABASE_URL is always set: start-up refuses to run without it."""
     from .auth import auth_config
-    from .pg_connection import LOCAL_USER
+    from .pg_connection import LOCAL_USER, database_url
 
-    url = os.getenv("DATABASE_URL")
+    # A single-user start refuses a database people have signed in to.
+    pools = _shared_pools_for(database_url())
     if identity is None:
-        if url:  # a single-user start refuses a database people have signed in to
-            _shared_pools_for(url)
         return LOCAL_USER
-    if not url:
-        from .auth import AuthError
-
-        raise AuthError("Signing in needs Postgres: set DATABASE_URL")
-    return _shared_pools_for(url).sign_in(identity.sub, identity.email, identity.name,
-                                          claim_local=auth_config().is_owner(identity))
+    return pools.sign_in(identity.sub, identity.email, identity.name,
+                         claim_local=auth_config().is_owner(identity))
 
 
 async def request_user_key(request) -> int:
@@ -366,12 +376,44 @@ class TrackerEngine:
         """The levels the combined Board groups a project's items by: its
         process's — or, for a tracker without one (Jira), one level per type
         of its hierarchy, those below its preferred type the task level
-        (process.from_types)."""
+        (process.from_types). A customer with no live client has its own
+        cached types' levels (_cached_levels), never another customer's."""
+        if customer_name and self._client(customer_name) is None:
+            return self._cached_levels(customer_name, project)
         process = self.process(customer_name, project)
         if process is not None:
             return process
         return from_types(self.type_hierarchy(customer_name, project),
                           self.preferred_type(customer_name, project))
+
+    def _cached_levels(self, customer_name: str, project: str | None = None) -> Process:
+        """The levels of a customer with no live client, from its own cached
+        item types: each on the level the trackers' defaults name it on —
+        Agile's (Epics, Features, Tasks), then each tracker's own hierarchy
+        (Jira's Sub-tasks) — a type none names a working item. Nothing
+        cached: DEFAULT_TYPE_HIERARCHY's levels."""
+        df = self.df
+        cached = (list(dict.fromkeys(
+            df.loc[self.project_mask(df, customer_name, project), "type"].dropna()))
+            if df is not None and not df.empty else [])
+        if not cached:
+            return from_types(DEFAULT_TYPE_HIERARCHY, DEFAULT_TYPE_HIERARCHY[-1])
+        known = _default_processes()
+
+        def chip(wtype) -> str:
+            process = next((p for p in known if p.level_of(wtype) is not None), None)
+            return combined_level(process, wtype) if process is not None else WORKING_LEVEL
+
+        by_chip: dict = {}
+        for wtype in cached:
+            by_chip.setdefault(chip(wtype), []).append(wtype)
+        above = dict.fromkeys(lv.name for p in known for lv in p.portfolio)
+        levels = [Level(name, tuple(by_chip[name])) for name in above if name in by_chip]
+        levels.append(Level(WORKING_LEVEL, tuple(by_chip.get(WORKING_LEVEL, ()))
+                            or (DEFAULT_TYPE_HIERARCHY[-1],)))
+        if TASK_LEVEL in by_chip:
+            levels.append(Level(TASK_LEVEL, tuple(by_chip[TASK_LEVEL]), tasks=True))
+        return Process(tuple(levels))
 
     def combined_levels(self) -> tuple:
         """The combined Board's level chips, root → leaf: every board's levels
@@ -677,13 +719,17 @@ class TrackerEngine:
 
         # Blocking Azure DevOps API traffic — run in a worker thread so the
         # scheduled hourly sync doesn't freeze the UI for all clients.
-        status, devops_df = await asyncio.to_thread(
+        status, devops_df, failed = await asyncio.to_thread(
             self.manager.get_epics_feature_df,
             max_ids=max_ids if incremental else None,
             changed_dates=changed_dates if incremental else None,
         )
 
         if status:
+            if failed:
+                self.log.warning(
+                    f"Work items not fetched for {sorted(failed)}: their cached items "
+                    "stay, and the next sync fetches them again")
             if incremental and not devops_df.empty:
                 self.log.info(f"Merging {len(devops_df)} devops records (new + edited)")
                 await self.query_engine.function_db(
@@ -696,17 +742,23 @@ class TrackerEngine:
                 self.log.info("No new or changed devops records")
                 user_msg = "DevOps refresh complete — no new records"
             else:
+                # A full refresh replaces the cache — except when a customer's
+                # fetch failed: replacing would drop its cached items as if it
+                # had none, so the others' are merged in instead.
                 await self.query_engine.function_db(
-                    "update_devops_data", df=devops_df, mode="replace"
+                    "update_devops_data", df=devops_df, mode="merge" if failed else "replace"
                 )
                 user_msg = (
                     f"DevOps full refresh complete — loaded {len(devops_df)} records"
                 )
 
-            # Only now, with the merge saved: a fetch that failed, raised or
-            # was cancelled leaves them unsynced, so the next sync fetches
-            # them in full again.
-            self._fully_fetched.update(fetching_in_full)
+            # Only now, with the merge saved, and only the customers whose
+            # fetch succeeded (one with no items too): a fetch that failed,
+            # raised or was cancelled leaves them unsynced, so the next sync
+            # fetches them in full again.
+            self._fully_fetched.update(
+                (customer, project) for customer, project in fetching_in_full
+                if customer not in failed)
             await self.load_df()
 
             # Record sync timestamps

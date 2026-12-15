@@ -248,7 +248,7 @@ async def test_a_project_with_nothing_cached_has_its_customer_fetched_in_full_on
 
     def fetch(max_ids=None, changed_dates=None):
         asked.append(dict(max_ids or {}))
-        return True, pd.DataFrame()
+        return True, pd.DataFrame(), set()
 
     class QueryEngine:
         async def function_db(self, name, *args, **kwargs):

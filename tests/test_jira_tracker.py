@@ -2,6 +2,7 @@
 
 import logging
 
+import pytest
 import requests
 
 from src.trackers.base import WORK_ITEM_COLUMNS
@@ -189,14 +190,35 @@ def test_search_issues_follows_next_page_token(monkeypatch):
     assert len(calls) == 2
 
 
-def test_fetch_work_items_degrades_to_empty_on_error(monkeypatch):
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} Client Error", response=response)
+
+
+@pytest.mark.parametrize("error", [
+    _http_error(410),  # an HTTP error
+    _http_error(401),  # an expired API token
+    RuntimeError("connection reset"),  # any exception
+], ids=["http error", "expired token", "exception"])
+def test_a_failed_fetch_raises_instead_of_looking_like_no_issues(monkeypatch, error):
+    """The manager reports the customer as failed, so the sync fetches it
+    again; an empty frame would count as a project without issues."""
     p = create_provider_for_row(_row(), _log)
     p.project_key = "ABC"
 
-    def _boom(jql):
-        raise RuntimeError("410 Gone")
+    def _failing(method, path, **kw):
+        raise error
 
-    monkeypatch.setattr(p, "_search_issues", _boom)
+    monkeypatch.setattr(p, "_request", _failing)
+    with pytest.raises(type(error)):
+        p.fetch_work_items()
+
+
+def test_a_project_without_issues_is_an_empty_frame(monkeypatch):
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    monkeypatch.setattr(p, "_request", lambda method, path, **kw: {"issues": []})
     df = p.fetch_work_items()
     assert df.empty and list(df.columns) == WORK_ITEM_COLUMNS
 

@@ -368,6 +368,63 @@ async def test_a_type_no_level_lists_is_a_working_item(user: User):
         "Epics", "Working items", "Working items", "Tasks"]
 
 
+async def test_a_disconnected_customer_keeps_its_own_levels(user: User):
+    """Beta and Delta have no live client, Acme is connected on Agile: their
+    levels come from their own cached types — Beta's Task is a task and its
+    Issue a working item (as on Basic), Delta's Sub-task a task (as on Jira)
+    — never from Acme's process, which names no Issue and no Sub-task.
+    Nothing cached: the default hierarchy's levels."""
+    from src.pages.board import board_page
+    from src.trackers.base import DEFAULT_TYPE_HIERARCHY
+
+    core, engine = await _engine_over(user, {"Acme": {"Platform": proc.AGILE}}, [
+        ("Acme", "Platform", 1, "User Story", "New"), ("Acme", "Platform", 2, "Task", "Active"),
+        ("Beta", "Ops", 21, "Epic", "To Do"), ("Beta", "Ops", 22, "Issue", "Doing"),
+        ("Beta", "Ops", 23, "Task", "To Do"),
+        ("Delta", "DEL", 32, "Story", "To Do"), ("Delta", "DEL", 34, "Sub-task", "In Progress")])
+    assert set(engine.manager.clients) == {"Acme"}
+    assert dict(zip(engine.df["id"], engine.item_levels(engine.df))) == {
+        1: "Working items", 2: "Tasks", 21: "Epics", 22: "Working items", 23: "Tasks",
+        32: "Working items", 34: "Tasks"}
+    assert engine.combined_levels() == LEVELS
+    assert engine.level_process("Gamma").types == DEFAULT_TYPE_HIERARCHY  # nothing cached
+
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "board_combined")] = True
+        await board_page()
+        [tasks] = _of(user, ui.button, lambda e: e.text == "Tasks")
+    UserInteraction(user, {tasks}, None).click()
+    await user.should_see("Task 23")
+    with user.client:
+        columns = _board_columns(user)
+    assert sorted(columns["To do"]) == ["Task 23"]
+    assert sorted(columns["In progress"]) == ["Sub-task 34", "Task 2"]
+
+
+async def test_the_chips_are_headed_level_on_the_combined_board_type_on_a_tab(user: User):
+    """The toolbar group above the chips names what they are: levels on the
+    combined board, a tab's types otherwise."""
+    from src.pages.board import board_page
+
+    await _engine_over(user, THREE_PROCESSES, LEVEL_ITEMS)
+
+    def heading() -> list:
+        return [e.text for e in _of(user, ui.label, lambda e: e.text in ("Type", "Level"))]
+
+    with user.client:
+        await board_page()
+        assert heading() == ["Type"]
+        [box] = _of(user, ui.checkbox, lambda e: e.text == "Combined")
+        box.value = True
+    await user.should_see("Issue 22")
+    with user.client:
+        assert heading() == ["Level"]
+        box.value = False
+    await user.should_see("User Story 3")
+    with user.client:
+        assert heading() == ["Type"]
+
+
 async def test_the_chosen_level_is_remembered(user: User):
     """"Working items" first; a chosen chip is the user's, kept for the next
     time the Board opens. Unchecked, the chips are the tab's types again."""
