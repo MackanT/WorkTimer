@@ -446,6 +446,7 @@ async def query_editor_page():
                             label=field.get("label", field_name),
                             initial_value=field.get("default"),
                             field_config=field,
+                            zone=core.timezone,  # date defaults: the user's date (D23)
                         )
                         dw.widget.classes(widget_width)
                         widgets[field_name] = dw

@@ -3,8 +3,7 @@
 - **GET /healthz**, for Docker's health check on the app container: 200 ``ok``
   while the database answers, 503 ``unavailable`` when it doesn't. No sign-in,
   and nothing else in the answer: it tells only whether the app reaches its
-  database. Without DATABASE_URL (SQLite) there is no server to be down, so
-  it answers ``ok``.
+  database (DATABASE_URL, which start-up requires).
 - **The heartbeat**, with HEALTHCHECK_APP_URL set (a Healthchecks.io-style
   ping URL): at start-up and then every PING_INTERVAL seconds the same
   database check, then a GET of the URL, or of ``<url>/fail`` when the check
@@ -20,6 +19,8 @@ import os
 from urllib.request import urlopen
 
 from fastapi.responses import PlainTextResponse
+
+from ..pg_connection import database_url
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +38,8 @@ def _pools(url: str):
 
 def database_ok() -> bool:
     """Whether the database answers. Blocking: run it in a thread."""
-    url = os.getenv("DATABASE_URL")
-    if not url:
-        return True
     try:
-        _pools(url).ping(timeout=DB_TIMEOUT)
+        _pools(database_url()).ping(timeout=DB_TIMEOUT)
     except Exception as e:
         logger.warning("Database check failed: %s", e)
         return False

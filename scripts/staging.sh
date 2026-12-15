@@ -1,15 +1,17 @@
 #!/bin/bash
-# Phase 5 staging on the server (docs/staging.md): the Postgres WorkTimer,
-# single-user, reached through an SSH tunnel. Run from anywhere; it works in
-# the checkout it lives in.
+# The WorkTimer server (docs/staging.md): the hosted Postgres WorkTimer, for
+# several users who sign in through Cloudflare Access (docs/hosted.md). The
+# name is historical: the server began as Phase 5's staging copy beside 5.x.
+# Run from anywhere; it works in the checkout it lives in.
 #
-#   staging.sh up       pull this branch, then build and start postgres,
-#                       migrate, worktimer-pg and the backup service
-#   staging.sh import   import data-pg/import/worktimer.db (a 5.x snapshot,
-#                       put there by scripts/push_to_staging.py) over the
-#                       account, compare the numbers, save the report; with
-#                       data-pg/import/pat_key.v5 beside it (--with-tokens),
-#                       the tracker tokens come along
+#   staging.sh up       pull the checked-out branch (main), then build and
+#                       start postgres, migrate, worktimer-pg and the backup
+#                       service, and cloudflared when .env has a tunnel token
+#   staging.sh import   the move from 5.x: import data-pg/import/worktimer.db
+#                       (a 5.x snapshot, put there by scripts/push_to_staging.py)
+#                       over the account, compare the numbers, save the
+#                       report; with data-pg/import/pat_key.v5 beside it
+#                       (--with-tokens), the tracker tokens come along
 #   staging.sh gate     the last two reports: the gate passes when both
 #                       matched, on the same code
 #   staging.sh official this instance becomes the official WorkTimer (the

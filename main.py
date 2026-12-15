@@ -1,5 +1,5 @@
 """
-WorkTimer V5
+WorkTimer
 
 This is the main file doing the following work:
 1. Minimal startup code
@@ -34,12 +34,12 @@ def initialize_app():
     check_data_dir()
 
     # Pre-load configuration
-    print("=== WorkTimer V5 Initialization ===")
+    print("=== WorkTimer Initialization ===")
     config_loader = get_config_loader()
     configs = config_loader.load_all()
 
     print("=" * 60)
-    print("WorkTimer V5")
+    print("WorkTimer")
     print("=" * 60)
     print(f"Database: {describe_database()}")
     print(f"Sign-in: {_describe_sign_in()}")

@@ -193,7 +193,11 @@ class TrackerProvider(ABC):
     def fetch_work_items(self, min_id=None, min_changed_date=None):
         """Return a DataFrame in the WORK_ITEM_COLUMNS schema. `min_id` /
         `min_changed_date` support incremental refresh (only newer/edited
-        items); both None means a full fetch."""
+        items); both None means a full fetch.
+
+        A fetch that fails raises; it never returns an empty frame. An empty
+        frame means the tracker has no (new) items, so a failure must not look
+        like one: the customer would be taken as synced (spec D2)."""
 
     @abstractmethod
     def get_work_item_description(self, work_item_id):

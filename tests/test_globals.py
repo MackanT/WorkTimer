@@ -59,7 +59,7 @@ def test_main_refuses_to_start_without_a_database_url(monkeypatch):
     with pytest.raises(SystemExit) as refused:
         main._require_database()
     assert str(refused.value) == DATABASE_REQUIRED
-    assert "`docker compose up -d` starts one" in DATABASE_REQUIRED
+    assert "`docker compose up -d postgres` starts one" in DATABASE_REQUIRED
 
 
 def test_seconds_until_next_uses_today_when_not_passed():

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Backups of the Postgres WorkTimer — compose's "backup" service (profile
-# "postgres"). Every BACKUP_INTERVAL_SECONDS it runs pg_dump (custom format)
+# Backups of the Postgres WorkTimer — compose's "backup" service (default
+# profile). Every BACKUP_INTERVAL_SECONDS it runs pg_dump (custom format)
 # of the whole database as the admin role, and archives the files beside it
 # (./data-pg, mounted at /data: notes, settings, saved preferences — never the
 # token key or the other secrets), into /backups. The newest BACKUP_KEEP of
@@ -11,10 +11,10 @@
 # when the dump and the files were both written, <url>/fail otherwise.
 #
 # One backup now (e.g. before an import):
-#   docker compose --profile postgres run --rm backup --once
+#   docker compose run --rm backup --once
 #
 # Restore into the (stopped-app) database, as the admin:
-#   docker compose --profile postgres run --rm backup \
+#   docker compose run --rm backup \
 #     pg_restore --clean --if-exists -d worktimer /backups/worktimer_<stamp>.dump
 set -eu
 umask 077  # the dumps hold every user's data: root only

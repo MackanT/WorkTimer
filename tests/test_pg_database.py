@@ -1,8 +1,8 @@
-"""The Postgres data layer (src/pg_database.py, v6 Phase 2) — what is new or
-different on Postgres, beyond the characterisation tests it shares with
-SQLite: UTC storage with local dating, the write path's snapshot and rounding
-rules, the query editor's row edit (plan step 2), soft delete, the work-item
-cache, and one API instance per user.
+"""The Postgres data layer (src/pg_database.py, v6 Phase 2) — beyond the
+characterisation tests (tests/test_char_*.py): UTC storage with local dating,
+the write path's snapshot and rounding rules, the query editor's row edit
+(plan step 2), soft delete, the work-item cache, and one API instance per
+user.
 """
 
 from datetime import date, timedelta

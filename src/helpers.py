@@ -336,12 +336,12 @@ def _canon_placeholder(name: str) -> str:
     return _TEMPLATE_ALIASES.get(name, name)
 
 
-def fill_template(template: str, values: dict, zone: tzinfo | None = None) -> str:
+def fill_template(template: str, values: dict, zone: tzinfo) -> str:
     """Replace {{field}} placeholders (and the legacy single-brace {today} /
     {field} forms) with values. 'today' is always available — the date in
-    `zone`, the user's (core.timezone; the forms pass it, spec D39), or the
-    server's without one; an UNKNOWN {{placeholder}} stays literal, so a typo
-    is visible instead of silently vanishing."""
+    `zone`, the user's (core.timezone; required, so no caller falls back to
+    the server's date, spec D23, D39); an UNKNOWN {{placeholder}} stays
+    literal, so a typo is visible instead of silently vanishing."""
     vals = {"today": str(clock.today_local(zone))}
     for k, v in (values or {}).items():
         vals[k] = "" if v is None else str(v)
@@ -365,7 +365,7 @@ def template_has_field(template: str, field_name: str) -> bool:
 
 
 def sync_template_text(text: str, raw_template: str, values: dict,
-                       zone: tzinfo | None = None) -> str:
+                       zone: tzinfo) -> str:
     """Refresh every placeholder-carrying line of `text` from the RAW
     template with the current `values`.
 

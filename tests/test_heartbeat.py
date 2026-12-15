@@ -93,13 +93,15 @@ def test_healthz_is_unavailable_when_the_database_does_not_answer(client, pools)
     assert (response.status_code, response.content) == (503, b"unavailable")
 
 
-def test_healthz_is_ok_without_a_database_server(client, monkeypatch):
+def test_healthz_is_unavailable_without_a_database_url(client, monkeypatch):
+    # Start-up refuses without DATABASE_URL (6.4.0): there is no database-less
+    # "ok" any more.
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr(heartbeat, "_pools", lambda url: pytest.fail("no pools without a URL"))
 
     response = client.get("/healthz")
 
-    assert (response.status_code, response.text) == (200, "ok")
+    assert (response.status_code, response.text) == (503, "unavailable")
 
 
 # ── the heartbeat ───────────────────────────────────────────────────────────

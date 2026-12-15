@@ -571,7 +571,8 @@ class DynamicWidget(ABC):
         label: str = "",
         initial_value: Any = None,
         field_config: Dict = None,
-        zone: Optional[tzinfo] = None,
+        *,
+        zone: tzinfo,
         **widget_kwargs,
     ):
         """
@@ -585,8 +586,8 @@ class DynamicWidget(ABC):
             label: Widget label
             initial_value: Initial value to set
             field_config: Full field configuration dict
-            zone: The user's time zone (core.timezone): a date field's default
-                and {today} are the date there (spec D39); None = the server's
+            zone: The user's time zone (core.timezone), required: a date
+                field's default and {today} are the date there (spec D23, D39)
             **widget_kwargs: Additional args passed to widget creation
         """
         self.name = name

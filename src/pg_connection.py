@@ -52,7 +52,7 @@ class PgConfig:
 
 # Why the app refuses to start, or to open its data layer, without a database.
 DATABASE_REQUIRED = (
-    "WorkTimer runs on Postgres: set DATABASE_URL — `docker compose up -d` starts one")
+    "WorkTimer runs on Postgres: set DATABASE_URL — `docker compose up -d postgres` starts one")
 
 
 def database_url() -> str:
