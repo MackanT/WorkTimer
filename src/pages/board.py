@@ -8,7 +8,9 @@ v2 — Live mode:
 
 Combined (6.4.0, D30/D31): one board of every customer's and project's open
 items, its columns the state categories To do / In progress; a drop gives a
-card the first state of that category in its own project's process.
+card the first state of that category in its own project's process. Its chips
+are levels (D37): Epics, Features… by name across processes, "Working items"
+(each project's working level) and "Tasks"; each card names its type.
 """
 
 import asyncio
@@ -21,8 +23,8 @@ from .. import helpers
 from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
 from ..ui.work_item_forms import open_add_work_item_dialog, open_work_item_dialog
 from ..trackers.base import DEFAULT_TYPE_HIERARCHY, board_key
-from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, REMOVED, categories, category_of,
-                                combined_column, is_closed, is_open)
+from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, REMOVED, WORKING_LEVEL, categories,
+                                category_of, combined_column, is_closed, is_open)
 from .hierarchy import create_hierarchy_view
 
 
@@ -99,6 +101,9 @@ async def board_page():
         "search": "",
         "include_done": bool(app.storage.user.get(pref_key(core.user_key, "board_include_done"), False)),
         "combined": bool(app.storage.user.get(pref_key(core.user_key, "board_combined"), False)),
+        # The combined board's level chip (its chips are levels, not types).
+        "level": app.storage.user.get(pref_key(core.user_key, "board_combined_level"),
+                                      WORKING_LEVEL),
     }
     known_cols: dict = {}  # (board, type) -> ordered list; never shrinks
     open_kids: set = set()  # (customer, id) of cards whose children are listed
@@ -140,11 +145,16 @@ async def board_page():
                                  on_add=lambda wtype, parent: _open_add_dialog(
                                      preset_type=wtype, preset_parent=parent))
 
-    def _chip_types() -> tuple:
-        """The Type chips: the tab's project's types — every board's, combined."""
-        if filter_state["combined"] and DO is not None:
-            return DO.combined_types() or _work_item_types()
-        return _work_item_types(filter_state["customer"], filter_state["project"])
+    def _combined_levels() -> tuple:
+        """The combined board's chips: every board's levels, root → leaf
+        (TrackerEngine.combined_levels)."""
+        return DO.combined_levels() if DO is not None else (WORKING_LEVEL,)
+
+    def _level() -> str:
+        """The combined board's chosen level — "Working items" where the
+        remembered one is no board's any more."""
+        level = filter_state["level"]
+        return level if level in _combined_levels() else WORKING_LEVEL
 
     def _row_scope(row: dict) -> tuple[str, str | None]:
         """A card's (customer, tracker project) — None for an item cached
@@ -279,9 +289,12 @@ async def board_page():
         board = filter_state["board"]
         wtype = filter_state["type"]
 
-        base_mask = DO.df["type"] == wtype
-        if board and not filter_state["combined"]:
-            base_mask &= _in_board(board)
+        if filter_state["combined"]:
+            base_mask = DO.item_levels(DO.df) == _level()
+        else:
+            base_mask = DO.df["type"] == wtype
+            if board:
+                base_mask &= _in_board(board)
 
         # Free-text search across each card's visible fields (title, assignee,
         # state, board column, and #id) — case-insensitive substring match.
@@ -384,14 +397,14 @@ async def board_page():
             done_df = done_df.sort_values("changed_date", ascending=False)
         return [row.to_dict() for _, row in done_df.head(DONE_COLUMN_LIMIT).iterrows()], total
 
-    def _combined_done_items(wtype: str) -> tuple[list[dict], int]:
-        """The combined Done zone's items: every board's finished items of the
-        type (state category Completed)."""
+    def _combined_done_items(level: str) -> tuple[list[dict], int]:
+        """The combined Done zone's items: every board's finished items on the
+        level (state category Completed)."""
         if DO is None or DO.df is None:
             return [], 0
         finished = pd.Series([c == COMPLETED for c in categories(DO.df)],
                              index=DO.df.index, dtype=bool)
-        return _recent_done(DO.df[(DO.df["type"] == wtype) & finished])
+        return _recent_done(DO.df[(DO.item_levels(DO.df) == level) & finished])
 
     def _done_target_column(board: str, wtype: str) -> str | None:
         """The canonical Done-token column name to drop items onto, if any."""
@@ -721,6 +734,10 @@ async def board_page():
                             f" flex:0 0 auto; background:{_ccolor};"
                         )
                     ui.label(_board_label(row)).classes("text-xs font-semibold truncate")
+                    ui.space()
+                    # Its type — a level's chip holds several (User Story, Issue…).
+                    ui.label(str(row.get("type") or "")).classes(
+                        f"text-xs text-{muted} shrink-0")
 
             with ui.row().classes("items-center gap-1 w-full no-wrap"):
                 if priority:
@@ -892,7 +909,7 @@ async def board_page():
         if filter_state["combined"]:
             # Every board's finished items; a drop sets its first Completed state.
             target_col = "Done" if DO is not None else None
-            recent, total = _combined_done_items(wtype)
+            recent, total = _combined_done_items(_level())
         else:
             target_col = _done_target_column(board, wtype)
             recent, total = _done_items(board, wtype) if target_col else ([], 0)
@@ -936,11 +953,23 @@ async def board_page():
         render_done_zone.refresh()
         render_type_chips.refresh()
 
+    async def _on_level_chip_click(level: str):
+        filter_state["level"] = level
+        app.storage.user[pref_key(core.user_key, "board_combined_level")] = level
+        render_board.refresh()
+        render_done_zone.refresh()
+        render_type_chips.refresh()
+
     @ui.refreshable
     def render_type_chips():
+        if filter_state["combined"]:
+            # Levels, not types: one chip shows that level for every customer.
+            segmented_chips(core.theme, [(lv, lv) for lv in _combined_levels()], _level(),
+                            _on_level_chip_click)
+            return
         segmented_chips(
             core.theme,
-            [(t, t) for t in _chip_types()],
+            [(t, t) for t in _work_item_types(filter_state["customer"], filter_state["project"])],
             filter_state["type"],
             _on_type_chip_click,
         )
@@ -972,16 +1001,9 @@ async def board_page():
             el.set_visibility(not (board_view and filter_state["combined"]))
 
     def _on_combined(e):
+        # The tab's type stays as it was: the combined board picks a level.
         filter_state["combined"] = bool(e.value)
         app.storage.user[pref_key(core.user_key, "board_combined")] = filter_state["combined"]
-        customer, project = filter_state["customer"], filter_state["project"]
-        types = _chip_types()
-        if filter_state["type"] not in types:
-            # A type of another board's process (Issue vs User Story): back
-            # to the tab's preferred level.
-            filter_state["type"] = (
-                DO.preferred_type(customer, project) if DO is not None else types[0]
-            )
         _apply_combined_ui()
         render_type_chips.refresh()
         render_board.refresh()

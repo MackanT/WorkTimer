@@ -7,7 +7,8 @@ from .tracker_manager import TrackerManager
 from .trackers import azure as _azure_tracker  # noqa: F401
 from .trackers import jira as _jira_tracker  # noqa: F401
 from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_key
-from .trackers.process import (categories, combined_column, first_state, guess_category,
+from .trackers.process import (Process, categories, combined_column, combined_level,
+                                combined_levels, first_state, from_types, guess_category,
                                 is_open)
 from collections import defaultdict
 from dataclasses import dataclass
@@ -360,16 +361,41 @@ class TrackerEngine:
         return pd.Series([combined_column(s, c) for s, c in zip(df["state"], categories(df))],
                          index=df.index, dtype=object)
 
-    def combined_types(self) -> tuple:
-        """The combined Board's type chips: every board's types, leaf-first —
-        each at the lowest level any project has it (Task, Bug, User Story,
-        Issue, …)."""
-        depth: dict = {}
-        for _, customer, project in self.boards():
-            for d, types in enumerate(reversed(self.levels(customer, project))):
-                for t in types:
-                    depth[t] = min(depth.get(t, d), d)
-        return tuple(sorted(depth, key=depth.get))
+    def level_process(self, customer_name: str | None = None,
+                      project: str | None = None) -> Process:
+        """The levels the combined Board groups a project's items by: its
+        process's — or, for a tracker without one (Jira), one level per type
+        of its hierarchy, those below its preferred type the task level
+        (process.from_types)."""
+        process = self.process(customer_name, project)
+        if process is not None:
+            return process
+        return from_types(self.type_hierarchy(customer_name, project),
+                          self.preferred_type(customer_name, project))
+
+    def combined_levels(self) -> tuple:
+        """The combined Board's level chips, root → leaf: every board's levels
+        above its working level by name (Epics, Features…), then "Working
+        items" and "Tasks" (process.combined_levels)."""
+        return combined_levels([self.level_process(customer, project)
+                                for _, customer, project in self.boards()])
+
+    def item_levels(self, df: pd.DataFrame) -> pd.Series:
+        """Each item's level chip on the combined Board, by its type in its
+        own project's levels (process.combined_level) — "Working items" for
+        a type none of them lists."""
+        memo: dict = {}
+
+        def level(customer, project, wtype) -> str:
+            project = project if isinstance(project, str) and project else None
+            if (customer, project) not in memo:
+                memo[customer, project] = self.level_process(customer, project)
+            return combined_level(memo[customer, project], wtype)
+
+        projects = df["project"] if "project" in df.columns else [None] * len(df)
+        return pd.Series([level(c, p, t) for c, p, t in
+                          zip(df["customer_name"], projects, df["type"])],
+                         index=df.index, dtype=object)
 
     def first_state(self, customer_name: str, project: str | None, wtype: str,
                     category: str) -> str | None:

@@ -127,6 +127,56 @@ class Process:
     def category(self, wtype, state) -> str | None:
         return self.states.get(wtype, {}).get(state) or guess_category(state)
 
+    @property
+    def portfolio(self) -> tuple:
+        """The levels above the working level, root first (Epics, Features)."""
+        above = [lv for lv in self.levels if not lv.tasks]
+        return tuple(above[:-1])
+
+
+# The combined Board's level chips besides the levels above the working one,
+# which keep their own names (6.4.0, D37).
+WORKING_LEVEL, TASK_LEVEL = "Working items", "Tasks"
+
+
+def from_types(types, working_type) -> Process:
+    """The levels of a tracker without a process (Jira): one per type of its
+    hierarchy root → leaf, named as its board would be (Epics, Stories) —
+    those below `working_type`, the level people work at, its task level."""
+    types = tuple(types)
+    cut = types.index(working_type) + 1 if working_type in types else len(types)
+    return Process(tuple(
+        Level(t[:-1] + "ies" if t.endswith("y") else t + "s", (t,), tasks=i >= cut)
+        for i, t in enumerate(types)))
+
+
+def combined_level(process, wtype) -> str:
+    """A type's chip on the combined Board: its level's name above the
+    working level (Epics, Features), TASK_LEVEL on the task level, else
+    WORKING_LEVEL — the working level, and a type no level lists."""
+    level = process.level_of(wtype)
+    if level is None:
+        return WORKING_LEVEL
+    if level.tasks:
+        return TASK_LEVEL
+    return level.name if level in process.portfolio else WORKING_LEVEL
+
+
+def combined_levels(processes) -> tuple:
+    """The combined Board's chips for `processes`, root → leaf: the levels
+    above each one's working level by name — a name once, in the order the
+    processes give them (Epics before Features) — then WORKING_LEVEL, then
+    TASK_LEVEL where any has a task level."""
+    names: list = []
+    for process in processes:
+        above = [lv.name for lv in process.portfolio]
+        for i, name in enumerate(above):
+            if name not in names:
+                after = [names.index(n) for n in above[i + 1:] if n in names]
+                names.insert(min(after, default=len(names)), name)
+    tasks = any(lv.tasks for process in processes for lv in process.levels)
+    return (*names, WORKING_LEVEL, *((TASK_LEVEL,) if tasks else ()))
+
 
 _AGILE_STATES = {"New": PROPOSED, "Active": IN_PROGRESS, "Resolved": IN_PROGRESS,
                  "Closed": COMPLETED, "Removed": REMOVED}

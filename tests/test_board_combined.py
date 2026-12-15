@@ -2,11 +2,13 @@
 remembered per user, shows every customer's and project's open items on one
 board — its columns the state categories To do and In progress, each card
 headed by its customer's colour and name — and a drop gives a card the first
-state of that category in its own project's process.
+state of that category in its own project's process. Its chips are levels
+(D37): Epics, Features… by name across processes, "Working items" (each
+project's working level) and "Tasks"; each card names its type.
 
 On the seeded Postgres app of the page smoke tests (tests/_smoke.py: Acme is
 #e11d48, Beta #0ea5e9), with a tracker engine over cached items — Acme's
-project on Agile, Beta's on Basic.
+project on Agile, Beta's on Basic (and Acme's second project on Scrum).
 """
 
 import asyncio
@@ -32,6 +34,17 @@ _BASIC_STATES = {"To Do": proc.PROPOSED, "Doing": proc.IN_PROGRESS, "Done": proc
 BASIC = proc.Process((proc.Level("Epics", ("Epic",)), proc.Level("Issues", ("Issue",)),
                       proc.Level("Tasks", ("Task",), tasks=True)),
                      {t: _BASIC_STATES for t in ("Epic", "Issue", "Task")})
+_SCRUM_STATES = {"New": proc.PROPOSED, "In Progress": proc.IN_PROGRESS, "Done": proc.COMPLETED,
+                 "Removed": proc.REMOVED}
+_PBI_STATES = {"New": proc.PROPOSED, "Approved": proc.PROPOSED, "Committed": proc.IN_PROGRESS,
+               "Done": proc.COMPLETED, "Removed": proc.REMOVED}
+SCRUM = proc.Process(
+    (proc.Level("Epics", ("Epic",)), proc.Level("Features", ("Feature",)),
+     proc.Level("Backlog items", ("Product Backlog Item", "Bug")),
+     proc.Level("Tasks", ("Task",), tasks=True)),
+    {"Epic": _SCRUM_STATES, "Feature": _SCRUM_STATES, "Product Backlog Item": _PBI_STATES,
+     "Bug": _PBI_STATES, "Task": {"To Do": proc.PROPOSED, "In Progress": proc.IN_PROGRESS,
+                                  "Done": proc.COMPLETED, "Removed": proc.REMOVED}})
 
 
 async def _until(check, tries: int = 60):
@@ -42,25 +55,57 @@ async def _until(check, tries: int = 60):
     return check()
 
 
-async def _engine(user: User, items):
-    """The user's tracker engine over cached `items` (customer, id, type,
-    state) — Acme's on Agile, Beta's on Basic; nothing reaches a tracker."""
+async def _engine_over(user: User, processes: dict, items, clients: dict | None = None):
+    """The user's tracker engine over cached `items` (customer, project, id,
+    type, state), titled "<type> <id>" — each customer's projects on
+    `processes` {customer: {project: process}}, main first, plus `clients`
+    {customer: a provider}; nothing reaches a tracker."""
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
     core.tracker_engine = engine = projects_engine(
-        core, {"Acme": ["Platform"], "Beta": ["Ops"]},
-        [(c, i, "Platform" if c == "Acme" else "Ops", f"{t} {i}") for c, i, t, _ in items])
-    engine.manager.clients["Acme"]._processes = {"Platform": proc.AGILE}
-    engine.manager.clients["Beta"]._processes = {"Ops": BASIC}
-    engine.df["type"] = [t for _, _, t, _ in items]
-    engine.df["state"] = [s for _, _, _, s in items]
+        core, {c: list(ps) for c, ps in processes.items()},
+        [(c, i, p, f"{t} {i}") for c, p, i, t, _ in items])
+    for customer, projects in processes.items():
+        engine.manager.clients[customer]._processes = dict(projects)
+    engine.manager.clients.update(clients or {})
+    engine.df["type"] = [t for _, _, _, t, _ in items]
+    engine.df["state"] = [s for *_, s in items]
     engine.df["state_category"] = engine._state_categories(engine.df)
     return core, engine
 
 
+async def _engine(user: User, items):
+    """The user's tracker engine over cached `items` (customer, id, type,
+    state) — Acme's on Agile, Beta's on Basic."""
+    return await _engine_over(
+        user, {"Acme": {"Platform": proc.AGILE}, "Beta": {"Ops": BASIC}},
+        [(c, "Platform" if c == "Acme" else "Ops", i, t, st) for c, i, t, st in items])
+
+
+# Acme's Platform on Agile and Product on Scrum, Beta's Ops on Basic.
+THREE_PROCESSES = {"Acme": {"Platform": proc.AGILE, "Product": SCRUM}, "Beta": {"Ops": BASIC}}
+LEVEL_ITEMS = [
+    ("Acme", "Platform", 1, "Epic", "New"), ("Acme", "Platform", 2, "Feature", "Active"),
+    ("Acme", "Platform", 3, "User Story", "New"), ("Acme", "Platform", 4, "Task", "Active"),
+    ("Acme", "Platform", 5, "Bug", "New"),  # a type none of Agile's levels lists
+    ("Acme", "Product", 11, "Epic", "New"), ("Acme", "Product", 12, "Feature", "New"),
+    ("Acme", "Product", 13, "Product Backlog Item", "Committed"),
+    ("Acme", "Product", 14, "Task", "To Do"),
+    ("Beta", "Ops", 21, "Epic", "To Do"), ("Beta", "Ops", 22, "Issue", "Doing"),
+    ("Beta", "Ops", 23, "Task", "To Do"), ("Beta", "Ops", 24, "Issue", "Done"),
+]
+LEVELS = ("Epics", "Features", "Working items", "Tasks")
+
+
 def _of(user: User, kind, check=lambda e: True) -> list:
     return [e for e in user.client.elements.values() if isinstance(e, kind) and check(e)]
+
+
+def _title(card) -> str:
+    """A card's title — its one text-sm label."""
+    return next(d.text for d in card.descendants()
+                if isinstance(d, ui.label) and "text-sm" in d.classes)
 
 
 def _board_columns(user: User) -> dict:
@@ -70,15 +115,21 @@ def _board_columns(user: User) -> dict:
         labels = [d for d in col.descendants() if isinstance(d, ui.label)]
         header = [d.text for d in labels if "text-base" in d.classes]
         if header:
-            columns[header[0]] = [d.text for d in labels if d.text.startswith("Task ")]
+            columns[header[0]] = [_title(c) for c in col.descendants()
+                                  if isinstance(c, ui.card) and "board-card" in c.classes]
     return columns
 
 
 def _cards(user: User) -> dict:
     """{card title: the card}."""
-    return {next(d.text for d in c.descendants()
-                 if isinstance(d, ui.label) and d.text.startswith(("Task ", "User Story "))): c
-            for c in _of(user, ui.card, lambda e: "board-card" in e.classes)}
+    return {_title(c): c for c in _of(user, ui.card, lambda e: "board-card" in e.classes)}
+
+
+def _chips(user: User, names) -> dict:
+    """{chip text: whether it is the chosen one} of the chips named `names`,
+    in toolbar order."""
+    return {e.text: "unelevated" in e.props
+            for e in _of(user, ui.button, lambda e: e.text in names)}
 
 
 async def test_items_of_two_processes_group_into_to_do_and_in_progress(user: User):
@@ -98,10 +149,9 @@ async def test_items_of_two_processes_group_into_to_do_and_in_progress(user: Use
     with user.client:
         app.storage.user[pref_key(core.user_key, "board_combined")] = True
         await board_page()
-        [task_chip] = _of(user, ui.button, lambda e: e.text == "Task")
-        chips = [e.text for e in _of(user, ui.button) if e.text in (
-            "Task", "User Story", "Issue", "Feature", "Epic")]
-    assert chips == ["Task", "User Story", "Issue", "Feature", "Epic"]  # every board's types
+        [task_chip] = _of(user, ui.button, lambda e: e.text == "Tasks")
+        chips = list(_chips(user, ("Tasks", "Working items", "Features", "Epics", "Task")))
+    assert chips == ["Epics", "Features", "Working items", "Tasks"]  # levels, not types
     UserInteraction(user, {task_chip}, None).click()
     await user.should_see("Task 4")
 
@@ -152,7 +202,7 @@ async def test_a_drop_gives_the_first_state_of_the_category_in_its_own_process(u
     with user.client:
         app.storage.user[pref_key(core.user_key, "board_combined")] = True
         await board_page()
-        [task_chip] = _of(user, ui.button, lambda e: e.text == "Task")
+        [task_chip] = _of(user, ui.button, lambda e: e.text == "Tasks")
     UserInteraction(user, {task_chip}, None).click()
     await user.should_see("Task 4")
 
@@ -225,3 +275,204 @@ async def test_the_combined_checkbox_is_remembered_per_user(user: User):
     assert box.value is True
     await user.should_see("User Story 1")
     await user.should_see("User Story 2")
+
+
+async def test_the_chips_are_levels_across_processes(user: User):
+    """Agile, Scrum and Basic projects on one board: "Working items" holds
+    each one's working level (User Story, Product Backlog Item, Issue) — and
+    a type no level lists; "Epics" every process's epics; "Features" only
+    the processes that have the level; "Tasks" the task level. Each card
+    names its board and its type."""
+    from src.pages.board import board_page
+
+    core, engine = await _engine_over(user, THREE_PROCESSES, LEVEL_ITEMS)
+    assert engine.combined_levels() == LEVELS
+    assert dict(zip(engine.df["id"], engine.item_levels(engine.df))) == {
+        1: "Epics", 2: "Features", 3: "Working items", 4: "Tasks", 5: "Working items",
+        11: "Epics", 12: "Features", 13: "Working items", 14: "Tasks",
+        21: "Epics", 22: "Working items", 23: "Tasks", 24: "Working items"}
+
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "board_combined")] = True
+        await board_page()
+        assert _chips(user, LEVELS) == {
+            "Epics": False, "Features": False, "Working items": True, "Tasks": False}
+        assert not _of(user, ui.button, lambda e: e.text in ("User Story", "Issue", "Task"))
+    await user.should_see("Issue 22")
+    with user.client:
+        assert _board_columns(user) == {
+            "To do": ["User Story 3", "Bug 5"],
+            "In progress": ["Product Backlog Item 13", "Issue 22"]}
+        heads = {title: [d.text for d in card.descendants() if isinstance(d, ui.label)][:2]
+                 for title, card in _cards(user).items()}
+    assert heads == {"User Story 3": ["Acme · Platform", "User Story"],
+                     "Bug 5": ["Acme · Platform", "Bug"],
+                     "Product Backlog Item 13": ["Acme · Product", "Product Backlog Item"],
+                     "Issue 22": ["Beta", "Issue"]}
+
+    async def chip(name, shows):
+        with user.client:
+            [button] = _of(user, ui.button, lambda e: e.text == name)
+        UserInteraction(user, {button}, None).click()
+        await user.should_see(shows)
+        with user.client:
+            assert _chips(user, LEVELS)[name]
+            return _board_columns(user)
+
+    assert await chip("Epics", "Epic 21") == {
+        "To do": ["Epic 1", "Epic 11", "Epic 21"], "In progress": []}
+    assert await chip("Features", "Feature 12") == {  # Basic has no Features
+        "To do": ["Feature 12"], "In progress": ["Feature 2"]}
+    assert await chip("Tasks", "Task 23") == {
+        "To do": ["Task 14", "Task 23"], "In progress": ["Task 4"]}
+    with user.client:
+        assert [d.text for d in _cards(user)["Task 14"].descendants()
+                if isinstance(d, ui.label)][:2] == ["Acme · Product", "Task"]
+
+
+async def test_a_type_no_level_lists_is_a_working_item(user: User):
+    """A Jira project has no process: its levels come from its type hierarchy
+    (Epics, Stories, Sub-tasks — Story the working level), so its Epic is an
+    epic, its Sub-task a task, and a Bug, which no level names, a working
+    item — as a Bug is on Agile, whose levels name none either."""
+    import logging
+
+    from src.trackers.jira import JiraProvider
+
+    jira = proc.from_types(JiraProvider.type_hierarchy(), JiraProvider.preferred_type())
+    assert [(lv.name, lv.types, lv.tasks) for lv in jira.levels] == [
+        ("Epics", ("Epic",), False), ("Stories", ("Story",), False),
+        ("Sub-tasks", ("Sub-task",), True)]
+    assert [proc.combined_level(jira, t) for t in ("Epic", "Story", "Sub-task", "Bug")] == [
+        "Epics", proc.WORKING_LEVEL, proc.TASK_LEVEL, proc.WORKING_LEVEL]
+    assert proc.combined_level(proc.AGILE, "Bug") == proc.WORKING_LEVEL
+    assert proc.combined_levels([BASIC]) == ("Epics", "Working items", "Tasks")
+    assert proc.combined_levels([  # a level of one process only, in its place
+        BASIC, proc.Process((proc.Level("Initiatives", ("Initiative",)),
+                             proc.Level("Epics", ("Epic",)), proc.Level("Stories", ("Story",))))
+    ]) == ("Initiatives", "Epics", "Working items", "Tasks")
+
+    delta = JiraProvider("me@delta.test", "token", "https://delta.atlassian.net",
+                         logging.getLogger("test_board_combined"), project_key="DEL")
+    delta.customer_name = "Delta"
+    core, engine = await _engine_over(
+        user, THREE_PROCESSES,
+        LEVEL_ITEMS + [("Delta", "DEL", 31, "Epic", "To Do"), ("Delta", "DEL", 32, "Story", "To Do"),
+                       ("Delta", "DEL", 33, "Bug", "In Progress"),
+                       ("Delta", "DEL", 34, "Sub-task", "To Do")],
+        clients={"Delta": delta})
+    assert engine.process("Delta", "DEL") is None
+    assert engine.combined_levels() == LEVELS
+    levels = dict(zip(engine.df["id"], engine.item_levels(engine.df)))
+    assert [levels[i] for i in (31, 32, 33, 34)] == [
+        "Epics", "Working items", "Working items", "Tasks"]
+
+
+async def test_the_chosen_level_is_remembered(user: User):
+    """"Working items" first; a chosen chip is the user's, kept for the next
+    time the Board opens. Unchecked, the chips are the tab's types again."""
+    from src.pages.board import board_page
+
+    core, engine = await _engine_over(user, THREE_PROCESSES, LEVEL_ITEMS)
+    key = pref_key(core.user_key, "board_combined_level")
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "board_combined")] = True
+        with ui.column() as first:
+            await board_page()
+        assert _chips(user, LEVELS)["Working items"]
+        [epics] = _of(user, ui.button, lambda e: e.text == "Epics")
+    UserInteraction(user, {epics}, None).click()
+    await user.should_see("Epic 21")
+    with user.client:
+        assert app.storage.user[key] == "Epics"
+        assert pref_key(core.user_key + 1, "board_combined_level") not in app.storage.user
+
+        first.delete()
+        with ui.column() as second:
+            await board_page()  # the Board opened again
+        assert _chips(user, LEVELS) == {
+            "Epics": True, "Features": False, "Working items": False, "Tasks": False}
+        assert _board_columns(user) == {
+            "To do": ["Epic 1", "Epic 11", "Epic 21"], "In progress": []}
+
+        [box] = _of(user, ui.checkbox, lambda e: e.text == "Combined")
+        box.value = False
+    await user.should_see("User Story 3")
+    with user.client:
+        # The first tab's (Acme · Platform, Agile) types, leaf-first, as before.
+        assert _chips(user, ("Task", "User Story", "Feature", "Epic", *LEVELS)) == {
+            "Task": False, "User Story": True, "Feature": False, "Epic": False}
+        assert app.storage.user[key] == "Epics"
+
+        second.delete()
+        app.storage.user[key] = "Initiatives"  # a level no board has any more
+        await board_page()
+        box_again = _of(user, ui.checkbox, lambda e: e.text == "Combined")
+        assert [b.value for b in box_again] == [False]
+        box_again[0].value = True
+    await user.should_see("Issue 22")
+    with user.client:
+        assert _chips(user, LEVELS)["Working items"]
+
+
+async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
+    """On "Working items" a drop gives each card its own process's first
+    state of the column's category (Scrum's New for a Product Backlog Item,
+    Basic's Done for an Issue); the Done zone counts the level's finished
+    items; "Incl. done" with a search shows them in a Done column."""
+    from src.pages.board import board_page
+
+    core, engine = await _engine_over(user, THREE_PROCESSES, LEVEL_ITEMS)
+    updated = []
+
+    def update_work_item_fields(customer, work_item_id, fields, markdown=False):
+        updated.append((customer, work_item_id, fields))
+        return True, "ok"
+
+    async def loaded():
+        pass  # nothing in the database behind these items
+
+    engine.manager.update_work_item_fields, engine.load_df = update_work_item_fields, loaded
+
+    def zone_count() -> list:
+        return [b.text for z in _of(user, ui.card, lambda e: "board-col" in e.classes)
+                if any(isinstance(d, ui.label) and d.text == "Done" for d in z.descendants())
+                for b in z.descendants() if isinstance(b, ui.badge)]
+
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "board_combined")] = True
+        await board_page()
+        assert zone_count() == ["1"]  # Issue 24
+    await user.should_see("Issue 22")
+
+    def column(name):
+        return next(e for e in _of(user, ui.card, lambda e: "board-col" in e.classes)
+                    if any(isinstance(d, ui.label) and d.text == name for d in e.descendants()))
+
+    async def drop(title, target):
+        with user.client:
+            card, col = _cards(user)[title], column(target)
+        count = len(updated)
+        UserInteraction(user, {card}, None).trigger("dragstart")
+        UserInteraction(user, {col}, None).trigger("drop")
+        assert await _until(lambda: len(updated) > count), list(user.notify.messages)
+
+    await drop("Product Backlog Item 13", "To do")
+    await drop("Issue 22", "Done")
+    await drop("User Story 3", "In progress")
+    assert updated == [("Acme", 13, {"System.State": "New"}),
+                       ("Beta", 22, {"System.State": "Done"}),
+                       ("Acme", 3, {"System.State": "Active"})]
+    with user.client:
+        assert _board_columns(user) == {
+            "To do": ["Bug 5", "Product Backlog Item 13"], "In progress": ["User Story 3"]}
+        assert zone_count() == ["2"]  # Issues 22 and 24
+
+        [search] = _of(user, ui.input, lambda e: e.props.get("placeholder", "").startswith("title"))
+        [incl] = _of(user, ui.switch, lambda e: e.text == "Incl. done")
+        search.value = "Issue"
+        incl.value = True
+    await user.should_see("Issue 24")
+    with user.client:
+        assert _board_columns(user) == {"To do": [], "In progress": [],
+                                        "Done": ["Issue 22", "Issue 24"]}
