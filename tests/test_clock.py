@@ -2,14 +2,30 @@
 0.3). Without a zone it returns what the standard library does; with the
 user's zone (6.4.0), that zone's wall-clock time. Everything on the user's
 calendar reads the time here, so freezing this one module freezes the app's
-notion of now."""
+notion of now.
 
+The page tests at the end freeze it with the user in Auckland, where it is
+already tomorrow: the Time Tracker's Day and Week, its midnight refresh and a
+form's default date are the user's, not the server's (spec D22, D23). They run
+the app on a seeded throwaway database as user 1, like
+tests/test_user_timezone.py.
+"""
+
+import asyncio
+import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from nicegui import events, ui
+from nicegui.storage import Storage
 
+from _smoke import REAL_STORAGE, app_url, page_built  # noqa: F401
 from src import clock, helpers
+from src.pages import root
+
+AUCKLAND = ZoneInfo("Pacific/Auckland")
 
 
 def _ids(db, customer, project):
@@ -94,9 +110,138 @@ def test_starting_and_stopping_a_timer_read_the_clock(db, monkeypatch):
 
 
 def test_date_presets_read_the_clock(monkeypatch):
-    monkeypatch.setattr(clock, "today_local", lambda: date(2026, 2, 14))  # a Saturday
+    """The presets count from the date their caller reads off the clock, in
+    the user's zone, and passes in (spec D38)."""
+    monkeypatch.setattr(clock, "today_local", lambda zone: date(2026, 2, 14))  # a Saturday
+    today = clock.today_local(ZoneInfo(clock.DEFAULT_ZONE))
 
-    assert helpers.get_range_for("Day") == "2026-02-14 - 2026-02-14"
-    assert helpers.get_range_for("Week") == "2026-02-09 - 2026-02-15"
-    assert helpers.get_range_for("Month") == "2026-02-01 - 2026-02-28"
-    assert helpers.get_range_for("Year") == "2026-01-01 - 2026-12-31"
+    assert helpers.get_range_for("Day", today) == "2026-02-14 - 2026-02-14"
+    assert helpers.get_range_for("Week", today) == "2026-02-09 - 2026-02-15"
+    assert helpers.get_range_for("Month", today) == "2026-02-01 - 2026-02-28"
+    assert helpers.get_range_for("Year", today) == "2026-01-01 - 2026-12-31"
+
+
+# ── on a page: the user in Auckland, where it is already tomorrow ───────────
+#
+# _FrozenDatetime: the server's clock says Sunday 1 March 2026, 11:30 (UTC);
+# in Auckland it is already Monday 2 March, 00:30.
+
+
+def on_a_page(test):
+    """A page test: the app on a simulated browser (NiceGUI's user fixture)."""
+    for mark in (pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
+                 pytest.mark.postgres):
+        test = mark(test)
+    return test
+
+
+@pytest.fixture
+def app_on_pg(app_url, tmp_path_factory, monkeypatch):
+    """The app on the seeded database, offline, as user 1 — in Auckland, and
+    back in Stockholm afterwards — with the clock frozen at _FrozenDatetime.
+    Listed before `user`, so it runs before NiceGUI's fixtures reset storage."""
+    from src.core import app as core_app
+    from src.pg_connection import PgConfig, Pools
+    from src.pg_database import PgDatabase
+    from src.services import update_checker
+
+    assert Storage.path.resolve() != REAL_STORAGE
+    monkeypatch.setenv("DATABASE_URL", app_url)
+    monkeypatch.setenv("DB_NAME", str(tmp_path_factory.mktemp("data") / "worktimer.db"))
+    monkeypatch.setattr(core_app, "_config_loaders", {})
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", update_checker._current_version)
+
+    async def offline(self):
+        return False
+
+    monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
+    pools = Pools(PgConfig(app_url), max_size=1)
+    db = PgDatabase(pools, logging.getLogger("clock.test"),
+                    secrets_dir=str(tmp_path_factory.mktemp("clock")))
+    db.set_user_timezone(AUCKLAND.key)
+    monkeypatch.setattr(clock, "datetime", _FrozenDatetime)
+    yield db
+    db.set_user_timezone(clock.DEFAULT_ZONE)
+    pools.close()
+
+
+async def _open(user, path: str):
+    """Open `path` as user 1 (no zone notice: the browser tells no zone);
+    their AppCore."""
+    from src.core import app as core_app
+
+    user.javascript_rules[re.compile(r".*resolvedOptions\(\)\.timeZone")] = lambda _: None
+    await user.open(path)
+    await page_built()
+    return core_app._app_cores[user.client.id]
+
+
+async def _until(condition, what: str):
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _labelled(user, kind, label: str):
+    [element] = [e for e in user.client.elements.values()
+                 if isinstance(e, kind) and e.props.get("label") == label]
+    return element
+
+
+def _choose(user, radio, option: str) -> None:
+    """Pick `option` as the browser does: an update:model-value event (to
+    NiceGUI, update:modelValue) with its index, to every listener — the
+    radio's own, then the page's."""
+    arguments = events.GenericEventArguments(sender=radio, client=user.client,
+                                             args=radio.options.index(option))
+    with user.client:
+        for listener in list(radio._event_listeners.values()):
+            if listener.type == "update:modelValue":
+                events.handle_event(listener.handler, arguments)
+
+
+@on_a_page
+async def test_the_time_trackers_day_and_week_are_the_users(app_on_pg, user, monkeypatch):
+    """Day and Week on the Time Tracker are Auckland's — Monday 2 March and
+    its week — not the server's Sunday 1 March, and the midnight refresh
+    waits for Auckland's midnight."""
+    from src.pages import time_tracking
+
+    waits, real_wait = [], time_tracking._seconds_until_next
+
+    def until_next(hour, now=None):
+        waits.append((hour, now))
+        return real_wait(hour, now)
+
+    monkeypatch.setattr(time_tracking, "_seconds_until_next", until_next)
+
+    core = await _open(user, "/time")
+    assert core.timezone == AUCKLAND
+    date_range = _labelled(user, ui.input, "Date range")
+    assert date_range.value == "2026-03-02 - 2026-03-02"  # the server's day: 1 March
+
+    [span] = [e for e in user.client.elements.values()
+              if isinstance(e, ui.radio) and e.options == time_tracking.TIME_OPTIONS]
+    _choose(user, span, "Week")
+    await _until(lambda: date_range.value == "2026-03-02 - 2026-03-08",
+                 "Auckland's week, Monday 2 to Sunday 8 March (the server's: 23 Feb – 1 March)")
+
+    await _until(lambda: waits, "the midnight refresh's wait")
+    assert waits[0] == (0, datetime(2026, 3, 2, 0, 30))  # Auckland's clock
+    assert real_wait(*waits[0]) == 23.5 * 3600  # to Auckland's midnight, not the server's
+
+
+@on_a_page
+async def test_a_forms_default_date_is_the_users(app_on_pg, user):
+    """The Customers dialog's date fields start on Auckland's 2 March, not
+    the server's 1 March."""
+    from src.pages.add_data import open_entity_dialog
+
+    core = await _open(user, "/time")
+    with user.client:
+        await open_entity_dialog(core, "customer", "add")
+
+    assert _labelled(user, ui.input, "Start Date").value == "2026-03-02"  # Add
+    assert _labelled(user, ui.input, "Rate from").value == "2026-03-02"  # Update

@@ -1203,6 +1203,7 @@ async def render_devops_form(
                         label=field.get("label", fname),
                         initial_value=field.get("default"),
                         field_config=field,
+                        zone=core.timezone,
                     )
                     widgets[fname] = dw
                     parent_map[fname] = dw
@@ -1236,6 +1237,7 @@ async def render_devops_form(
                             label=field.get("label", field_name),
                             initial_value=field.get("default"),
                             field_config=field,
+                            zone=core.timezone,  # {today}, date defaults: the user's (D39)
                         )
                         dw.widget.classes(helpers.UI_STYLES.get_widget_width(field.get("size", default_size)))
                         widgets[field_name] = dw
@@ -1256,7 +1258,7 @@ async def render_devops_form(
                 roles.add("@working")
             return roles
 
-        helpers.setup_template_handling(widgets)
+        helpers.setup_template_handling(widgets, core.timezone)  # {{today}}: the user's
         _setup_conditional_visibility(widgets, fields_by_name, hidden, _type_roles)
         item_handlers_setup = WorkItemHandlers(
             core.tracker_engine, core.logger,

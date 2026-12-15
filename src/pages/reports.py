@@ -396,7 +396,7 @@ async def reports_page():
     _init_round = (
         int(_saved_min) if isinstance(_saved_min, (int, float)) else default_round
     )
-    _month = helpers.get_range_for("Month")
+    _month = helpers.get_range_for("Month", clock.today_local(core.timezone))
     state = {
         "customers": _init_custs,
         "period": "Month",
@@ -457,7 +457,8 @@ async def reports_page():
 
     async def _load():
         start, end, ps, pe = _period_bounds(
-            state["period"], state["custom_start"], state["custom_end"], clock.today_local()
+            state["period"], state["custom_start"], state["custom_end"],
+            clock.today_local(core.timezone),  # the user's date
         )
         state["range"] = (start, end)
         sel = [c for c in state["customers"] if c in names]  # empty = all

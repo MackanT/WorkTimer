@@ -8,14 +8,17 @@ callers' intent — not a hunt through the codebase.
 Each user has a time zone (``users.timezone``, 6.4.0). Calendar code passes it
 in explicitly — ``clock.now_local(core.timezone)`` — and gets that zone's
 wall-clock time, naive. There is no global or context variable holding a zone
-(spec D23). Called without a zone, both functions still return the server's
-local time, as before. Technical timing — cache ages, retry cooldowns, unique
-filenames, the 2 AM sync scheduler — deliberately keeps using the standard
-library directly: "local" is the *user's* zone, which is the wrong clock for
-server housekeeping.
+(spec D23). The pages, the UI, the core and src/helpers.py always pass one
+(tests/test_architecture.py); a helper that needs "today" gets the date or
+the zone from its caller. Called without a zone, both functions still return
+the server's local time, as before — left for what 6.4.0 keeps on the
+server's clock (sync stamps, the importers). Technical timing — cache ages,
+retry cooldowns, unique filenames, the 2 AM sync scheduler — deliberately
+keeps using the standard library directly: "local" is the *user's* zone,
+which is the wrong clock for server housekeeping.
 
-Call as ``clock.now_local()`` (module attribute), so tests can freeze time by
-patching one name.
+Call as ``clock.now_local(zone)`` (module attribute), so tests can freeze time
+by patching one name.
 """
 
 from datetime import date, datetime, tzinfo

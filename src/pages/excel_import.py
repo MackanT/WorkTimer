@@ -144,7 +144,7 @@ def render_excel_import_card(core) -> None:
     def render_customers(entries, check, skipped: int, blocked: bool):
         groups = paste_import.by_customer(entries)
         state["rates"], state["active"] = {}, {}
-        recent = clock.today_local() - ACTIVE_WITHIN
+        recent = clock.today_local(core.timezone) - ACTIVE_WITHIN
         heads = ["Customer", "Entries", "Hours", "Period", "Projects", "Already here",
                  "Hourly rate", "Active"]
         already = sum(info["already_here"] for info in check.values())

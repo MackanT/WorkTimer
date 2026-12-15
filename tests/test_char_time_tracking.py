@@ -12,13 +12,20 @@ finds entries through the project, and a wage change keeps the customer's key
 was fixed early in 5.1.1; "sort by usage" in 5.1.2.)
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
+
+from src import clock
 
 pytestmark = pytest.mark.postgres
 
 HOURS = 1e-6  # ≈ 3.6 ms
+# The test user's zone (users.timezone's default). The data layer reads the
+# times it is given as wall-clock time there, so "ago" is counted on that
+# clock — the server's (UTC in CI) would be hours off.
+USER_ZONE = ZoneInfo(clock.DEFAULT_ZONE)
 
 
 def _hours(value):
@@ -49,7 +56,10 @@ def _customer_id(db, name: str) -> int:
 
 
 def _ago(days: int = 0, hours: float = 0) -> str:
-    return (datetime.now() - timedelta(days=days, hours=hours)).strftime("%Y-%m-%d %H:%M")
+    """That long before now on the user's clock, as the Time Tracker's forms
+    give it."""
+    return (clock.now_local(USER_ZONE) - timedelta(days=days, hours=hours)).strftime(
+        "%Y-%m-%d %H:%M")
 
 
 # ── customers and projects ──────────────────────────────────────────────────
@@ -237,7 +247,7 @@ def test_recent_hours_include_entries_before_a_wage_change(db):
     _acme(db)
     old_id, pid = _ids(db, "Acme", "Build")
     db.insert_manual_time_row(old_id, pid, _ago(20), _ago(20, -2))  # 2 h before the raise
-    db.insert_customer("Acme", datetime.now().strftime("%Y-%m-%d"), 1200)
+    db.insert_customer("Acme", clock.today_local(USER_ZONE).isoformat(), 1200)  # today
     new_id, _ = _ids(db, "Acme", "Build")
     db.insert_manual_time_row(new_id, pid, _ago(5), _ago(5, -1))  # 1 h after
 
