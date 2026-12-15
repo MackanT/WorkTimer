@@ -68,12 +68,12 @@ WorkTimer has a fixed top navigation bar with the following pages:
 | **Time Tracker** | Start/stop timers and view logged hours |
 | **Data Input** | A dropdown menu — manage customers, trackers, projects and bonuses in dialogs |
 | **Board** | Kanban board + hierarchy view of tracker work items (shown when a tracker is configured) |
-| **Reports** | Time analytics dashboard — tiles, charts, CSV export |
+| **Reports** | Time analytics dashboard — tiles, charts, CSV, and a month as Excel or PDF |
 | **Query Editor** | Write and run SQL against the local database |
 | **Notepad** | Markdown notes organised in a sidebar |
 | **Log** | Real-time application log |
 | **Documentation** | This guide, plus shortcuts, changelog and tracker contacts |
-| **Settings** | Tracker sync/defaults/contacts, tags, theme, and data tools |
+| **Settings** | Tracker sync/defaults/contacts, tags, theme, time zone and data tools |
 
 ---
 
@@ -88,6 +88,8 @@ Track billable hours across customers and projects.
 - **Right-click a customer header** — update the customer, add a project, or disable the customer
 - **Quick-adds** — a dashed *Add customer* card sits at the end of the row; every customer card has an *＋ Add project* button
 - **Edit Order** — drag rows to reorder projects (a light line shows where the drop lands), use the arrows for single steps, or hit the **sort** button on a card to order that customer's projects by the last 60 days of logged time; **Save Order** persists
+- **Timers left running** — a timer running longer than your limit (*Warn after (h)* in *Settings → Data → Time & billing defaults*: 9 hours to start with, 0 = off) turns its nav pill red and warns once, until you dismiss it; a timer still running after midnight gets its own *running since yesterday* warning. Checked every minute, on every page
+- **Your time zone** — "today", the Day/Week/Month spans and the day a new entry belongs to follow the zone in *Settings → Data → Time zone* (Europe/Stockholm to start with). When the browser is in another zone, WorkTimer offers to switch; changing the zone never moves existing entries
 
 ---
 
@@ -96,6 +98,7 @@ Track billable hours across customers and projects.
 A Kanban view of the connected trackers' work items, from the local cache.
 
 - **Customer tabs** switch between connected customers; type chips follow the customer's tracker levels (Azure: Epic/Feature/User Story; Jira: Epic/Story/Sub-task)
+- **Combined** — a checkbox on the Board shows every customer and project on one board, in *To do* and *In progress*; each card's header shows its customer's colour and name. The chips are levels (*Epics*, *Features*…, *Working items*, *Tasks*), and a card dropped in a column gets the first state of that kind in its own project's process
 - **Drag a card** between columns to move it (Azure: board column; Jira: a workflow status transition)
 - **Click a card** to open the full dialog — description (markdown editor + preview), state/assignee/priority, comments, image insert/paste, and an *Open in tracker* link
 - **Create branch** (Azure DevOps) — the branch button in the card dialog creates a git branch in Azure Repos from a source branch's tip and links it to the work item (its Development area); repo, name and source are editable, with a `story/123-title` style suggestion prefilled. The naming is configurable per tracker/type (see Settings), and the add form has an **Auto-create git branch** switch — turning it on reveals the branch-name template and a base-branch dropdown (repo default preselected), and the branch is made right after the item
@@ -114,6 +117,7 @@ A visual analytics dashboard for your tracked time.
 - **Charts** — daily hours trend, hours by project, hours by customer, and top work items, coloured by each customer's colour
 - **Billing rounding** — round the billable tiles/CSV up to an increment, applied *per entry*, *per work item*, *per project* or on the *grand total*; display-only, never written to the database (the default increment comes from *Settings → Data*)
 - **CSV export** — download the current selection for invoicing or further analysis
+- **Export** — a month's customers and projects, all ticked: **Excel** gives one workbook with every entry and a totals sheet per customer and project; **PDF** gives one file per customer to send them (totals per project and the entries — no bonus, invoice number or VAT), several as one zip. Totals stay in each customer's own currency
 
 ---
 
@@ -193,7 +197,9 @@ Define tags used to categorise work items — icon + colour per tag, add/edit/de
 
 ### Data
 - **Backup** — list of recent backups, *Backup now*, and a browser download
-- **Time & billing defaults** — global rounding / currency / target settings used by Reports
+- **Import** — a 5.x zip or database, or a WorkTimer backup
+- **Time zone** — the zone your dates follow
+- **Time & billing defaults** — rounding / target settings used by Reports, and *Warn after (h)*, the long-timer limit
 - **About** — version and update status, plus **Report a bug** / **Request a feature** buttons that open a prefilled GitHub issue (app version and run mode filled in; also available from the command palette)
 
 ---
@@ -254,6 +260,12 @@ Docker volume `pgdata`, the token key, notes, settings and your own backups
 in `data-pg/`, and a daily backup of the database and those files (not the
 token key) in `backups-pg/`. (`docker compose down -v` would delete the
 volume, and with it the database.)
+
+**Updating an install from before 6.4.0** (5.x, or 6.x on SQLite): copy its
+data out first, then start with `docker compose up -d --build --remove-orphans`
+— the old `worktimer` container would otherwise keep port 8080 — and import
+the data under *Settings → Data → Import*. The steps are in the 6.4.0 entry of
+the [changelog](CHANGELOG.md).
 
 By default the container is only reachable from the machine running it
 (`http://localhost:8080`). WorkTimer has no login, so network access is an

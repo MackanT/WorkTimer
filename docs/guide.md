@@ -52,6 +52,16 @@ columns, creates your customers and projects, and asks only for each new
 customer's hourly rate. Step by step:
 [Documentation → Excel import](/info?tab=excel_import).
 
+### Your time zone
+
+Your dates follow your own time zone — Europe/Stockholm until you change it
+under *Settings → Data → Time zone*: what "today" is, the Day, Week and Month
+spans, the date a form starts from, the refresh at midnight and the day each
+new entry belongs to. When your browser is in another zone, WorkTimer offers
+to switch: **Use** switches, **Keep** keeps yours and doesn't ask again while
+the browser is in that zone. Changing the zone never moves entries you already
+have — they keep their dates.
+
 ### Starting fresh
 
 Entity management lives in **dialogs**: click **Data Input** in the nav bar and pick an entity (Customers / Trackers / Projects / Bonus) — the dialog opens over whatever page you're on. The command palette (**Ctrl + K**) opens the same dialogs directly ("Add customer", "Update tracker", …).
@@ -72,12 +82,12 @@ WorkTimer has a fixed top navigation bar with the following pages:
 | **Time Tracker** | Start/stop timers and view logged hours |
 | **Data Input** | A dropdown menu — manage customers, trackers, projects and bonuses in dialogs |
 | **Board** | Kanban board + hierarchy view of tracker work items (shown when a tracker is configured) |
-| **Reports** | Time analytics dashboard — tiles, charts, CSV export |
+| **Reports** | Time analytics dashboard — tiles, charts, CSV, and a month as Excel or PDF |
 | **Query Editor** | Write and run SQL over your data |
 | **Notepad** | Markdown notes organised in a sidebar |
 | **Log** | Real-time log of what WorkTimer does for you |
 | **Documentation** | This guide, plus the Excel import, shortcuts, changelog and tracker contacts |
-| **Settings** | Tracker sync/defaults/contacts, tags, theme, and data tools |
+| **Settings** | Tracker sync/defaults/contacts, tags, theme, your time zone and data tools |
 
 ---
 
@@ -96,6 +106,13 @@ Track billable hours across customers and projects.
 A running timer keeps running when you close the tab — it shows as a pill in
 the nav bar wherever you open WorkTimer next.
 
+**A timer left running** turns its pill red once it has run longer than your
+limit — 9 hours, unless you change *Warn after (h)* under *Settings → Data →
+Time & billing defaults* (0 turns it off) — and a warning stays on screen
+until you dismiss it. A timer still running after your midnight gets its own
+warning, *running since yesterday*, whatever the limit. WorkTimer looks every
+minute, on every page; each warning comes once per timer.
+
 ---
 
 ## Board & Hierarchy
@@ -103,6 +120,7 @@ the nav bar wherever you open WorkTimer next.
 A Kanban view of the connected trackers' work items, from WorkTimer's copy of them.
 
 - **Customer tabs** switch between connected customers — a customer with several tracker projects gets one tab per project (*Acme · Mobile*), each with that project's items and board columns; type chips follow the project's own levels, tasks included (Azure reads them per project: Epic/Feature/User Story/Task on Agile, Epic/Issue/Task on Basic, Scrum, CMMI or a custom process; Jira: Epic/Story/Sub-task)
+- **Combined** — the checkbox on the Board puts every customer and project on one board, and stays as you left it. Its columns are *To do* and *In progress*, the states every process shares (the Done zone holds every board's finished items); each card's header shows its customer's colour and name — with the project, where the customer has several — and its type. The chips are levels, so one chip shows that level for every customer at once: *Epics*, *Features*…, *Working items* (each project's own: User Story, Issue, Product Backlog Item or Requirement; Story on Jira) and *Tasks*. A card dropped in a column, or on *Done*, gets the first state of that kind in its own project's process (in *In progress*: *Active* on Agile, *Doing* on Basic); a process without one leaves the card where it was, with a warning. The customer tabs hide while it's ticked
 - **Drag a card** between columns to move it (Azure: board column; Jira: a workflow status transition)
 - **Tasks** have no board in Azure DevOps: the *Task* chip shows every task with its states as the columns, and dragging a task changes its state
 - **Children under a card** — a card with open children shows a count line (*▸ 3 Tasks*, *▸ 4 Stories*); click it to list them, and click a child to open it. The small **＋** on a card adds a child one level down (Epic → Feature → User Story → Task) under it
@@ -124,6 +142,7 @@ A visual analytics dashboard for your tracked time.
 - **Charts** — daily hours trend, hours by project, hours by customer, and top work items, coloured by each customer's colour
 - **Billing rounding** — round the billable tiles/CSV up to an increment, applied *per entry*, *per work item*, *per project* or on the *grand total*; display-only, never written to the database (the default increment comes from *Settings → Data*)
 - **CSV export** — download the current selection for invoicing or further analysis
+- **Export** — a month as files. Pick the month (last month to start with); its customers and projects are listed with their hours, all ticked — untick what to leave out. **Excel** is for you: one workbook with every entry (date, customer, project, work item, comment, hours, rate, amount, currency, bonus) and a *Totals* sheet per customer and project. **PDF** is for the customer: one per customer, with totals per project and the entry list — no bonus, invoice number or VAT; several customers arrive as one zip. Amounts add up per customer, in that customer's own currency, never across currencies. A running timer counts once it's stopped
 
 ---
 
@@ -207,7 +226,8 @@ Define tags used to categorise work items — icon + colour per tag, add/edit/de
 - **Backup** — *Backup now* keeps a copy of your data, listed here; *Download* saves one to your PC
 - **Import** — bring in a 5.x zip or database, or a WorkTimer backup ([Moving from WorkTimer 5.x](#moving-from-worktimer-5x))
 - **Import time from Excel** — paste a time report copied from Excel; its customers and projects are created, and an import can be undone ([Documentation → Excel import](/info?tab=excel_import))
-- **Time & billing defaults** — rounding and target settings used by Reports
+- **Time zone** — the zone your dates follow ([Your time zone](#your-time-zone))
+- **Time & billing defaults** — rounding and target settings used by Reports, and *Warn after (h)*: when a running timer turns red ([Time Tracker](#time-tracker))
 - **About** — version, plus **Report a bug** / **Request a feature** buttons that open a prefilled GitHub issue (also available from the command palette)
 
 ---
@@ -261,12 +281,15 @@ The server is backed up every night. Your own copy is a click away:
 
 ## Running it yourself
 
-WorkTimer also runs on your own PC, with Python or Docker — see the
+WorkTimer also runs on your own PC, with Docker — see the
 [README on GitHub](https://github.com/mackant/worktimer/blob/main/docs/README.md)
-for installing and updating. There, WorkTimer has no sign-in and everything
-lives in its `data/` folder: notes in `data/notes/` (with a pinned Todo note,
-`docs/todo.md`), backups in `data/backups/`, and the key that unlocks your
-tracker tokens in `data/.pat_key` — never copied into backups.
+for installing and updating. There, WorkTimer has no sign-in; its database
+runs in Docker beside it, and everything else lives in its `data-pg/` folder:
+notes in `data-pg/notes/` (with a pinned Todo note, `docs/todo.md`), backups
+in `data-pg/backups/`, and the key that unlocks your tracker tokens in
+`data-pg/.pat_key` — never copied into backups. An install of your own from
+before 6.4.0 ran on SQLite: the 6.4.0 entry in the changelog says how to move
+it over.
 
 ---
 
@@ -283,6 +306,9 @@ tracker tokens in `data/.pat_key` — never copied into backups.
 
 **Sync data is stale**
 - Run a Full Sync from Settings → Trackers (or Ctrl+K → "Sync trackers")
+
+**Entries land on the wrong day, or "today" changes at the wrong hour**
+- Check your time zone under *Settings → Data → Time zone* ([Your time zone](#your-time-zone))
 
 **Tokens unreadable after an import or restore**
 - Re-enter the credentials on the trackers (see [Tracker integration](#tracker-integration))
