@@ -10,11 +10,17 @@ fixes) — see ``test_rounding_per_project_and_same_named_projects`` and
 ``test_rounding_per_work_item_and_how_untagged_time_was_logged``.
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from src import clock
+
 pytestmark = pytest.mark.postgres
+
+# The test user's zone: the data layer reads a running timer's start on their clock.
+USER_ZONE = ZoneInfo(clock.DEFAULT_ZONE)
 
 HOURS = 1e-6  # ≈ 3.6 ms
 MONEY = 0.005  # half an öre
@@ -142,7 +148,7 @@ def test_running_timer_counts_in_hours_but_not_in_cost(db):
     the page derives its blended rate from completed hours for that reason."""
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
-    now = datetime.now()
+    now = clock.now_local(USER_ZONE)
     db.insert_timer_start_row(
         *_ids(db, "Acme", "Build"),
         (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"),

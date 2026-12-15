@@ -19,11 +19,17 @@ Rules for this file:
   ``numeric`` is exact. Either way the invoice agrees to the öre.
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from src import clock
+
 pytestmark = pytest.mark.postgres
+
+# The test user's zone: the data layer reads a running timer's start on their clock.
+USER_ZONE = ZoneInfo(clock.DEFAULT_ZONE)
 
 HOURS = 1e-6  # ≈ 3.6 ms
 MONEY = 0.005  # half an öre
@@ -261,7 +267,7 @@ def test_tracker_totals_filter_by_entry_date(db):
 def test_running_timer_counts_live_elapsed_time(db):
     _acme(db)
     cid, pid = _ids(db, "Acme", "Build")
-    now = datetime.now()
+    now = clock.now_local(USER_ZONE)
     two_hours_ago = (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
 
     db.insert_timer_start_row(cid, pid, two_hours_ago)
