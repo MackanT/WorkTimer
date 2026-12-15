@@ -6,10 +6,12 @@ hours-by-project / hours-by-customer breakdowns (ECharts, no extra deps).
 Optional billing rounding affects only the billable stat tiles / CSV — the live
 Time Tracker and the charts show real tracked hours.
 
-Export (6.4.0, spec D26–D29) opens a dialog: a month (last month by default)
-and its customers and projects, all ticked; "Excel" downloads the owner's
-workbook, "PDF" one PDF per customer (a zip for several). The files are built
-by src/exports.py from PgDatabase.export_entries.
+Export (6.4.0, spec D26–D29, D40) opens a dialog: a month (last month by
+default) and its customers and projects, all ticked; "Excel" downloads the
+owner's workbook, "PDF" one PDF per customer (a zip for several). The tree
+and the files are built by src/exports.py, from PgDatabase.export_tree and
+export_entries. A file that cannot be built is logged and shown as a message,
+and nothing downloads.
 """
 
 import asyncio
@@ -335,25 +337,6 @@ def _area_option(dates, values, accent=_ACCENT):
             },
         ],
     }
-
-
-def export_nodes(rows: pd.DataFrame) -> list[dict]:
-    """The Export dialog's tree from PgDatabase.export_tree: a node per
-    customer ("c<id>") holding its projects ("p<id>"), each labelled with
-    its hours."""
-    nodes: dict[int, dict] = {}
-    for r in rows.to_dict("records"):
-        customer = nodes.setdefault(int(r["customer_id"]), {
-            "id": f"c{int(r['customer_id'])}", "label": str(r["customer_name"]), "children": []})
-        customer["children"].append({
-            "id": f"p{int(r['project_id'])}",
-            "label": f"{r['project_name']} · {float(r['hours'] or 0):.2f} h"})
-    return list(nodes.values())
-
-
-def ticked_projects(keys) -> list[int]:
-    """The project ids among the tree's ticked node keys."""
-    return [int(k[1:]) for k in keys or [] if str(k).startswith("p") and str(k)[1:].isdigit()]
 
 
 async def reports_page():
@@ -739,7 +722,7 @@ async def reports_page():
 
         async def load_tree():
             rows = await QE.function_db("export_tree", export["month"])
-            nodes = export_nodes(rows)
+            nodes = exports.export_nodes(rows)
             tree_box.clear()
             with tree_box:
                 if nodes:
@@ -761,7 +744,7 @@ async def reports_page():
             """The ticked projects' entries of the month; None (with a
             message) when there are none."""
             tree = export["tree"]
-            projects = ticked_projects(tree.props.get("ticked") if tree else [])
+            projects = exports.ticked_projects(tree.props.get("ticked") if tree else [])
             if not projects:
                 ui.notify("Tick at least one project", type="warning")
                 return None
@@ -771,21 +754,28 @@ async def reports_page():
                 return None
             return rows
 
-        async def to_excel():
-            rows = await entries()
-            if rows is None:
+        async def download(build):
+            """Builds a file of the ticked entries with `build`
+            (exports.workbook_download or exports.pdf_download) and downloads
+            it. Any error is logged with its traceback and shown to the user,
+            and nothing downloads then (D40)."""
+            try:
+                rows = await entries()
+                if rows is None:
+                    return
+                name, data, media_type = await asyncio.to_thread(build, rows, export["month"])
+            except Exception as e:
+                core.logger.exception("Could not build the export")
+                ui.notify(f"Could not build the export: {str(e) or type(e).__name__}",
+                          type="negative")
                 return
-            month = export["month"]
-            data = await asyncio.to_thread(exports.workbook, rows, month)
-            ui.download(data, exports.workbook_name(month), exports.XLSX_TYPE)
+            ui.download(data, name, media_type)
+
+        async def to_excel():
+            await download(exports.workbook_download)
 
         async def to_pdf():
-            rows = await entries()
-            if rows is None:
-                return
-            name, data, media_type = await asyncio.to_thread(
-                exports.pdf_download, rows, export["month"])
-            ui.download(data, name, media_type)
+            await download(exports.pdf_download)
 
         with ui.dialog() as dialog, ui.card().classes("p-4 gap-3").style(
                 "min-width: 24rem; max-width: 34rem"):

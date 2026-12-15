@@ -1,12 +1,14 @@
-"""Exports (6.4.0, spec D26–D29): Reports → Export gives, for a month on the
-user's calendar and the ticked customers and projects, one Excel workbook for
-the owner (entries and totals, with bonus) and one PDF per customer to send
-them (no bonus, no invoice number, no VAT; several arrive as one zip). Money
-is totalled per customer in its own currency, never across currencies. The
-PDFs embed DejaVu Sans, so names outside Latin-1 print.
+"""Exports (6.4.0, spec D26–D29, D40): Reports → Export gives, for a month on
+the user's calendar and the ticked customers and projects, one Excel workbook
+for the owner (entries and totals, with bonus) and one PDF per customer to
+send them (no bonus, no invoice number, no VAT; several arrive as one zip).
+Money is totalled per customer in its own currency, never across currencies.
+The PDFs embed DejaVu Sans, so names outside Latin-1 print, and a comment too
+tall for one row goes on in continuation rows under its entry. A file that
+cannot be built is shown as a message, and nothing downloads.
 
 The month and file tests need nothing else; the data-layer tests run on the
-dev Postgres; the dialog test runs the app on a throwaway Postgres database
+dev Postgres; the dialog tests run the app on a throwaway Postgres database
 as user 1, like tests/test_long_timer.py.
 """
 
@@ -24,7 +26,6 @@ import pandas as pd
 import pytest
 
 from src import exports
-from src.pages.reports import export_nodes, ticked_projects
 
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
 UNICODE_NAME = "Łódź Ωmega ООО"  # Polish, Greek and Cyrillic: none of it is Latin-1
@@ -362,6 +363,81 @@ def test_one_customer_is_one_pdf():
     assert data.startswith(b"%PDF")
 
 
+# Comments too tall for one row of the entry list (D40): 80 lines, 5,000
+# characters of words, and a 5,000-character URL that no space breaks.
+LONG_COMMENTS = {
+    "80 lines": "\n".join(f"Step {n:02d} checked" for n in range(1, 81)),
+    "5,000 characters": " ".join(f"word{n:04d}" for n in range(1, 557))[:5000],
+    "a 5,000-character URL": ("https://example.com/" + "abcdefghijklmnopqrstuvwxyz" * 192)[:5000],
+}
+
+
+@pytest.fixture
+def entry_list(monkeypatch):
+    """The entry lists' rows as the PDFs build them (fpdf2's Table.row
+    recorded): each row's cell texts, the headings first."""
+    from fpdf.table import Table
+
+    made, row = [], Table.row
+
+    def recorded(self, *args, **kwargs):
+        made.append(row(self, *args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(Table, "row", recorded)
+    return lambda: [[cell.text for cell in r.cells] for r in made
+                    if len(r.cells) == len(exports.PDF_ENTRY_HEADINGS)]
+
+
+def _acme_with_comment(comment: str) -> pd.DataFrame:
+    """Acme's ENTRIES with `comment` on the middle one (2026-09-15, Build)."""
+    entries = ENTRIES[ENTRIES.customer == "Acme"].copy()
+    entries.loc[entries.date == "2026-09-15", "comment"] = comment
+    return entries
+
+
+def _no_space(text: str) -> str:
+    return re.sub(r"\s", "", text)
+
+
+def _totals_part(lines: list[str]) -> list[str]:
+    return lines[lines.index("Totals per project"):lines.index("Entries")]
+
+
+@pytest.mark.parametrize("comment", LONG_COMMENTS.values(), ids=LONG_COMMENTS.keys())
+def test_a_long_comment_goes_on_in_rows_under_its_entry(comment, entry_list):
+    data = exports.customer_pdf("Acme", _acme_with_comment(comment), "2026-09")
+
+    headings, first, entry, *more, last = entry_list()
+    assert headings == exports.PDF_ENTRY_HEADINGS
+    assert (first[0], last[0]) == ("2026-09-01", "2026-09-02")  # the entries around it
+    assert entry[:3] == ["2026-09-15", "Build", ""]
+    assert entry[4:] == ["1.50", "1 000", "1 500.00"]
+    assert more and all(r[:3] + r[4:] == [""] * 6 for r in more)  # only the comment
+    pieces = [entry[3]] + [r[3] for r in more]
+    assert all(len(p.splitlines()) <= exports.COMMENT_LINES_PER_ROW for p in pieces)
+    assert _no_space("".join(pieces)) == _no_space(comment)
+
+    text = _pdf_text(data).splitlines()
+    shown = [line for line in text if line.strip() and line in comment and not line.isdigit()]
+    assert _no_space("".join(shown)) == _no_space(comment)  # printed whole, in order
+    assert "Page 2 of " in text  # on more than one page
+    short = _pdf_text(exports.customer_pdf("Acme", _acme_with_comment("Short"), "2026-09"))
+    assert _totals_part(text) == _totals_part(short.splitlines())  # the same totals
+
+
+def test_a_normal_comment_stays_on_its_entrys_row(entry_list):
+    comment = ("Went through the login flow with the team.\nFixed two bugs; the third "
+               "needs a decision from the product owner.")
+    data = exports.customer_pdf("Acme", _acme_with_comment(comment), "2026-09")
+
+    rows = entry_list()
+    assert [r[0] for r in rows[1:]] == ["2026-09-01", "2026-09-15", "2026-09-02"]  # a row each
+    assert len(rows[2][3].splitlines()) > 2  # wrapped, and still one row
+    assert _no_space(rows[2][3]) == _no_space(comment)
+    assert _no_space(comment) in _no_space(_pdf_text(data))
+
+
 def test_a_name_outside_latin_1_prints(caplog):
     entries = _entries([("2026-09-01", UNICODE_NAME, "Ärende Ωμέγα", None, "Встреча", 1.0, 900,
                          900.0, "PLN", 90.0)])
@@ -405,13 +481,13 @@ def test_the_tree_nodes_hold_each_customers_projects():
          "project_name": "Build", "hours": 4.0},
     ])
 
-    assert export_nodes(rows) == [
+    assert exports.export_nodes(rows) == [
         {"id": "c2", "label": "Beta", "children": [{"id": "p7", "label": "Ops · 3.00 h"}]},
         {"id": "c1", "label": "Acme", "children": [{"id": "p4", "label": "Support · 0.75 h"},
                                                    {"id": "p3", "label": "Build · 4.00 h"}]},
     ]
-    assert ticked_projects(["c1", "p4", "p3", "pX"]) == [4, 3]
-    assert ticked_projects(None) == []
+    assert exports.ticked_projects(["c1", "p4", "p3", "pX"]) == [4, 3]
+    assert exports.ticked_projects(None) == []
 
 
 # ── on a page ───────────────────────────────────────────────────────────────
@@ -496,12 +572,12 @@ def app_on_pg(app_url, tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
 
 
-@on_a_page
-async def test_the_export_dialog_downloads_a_workbook_and_the_pdfs(app_on_pg, user):
+async def _open_the_export_dialog(user):
+    """Reports → Export, once the month's tree is built: (the month select,
+    the tree, the dialog's buttons by their text)."""
     import asyncio
 
     from nicegui import ui
-    from nicegui.testing.user_interaction import UserInteraction
 
     from _smoke import page_built
 
@@ -521,8 +597,20 @@ async def test_the_export_dialog_downloads_a_workbook_and_the_pdfs(app_on_pg, us
             break
         await asyncio.sleep(0.05)
     month = element(ui.select, lambda e: e.props.get("label") == "Month")
-    assert month.value == exports.month_of(_last_month_day(1))  # last month by default
     tree = element(ui.tree)
+    card = next(a for a in tree.ancestors() if isinstance(a, ui.card))
+    return month, tree, {e.text: e for e in card.descendants() if isinstance(e, ui.button)}
+
+
+@on_a_page
+async def test_the_export_dialog_downloads_a_workbook_and_the_pdfs(app_on_pg, user):
+    import asyncio
+
+    from nicegui import ui
+    from nicegui.testing.user_interaction import UserInteraction
+
+    month, tree, buttons = await _open_the_export_dialog(user)
+    assert month.value == exports.month_of(_last_month_day(1))  # last month by default
     nodes = tree.props["nodes"]
     assert [(c["label"], [p["label"] for p in c["children"]]) for c in nodes] == [
         ("Acme", ["Build · 2.00 h", "Support · 2.00 h"]),
@@ -530,9 +618,6 @@ async def test_the_export_dialog_downloads_a_workbook_and_the_pdfs(app_on_pg, us
     ]  # Beta's time is the month before
     projects = {p["label"].split(" · ")[0]: p["id"] for c in nodes for p in c["children"]}
     assert sorted(tree.props["ticked"]) == sorted(projects.values())  # all ticked
-
-    card = next(a for a in tree.ancestors() if isinstance(a, ui.card))
-    buttons = {e.text: e for e in card.descendants() if isinstance(e, ui.button)}
 
     UserInteraction(user, {buttons["Excel"]}, None).click()
     workbook = _xlsx((await user.download.next(timeout=20)).content)
@@ -559,3 +644,46 @@ async def test_the_export_dialog_downloads_a_workbook_and_the_pdfs(app_on_pg, us
             break
         await asyncio.sleep(0.05)
     assert not [e for e in user.client.elements.values() if isinstance(e, ui.tree)]
+
+
+@on_a_page
+async def test_a_file_that_cannot_be_built_is_shown_and_nothing_downloads(
+        app_on_pg, user, monkeypatch, caplog):
+    from logging.handlers import BufferingHandler
+
+    from nicegui.testing.user_interaction import UserInteraction
+    from nicegui.testing.user_notify import UserNotify
+
+    kinds = {}
+
+    def notify(self, message, **kwargs):  # NiceGUI's keeps only the message
+        self.messages.append(message)
+        kinds[message] = kwargs.get("type")
+
+    monkeypatch.setattr(UserNotify, "__call__", notify)
+    _, _, buttons = await _open_the_export_dialog(user)
+    # core.logger does not propagate, so its records are read from a handler
+    # of its own (caplog has them only when the logger existed before the test).
+    logger, records = logging.getLogger("AppCore.user1"), BufferingHandler(1000)
+    logger.addHandler(records)
+    try:
+        for builder, button in [("workbook", "Excel"), ("customer_pdf", "PDF")]:
+            def broken(*_, builder=builder):
+                raise RuntimeError(f"no {builder} today")
+
+            monkeypatch.setattr(exports, builder, broken)
+            UserInteraction(user, {buttons[button]}, None).click()
+            message = f"Could not build the export: no {builder} today"
+            await user.should_see(message, retries=50)
+            assert kinds[message] == "negative"
+        with pytest.raises(TimeoutError):
+            await user.download.next(timeout=0.5)
+    finally:
+        logger.removeHandler(records)
+
+    assert user.download.http_responses == []
+    logged = [r for r in records.buffer if r.getMessage() == "Could not build the export"]
+    assert [str(r.exc_info[1]) for r in logged] == [  # with the traceback
+        "no workbook today", "no customer_pdf today"]
+    # Expected: NiceGUI's `user` fixture fails a test that leaves ERROR records.
+    caplog.records[:] = [r for r in caplog.records if r not in logged]

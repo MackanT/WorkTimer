@@ -1,18 +1,22 @@
-"""Monthly exports (6.4.0, spec D26–D29): one Excel workbook for the owner and
-one PDF per customer to send them.
+"""Monthly exports (6.4.0, spec D26–D29, D40): one Excel workbook for the
+owner and one PDF per customer to send them.
 
 Both are built from the rows ``PgDatabase.export_entries`` returns, one per
 completed time entry, in the user's customer and project order: date (ISO),
 customer, project, work_item, comment, hours, rate, amount, currency, bonus.
-There is no UI code here — the Reports page asks the data layer for the rows
-and hands the bytes these functions return to ``ui.download`` — so another
-front end calls the same functions.
+The Export dialog's tree of customers and projects comes from
+``PgDatabase.export_tree`` through ``export_nodes``, and its ticked projects
+through ``ticked_projects``. There is no UI code here — the Reports page asks
+the data layer for the rows and hands the bytes these functions return to
+``ui.download`` — so another front end calls the same functions.
 
 Money is never added across currencies (D28): totals are per project and per
 customer, in the customer's own currency, and there is no grand total. The
 PDFs are for the customer: no bonus, no invoice number, no VAT (D27). They
 embed DejaVu Sans (assets/fonts, with its licence), so names outside Latin-1
-print (D29); scripts DejaVu Sans has no glyphs for (CJK, emoji) do not.
+print (D29); scripts DejaVu Sans has no glyphs for (CJK, emoji) do not. A
+comment too tall for one row of the entry list goes on in continuation rows
+under its entry (D40), so no row is taller than a page and nothing is cut.
 """
 
 import io
@@ -25,6 +29,7 @@ from pathlib import Path
 import pandas as pd
 import xlsxwriter
 from fpdf import FPDF, FontFace
+from fpdf.enums import CellBordersLayout
 
 FONT_PATH = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "DejaVuSans.ttf"
 _FONT = "DejaVuSans"
@@ -85,6 +90,28 @@ def month_options(first_day: date | None, today: date) -> dict[str, str]:
         options[month_of(day)] = month_label(month_of(day))
         day = (day - timedelta(days=1)).replace(day=1)
     return options
+
+
+# ── the dialog's tree ───────────────────────────────────────────────────────
+
+
+def export_nodes(rows: pd.DataFrame) -> list[dict]:
+    """The Export dialog's tree from PgDatabase.export_tree: a node per
+    customer ("c<id>") holding its projects ("p<id>"), each labelled with
+    its hours."""
+    nodes: dict[int, dict] = {}
+    for r in rows.to_dict("records"):
+        customer = nodes.setdefault(int(r["customer_id"]), {
+            "id": f"c{int(r['customer_id'])}", "label": str(r["customer_name"]), "children": []})
+        customer["children"].append({
+            "id": f"p{int(r['project_id'])}",
+            "label": f"{r['project_name']} · {float(r['hours'] or 0):.2f} h"})
+    return list(nodes.values())
+
+
+def ticked_projects(keys) -> list[int]:
+    """The project ids among the tree's ticked node keys."""
+    return [int(k[1:]) for k in keys or [] if str(k).startswith("p") and str(k)[1:].isdigit()]
 
 
 # ── totals ──────────────────────────────────────────────────────────────────
@@ -220,10 +247,28 @@ def workbook(entries: pd.DataFrame, month: str) -> bytes:
     return buffer.getvalue()
 
 
+def workbook_download(entries: pd.DataFrame, month: str) -> tuple[str, bytes, str]:
+    """(file name, bytes, media type) to download: the owner's workbook."""
+    return workbook_name(month), workbook(entries, month), XLSX_TYPE
+
+
 # ── PDF ─────────────────────────────────────────────────────────────────────
 
 PROJECT_HEADINGS = ["Project", "Hours", "Amount"]
 PDF_ENTRY_HEADINGS = ["Date", "Project", "Work item", "Comment", "Hours", "Rate", "Amount"]
+
+# The entry list: column widths in mm (the 180 between A4's 15 mm margins),
+# font size, line height and cell padding (top and bottom, left and right).
+_ENTRY_WIDTHS = (21, 27, 37, 50, 13, 13, 19)
+_ENTRY_FONT_SIZE = 8.5
+_ENTRY_LINE_HEIGHT = 4.5
+_ENTRY_PADDING = (1, 1.5)
+_COMMENT = PDF_ENTRY_HEADINGS.index("Comment")
+
+# The most comment lines on one row of the entry list (D40): ten lines are
+# 47 mm, a fifth of a page. fpdf2 never splits a row across pages, so a
+# longer comment goes on in continuation rows under its entry.
+COMMENT_LINES_PER_ROW = 10
 
 
 def _hours(value: float) -> str:
@@ -295,17 +340,55 @@ def customer_pdf(customer: str, entries: pd.DataFrame, month: str) -> bytes:
                   style=total)
 
     _section(pdf, "Entries")
-    pdf.set_font(_FONT, size=8.5)
-    with pdf.table(col_widths=(21, 27, 37, 50, 13, 13, 19),
+    pdf.set_font(_FONT, size=_ENTRY_FONT_SIZE)
+    records = entries.to_dict("records")
+    with pdf.table(col_widths=_ENTRY_WIDTHS,
                    text_align=("LEFT", "LEFT", "LEFT", "LEFT", "RIGHT", "RIGHT", "RIGHT"),
                    headings_style=heading, borders_layout="HORIZONTAL_LINES",
-                   line_height=4.5, padding=(1, 1.5), v_align="TOP") as table:
+                   line_height=_ENTRY_LINE_HEIGHT, padding=_ENTRY_PADDING,
+                   v_align="TOP") as table:
         table.row(PDF_ENTRY_HEADINGS)
-        for row in entries.to_dict("records"):
-            table.row([_text(row["date"]), _text(row["project"]), _text(row["work_item"]),
-                       _text(row["comment"]), _hours(_number(row["hours"])),
-                       _rate(_number(row["rate"])), _money(_number(row["amount"]))])
+        for n, row in enumerate(records, start=1):
+            first, *more = _comment_pieces(pdf, _text(row["comment"]))
+            cells = [_text(row["date"]), _text(row["project"]), _text(row["work_item"]), first,
+                     _hours(_number(row["hours"])), _rate(_number(row["rate"])),
+                     _money(_number(row["amount"]))]
+            if not more:
+                table.row(cells)
+                continue
+            # No line between an entry and its continuation rows, so they read
+            # as one entry; the last one closes it unless it ends the table.
+            _bordered_row(table, cells, CellBordersLayout.TOP)
+            for k, piece in enumerate(more, start=1):
+                closes = k == len(more) and n < len(records)
+                _bordered_row(table, [piece if c == _COMMENT else ""
+                                      for c in range(len(PDF_ENTRY_HEADINGS))],
+                              CellBordersLayout.BOTTOM if closes else CellBordersLayout.NONE)
     return bytes(pdf.output())
+
+
+def _comment_pieces(pdf: FPDF, comment: str) -> list[str]:
+    """`comment` in the pieces the entry list shows (D40): word-wrapped just
+    as the table wraps it — fpdf2's own line breaking with the current font
+    and the comment column's width and padding, which breaks a word too long
+    for the column, such as a URL, between its characters — and at most
+    COMMENT_LINES_PER_ROW lines a piece. The first piece goes on the entry's
+    row, each further one on a continuation row under it."""
+    if not comment:
+        return [""]
+    # The table spans the printable width, shared out as _ENTRY_WIDTHS.
+    width = pdf.epw * _ENTRY_WIDTHS[_COMMENT] / sum(_ENTRY_WIDTHS)
+    lines = pdf.multi_cell(width, _ENTRY_LINE_HEIGHT, comment, padding=_ENTRY_PADDING,
+                           dry_run=True, output="LINES")
+    return ["\n".join(lines[i:i + COMMENT_LINES_PER_ROW])
+            for i in range(0, len(lines), COMMENT_LINES_PER_ROW)] or [""]
+
+
+def _bordered_row(table, cells: list[str], border: CellBordersLayout) -> None:
+    """A row of `cells` with `border` instead of the table's own lines."""
+    row = table.row()
+    for text in cells:
+        row.cell(text, border=border)
 
 
 def _section(pdf: FPDF, title: str) -> None:
