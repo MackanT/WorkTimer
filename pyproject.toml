@@ -35,6 +35,8 @@ dependencies = [
     "psycopg[binary]>=3.3.6",
     "psycopg-pool>=3.3.3",
     "pyjwt[crypto]>=2.10",
+    "xlsxwriter>=3.3.6",
+    "fpdf2>=2.9.0",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",

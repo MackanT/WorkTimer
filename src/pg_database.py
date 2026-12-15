@@ -1310,6 +1310,74 @@ class PgDatabase:
             """,
             self._report_params(start, end, customers))
 
+    # ── exports (6.4.0, spec D26–D29) ───────────────────────────────────────
+    # A month on the user's calendar: an entry belongs to the (local) day it
+    # starts, as in Reports. Only completed entries: a running timer has no
+    # amount yet. Soft-deleted entries never count; disabled customers' and
+    # projects' time in the month does. Customers and projects come in the
+    # user's order (the Time Tracker's).
+
+    _EXPORT_ENTRIES = """
+        from time_entries te
+        join projects p on p.key_project = te.fk_project
+        join customers c on c.key_customer = p.fk_customer
+    """
+    _EXPORT_WHERE = """
+        where te.deleted_at is null and te.ended_at is not null
+          and te.fk_date between %(first)s and %(last)s
+    """
+    _EXPORT_ORDER = f"{_CUSTOMER_ORDER}, p.sort_order, p.project_name collate \"C\""
+
+    @staticmethod
+    def _month_params(month: str) -> dict:
+        """'YYYY-MM' → its first and last date keys (YYYYMMDD); ValueError
+        for anything else."""
+        if not isinstance(month, str) or not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise ValueError(f"'{month}' is not a month (use YYYY-MM)")
+        first = date.fromisoformat(f"{month}-01")
+        last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        return {"first": _date_key(first), "last": _date_key(last)}
+
+    def export_tree(self, month: str) -> pd.DataFrame:
+        """The customers and projects with time in `month` ('YYYY-MM'), one
+        row per project: customer_id, customer_name, currency, project_id,
+        project_name, hours."""
+        return self.fetch_query(
+            f"""
+            select c.key_customer as customer_id, c.customer_name, c.currency,
+                   p.key_project as project_id, p.project_name,
+                   sum(te.duration_hours) as hours
+            {self._EXPORT_ENTRIES}
+            {self._EXPORT_WHERE}
+            group by c.key_customer, p.key_project
+            order by {self._EXPORT_ORDER}
+            """,
+            self._month_params(month))
+
+    def export_entries(self, month: str, project_ids) -> pd.DataFrame:
+        """The entries of the projects `project_ids` in `month` ('YYYY-MM'),
+        by customer, project and start: date (ISO), customer, project,
+        work_item ("<id> - <title>", the id alone when the item isn't
+        cached; NULL without one), comment, hours, rate, amount, currency
+        (the customer's), bonus (the user's own)."""
+        return self.fetch_query(
+            f"""
+            select to_char(to_date(te.fk_date::text, 'YYYYMMDD'), 'YYYY-MM-DD') as date,
+                   c.customer_name as customer, p.project_name as project,
+                   case when te.bk_work_item is not null then
+                       concat_ws(' - ', coalesce(w.display_ref, te.bk_work_item::text), w.title)
+                   end as work_item,
+                   te.comment, te.duration_hours as hours, te.wage_snapshot as rate,
+                   te.cost as amount, c.currency, te.user_bonus as bonus
+            {self._EXPORT_ENTRIES}
+            left join work_items w on w.fk_customer = c.key_customer
+                                  and w.bk_work_item = te.bk_work_item
+            {self._EXPORT_WHERE}
+              and te.fk_project = any(%(projects)s::integer[])
+            order by {self._EXPORT_ORDER}, te.started_at, te.key_time_entry
+            """,
+            {**self._month_params(month), "projects": [int(p) for p in project_ids]})
+
     # ── saved queries ───────────────────────────────────────────────────────
     # The default queries are rewritten for the new schema in Phase 3, with
     # the query editor's read-only lockdown (run_user_query, check_user_query).
