@@ -98,6 +98,18 @@ function mockServer(state: Server) {
     if (url.pathname === "/api/timers/projects" && method === "GET") {
       return json({ projects: PROJECTS });
     }
+    if (url.pathname === "/api/tracker/options" && method === "GET") {
+      // Acme has no tracker: the dialog shows no tracker section.
+      return json({
+        available: false,
+        syncing: false,
+        projects: [],
+        project: null,
+        items: [],
+        selected_id: null,
+        default_id: null,
+      });
+    }
     if (url.pathname === "/api/timers/stop" && method === "POST") {
       state.stops.push(body);
       if (state.refuse) return json({ detail: state.refuse.detail }, state.refuse.status);
@@ -251,6 +263,8 @@ describe("the stop dialog", () => {
         comment: "Fixed the build",
         new_project_id: null,
         end_time: null,
+        work_item_id: null,
+        store_to_tracker: false,
         request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
       },
     ]);

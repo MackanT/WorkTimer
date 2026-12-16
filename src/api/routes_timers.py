@@ -22,6 +22,12 @@ timer's start, else 422), with a comment and moved to another of the
 customer's projects if asked (any other project: 422). POST
 /api/timers/discard is the dialog's Delete: delete_time_row. Stops and
 discards take request ids as starts do, from the same store.
+
+The tracker section (ticket 08): a stop with a work_item_id logs the entry
+for that work item, and with store_to_tracker the comment is posted to it
+(routes_tracker.store_comment) once the entry is saved; the tracker's message
+comes back in the answer, and a tracker that fails keeps the entry. A
+repeated stop gets the first answer and posts nothing again.
 """
 
 from dataclasses import asdict
@@ -50,6 +56,7 @@ from .models import (
     TimerWarning,
 )
 from .requests import Answer, RequestIds
+from .routes_tracker import store_comment
 
 NO_SUCH_PROJECT = "No such project"
 NOT_RUNNING = "No timer is running on this project"
@@ -141,8 +148,10 @@ async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
     new_project_id when given, and answer the entry. 422 {"detail": ...} when
     the device's time is more than 2 minutes ahead, when the stop is before
     the timer's start, and when new_project_id is not one of the same
-    customer's projects. With a request id, a repeat within 24 hours gets the
-    first answer and stops nothing."""
+    customer's projects. With work_item_id the entry is for that work item;
+    with store_to_tracker too, the comment is posted to it and `tracker` says
+    what the tracker answered. With a request id, a repeat within 24 hours
+    gets the first answer and stops nothing."""
 
     async def stop() -> Answer:
         if body.device_time is not None and \
@@ -160,10 +169,17 @@ async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
             return Answer(409, {"detail": str(e)})
         except InvalidStop as e:
             return Answer(422, {"detail": str(e)})
+        if body.work_item_id is not None:
+            await user.call("update_time_entry", row.time_id, git_id=body.work_item_id)
+        tracker = None
+        if body.store_to_tracker and body.work_item_id is not None:
+            tracker = await store_comment(user, body.project_id, body.work_item_id,
+                                          body.comment)
         entry = StoppedEntry(id=row.time_id, project_id=row.project_id,
                              start_local=row.start_time, end_local=row.end_time,
-                             hours=row.hours)
-        return Answer(200, jsonable_encoder(entry))
+                             hours=row.hours, tracker=tracker)
+        # `tracker` only when storing was asked for: every other stop answers as before.
+        return Answer(200, jsonable_encoder(entry, exclude_none=True))
 
     answer = await REQUESTS.answer(user.key, body.request_id, stop)
     return JSONResponse(answer.body, status_code=answer.status)

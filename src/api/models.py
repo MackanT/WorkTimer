@@ -167,10 +167,23 @@ class StopTimer(BaseModel):
         None, description="When the stop happened on the device, ISO 8601 with its offset. "
                           "Not more than 2 minutes ahead of the server. Without it and "
                           "end_time, the timer stops now")
+    work_item_id: int | None = Field(
+        None, gt=0, description="The tracker work item the entry is for (the dialog's "
+                                "Tracker-ID)")
+    store_to_tracker: bool = Field(
+        False, description="Also post the comment to the work item on the customer's tracker. "
+                           "Only with a work_item_id; a tracker that fails keeps the entry")
     request_id: str | None = Field(
         None, min_length=1, max_length=100,
         description="An id the device made for this stop (crypto.randomUUID()): a repeat "
                     "within 24 hours gets the first answer and changes nothing")
+
+
+class TrackerStored(BaseModel):
+    """What the tracker answered when the comment was posted to it."""
+
+    stored: bool = Field(description="The comment is on the work item: a success notification")
+    message: str = Field(description="The tracker's message, shown as a notification")
 
 
 class StoppedEntry(BaseModel):
@@ -181,6 +194,9 @@ class StoppedEntry(BaseModel):
     start_local: str = Field(description="The start on the user's clock, YYYY-MM-DD HH:MM:SS")
     end_local: str = Field(description="The stop on the user's clock, YYYY-MM-DD HH:MM:SS")
     hours: float = Field(description="The exact duration in hours")
+    tracker: TrackerStored | None = Field(
+        None, description="Storing the comment to the tracker, only when the stop asked for "
+                          "it: the entry is saved whatever it answered")
 
 
 class DiscardTimer(BaseModel):
@@ -199,3 +215,38 @@ class DiscardedTimer(BaseModel):
 
     id: int = Field(description="The time entry's key")
     project_id: int
+
+
+# ── The stop dialog's tracker section (GET /api/tracker/options) ────────────
+
+
+class TrackerItem(BaseModel):
+    """A work item the Tracker-ID list offers."""
+
+    id: int = Field(description="The work item's id on the tracker")
+    label: str = Field(description='Its type, id and title: "User Story: 103 - Title"')
+    recommended: bool = Field(
+        description="The project's default work item or in its subtree: listed first")
+
+
+class TrackerOptions(BaseModel):
+    """The stop dialog's tracker section for a timer on a project: the
+    customer's open work items, the project's default work item and its
+    subtree first, then newest first."""
+
+    available: bool = Field(
+        description="The customer's tracker is connected: the dialog shows the section. "
+                    "False for a customer without a tracker, and the rest empty")
+    syncing: bool = Field(
+        description="The user's first sync since the tracker connected still runs: the "
+                    "list holds what was cached before it")
+    projects: list[str] = Field(description="The customer's tracker projects, main first")
+    project: str | None = Field(
+        description="The tracker project the items are of, when the customer has several "
+                    "(the select's value); null for one, whose items are all listed")
+    items: list[TrackerItem]
+    selected_id: int | None = Field(
+        description="The project's default work item when it is listed: preselected")
+    default_id: int | None = Field(
+        description="The project's default work item, listed or not: the dialog's "
+                    "\"Store to tracker\" starts on when there is one")

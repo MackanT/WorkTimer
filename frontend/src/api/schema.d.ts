@@ -152,10 +152,34 @@ export interface paths {
          *     new_project_id when given, and answer the entry. 422 {"detail": ...} when
          *     the device's time is more than 2 minutes ahead, when the stop is before
          *     the timer's start, and when new_project_id is not one of the same
-         *     customer's projects. With a request id, a repeat within 24 hours gets the
-         *     first answer and stops nothing.
+         *     customer's projects. With work_item_id the entry is for that work item;
+         *     with store_to_tracker too, the comment is posted to it and `tracker` says
+         *     what the tracker answered. With a request id, a repeat within 24 hours
+         *     gets the first answer and stops nothing.
          */
         post: operations["stop_timer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tracker/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tracker Options
+         * @description The tracker section of the stop dialog for a timer on the project:
+         *     available false when its customer has no connected tracker. Starts the
+         *     user's tracker engine when it is not running yet.
+         */
+        get: operations["tracker_options"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -389,6 +413,17 @@ export interface components {
              * @description An id the device made for this stop (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+            /**
+             * Store To Tracker
+             * @description Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry
+             * @default false
+             */
+            store_to_tracker: boolean;
+            /**
+             * Work Item Id
+             * @description The tracker work item the entry is for (the dialog's Tracker-ID)
+             */
+            work_item_id?: number | null;
         };
         /**
          * StoppedEntry
@@ -420,6 +455,8 @@ export interface components {
              * @description The start on the user's clock, YYYY-MM-DD HH:MM:SS
              */
             start_local: string;
+            /** @description Storing the comment to the tracker, only when the stop asked for it: the entry is saved whatever it answered */
+            tracker?: components["schemas"]["TrackerStored"] | null;
         };
         /**
          * TimeCustomer
@@ -513,6 +550,83 @@ export interface components {
              * @description The text to show, as the NiceGUI shell words it
              */
             message: string;
+        };
+        /**
+         * TrackerItem
+         * @description A work item the Tracker-ID list offers.
+         */
+        TrackerItem: {
+            /**
+             * Id
+             * @description The work item's id on the tracker
+             */
+            id: number;
+            /**
+             * Label
+             * @description Its type, id and title: "User Story: 103 - Title"
+             */
+            label: string;
+            /**
+             * Recommended
+             * @description The project's default work item or in its subtree: listed first
+             */
+            recommended: boolean;
+        };
+        /**
+         * TrackerOptions
+         * @description The stop dialog's tracker section for a timer on a project: the
+         *     customer's open work items, the project's default work item and its
+         *     subtree first, then newest first.
+         */
+        TrackerOptions: {
+            /**
+             * Available
+             * @description The customer's tracker is connected: the dialog shows the section. False for a customer without a tracker, and the rest empty
+             */
+            available: boolean;
+            /**
+             * Default Id
+             * @description The project's default work item, listed or not: the dialog's "Store to tracker" starts on when there is one
+             */
+            default_id: number | null;
+            /** Items */
+            items: components["schemas"]["TrackerItem"][];
+            /**
+             * Project
+             * @description The tracker project the items are of, when the customer has several (the select's value); null for one, whose items are all listed
+             */
+            project: string | null;
+            /**
+             * Projects
+             * @description The customer's tracker projects, main first
+             */
+            projects: string[];
+            /**
+             * Selected Id
+             * @description The project's default work item when it is listed: preselected
+             */
+            selected_id: number | null;
+            /**
+             * Syncing
+             * @description The user's first sync since the tracker connected still runs: the list holds what was cached before it
+             */
+            syncing: boolean;
+        };
+        /**
+         * TrackerStored
+         * @description What the tracker answered when the comment was posted to it.
+         */
+        TrackerStored: {
+            /**
+             * Message
+             * @description The tracker's message, shown as a notification
+             */
+            message: string;
+            /**
+             * Stored
+             * @description The comment is on the work item: a success notification
+             */
+            stored: boolean;
         };
         /**
          * UpdateInfo
@@ -865,6 +979,58 @@ export interface operations {
             };
             /** @description No timer runs on the project */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tracker_options: {
+        parameters: {
+            query: {
+                /** @description The project the timer runs on */
+                project_id: number;
+                /** @description List this tracker project's items (one of the customer's) instead of the default item's, or the main one */
+                tracker_project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerOptions"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

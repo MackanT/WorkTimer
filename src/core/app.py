@@ -24,22 +24,168 @@ from .events import PageEventBus
 # Module-level storage for AppCore instances (per-client, by client ID)
 _app_cores: Dict[str, "AppCore"] = {}
 
-# One ready tracker engine per user, shared by that user's tabs — so a
-# reconnect doesn't re-initialize (and re-sync), and no user is ever served
-# another's tracker connections (v6 Phase 6). Keyed by user key.
+# One ready tracker engine per user, shared by that user's tabs and the API
+# — so a reconnect doesn't re-initialize (and re-sync), and no user is ever
+# served another's tracker connections (v6 Phase 6). Keyed by user key.
 _tracker_engines: Dict[int, object] = {}
 _tracker_init_locks: Dict[int, asyncio.Lock] = {}
+# How often each user's engine was dropped by force_tracker_reinit: an engine
+# still connecting when that happens is not adopted.
+_tracker_resets: Dict[int, int] = {}
 
 # How long connecting a user's trackers may take before it is given up and
 # retried on the next navigation. Connecting only: the first sync runs after
 # it, in the background, however long it takes.
 TRACKER_CONNECT_TIMEOUT = 30.0
 
+# What starting a user's tracker engine came to (start_tracker_engine).
+CONNECTED = "connected"
+NOT_CONNECTED = "not connected"  # timed out or failed: the next try connects again
+NO_CUSTOMERS = "no customers"  # no customer with tracker credentials
+REPLACED = "replaced"  # force_tracker_reinit dropped it while it connected
+
 
 def get_tracker_engine(user_key: int):
     """The user's ready tracker engine (or None), without a client context —
     for plain HTTP endpoints, where AppCore's client-scoped lookup fails."""
     return _tracker_engines.get(user_key)
+
+
+def _tracker_lock(user_key: int) -> asyncio.Lock:
+    """The user's tracker start lock: one start at a time per user, whichever
+    app asks."""
+    return _tracker_init_locks.setdefault(user_key, asyncio.Lock())
+
+
+async def tracker_engine_for(user_key: int, query_engine=None, start=None):
+    """The user's ready tracker engine, started when there is none — by a
+    NiceGUI tab or the API alike (spec next-ui-build-1 B7, decision 23), so a
+    user has one engine whichever app started it.
+
+    Starting connects the user's trackers within TRACKER_CONNECT_TIMEOUT and
+    adopts the engine for the user; its first sync then runs in the
+    background (`engine.syncing`), as start_tracker_engine describes. One
+    start at a time per user: a caller that finds a start under way waits for
+    it and gets its engine. `start` is a tab's own start (AppCore's: its
+    retry cooldown and internet check first), run under the same lock; without
+    it a new TrackerEngine over `query_engine` is started.
+
+    None when no engine is ready after the start: none was started, or it
+    did not connect (no customer with a tracker, a timeout, an error); the
+    next call tries again."""
+    engine = _tracker_engines.get(user_key)
+    if engine is not None:
+        return engine
+    async with _tracker_lock(user_key):
+        if user_key not in _tracker_engines:
+            if start is not None:
+                await start()
+            else:
+                await _start_new_engine(user_key, query_engine)
+        return _tracker_engines.get(user_key)
+
+
+async def _start_new_engine(user_key: int, query_engine) -> str:
+    """Start a new engine for the user over their data layer `query_engine`,
+    its logs on the user's own loggers (their tabs' Log pages show them)."""
+    from ..globals import TrackerEngine
+
+    engine = TrackerEngine(query_engine=query_engine,
+                           log_engine=logging.getLogger(f"DevOps.user{user_key}"))
+    return await start_tracker_engine(user_key, engine,
+                                      logging.getLogger(f"AppCore.user{user_key}"))
+
+
+async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
+                               still_wanted=None, tab: Optional["AppCore"] = None) -> str:
+    """Connect the user's trackers on `engine`, then sync them in the
+    background; what it came to: CONNECTED, NOT_CONNECTED, NO_CUSTOMERS or
+    REPLACED. Run under the user's tracker lock (tracker_engine_for).
+
+    TRACKER_CONNECT_TIMEOUT covers connecting only. With a connection the
+    engine is adopted for the user, board columns are preloaded and the
+    scheduled syncs start; the first sync then runs as a background task
+    the timeout never cancels — a first sync slower than the timeout used
+    to be cancelled and retried on every navigation, so it never ended.
+    "devops_refreshed" is emitted on the user's tabs (and `tab`, the one
+    starting it) once connected and again when the first sync ends.
+
+    The engine is dropped, REPLACED, when force_tracker_reinit drops the
+    user's engine meanwhile (a customer was added: the new engine's start
+    takes over), or when `still_wanted()` turns False.
+    """
+    resets = _tracker_resets.get(user_key, 0)
+
+    def replaced() -> bool:
+        if _tracker_resets.get(user_key, 0) == resets and (still_wanted is None
+                                                           or still_wanted()):
+            return False
+        engine.syncing = False
+        return True
+
+    try:
+        log.info("Connecting the trackers")
+        await asyncio.wait_for(engine.setup_manager(), timeout=TRACKER_CONNECT_TIMEOUT)
+    except asyncio.TimeoutError:
+        log.warning("Connecting the trackers timed out — will retry on next navigation")
+        return NOT_CONNECTED
+    except Exception as e:
+        log.warning(f"DevOps initialization failed: {e}")
+        return NOT_CONNECTED
+
+    if replaced():
+        return REPLACED
+    if engine.manager is None or not engine.manager.clients:
+        log.warning("No customers with tracker credentials — "
+                    "will only retry when a customer is added")
+        return NO_CUSTOMERS
+
+    engine.syncing = True  # until its first sync ends
+    try:
+        await engine.load_df()  # what's cached shows while the first sync runs
+    except Exception as e:
+        log.warning(f"Could not load the cached work items: {e}")
+    if replaced():
+        return REPLACED
+    _tracker_engines[user_key] = engine
+    log.info(f"DevOps connected — {len(engine.manager.clients)} customer(s)")
+
+    # Warm the Kanban board's column-order cache now (once per engine) so the
+    # board is correct on its very first render instead of only after a user
+    # opens a work-item dialog (see src/pages/board.py _column_order fallback).
+    from ..ui.work_item_handlers import WorkItemHandlers
+
+    engine.preload_started = True
+    try:
+        await WorkItemHandlers(engine, log).preload_cached_board_columns()
+    except Exception as e:
+        log.warning(f"Could not preload the board columns: {e}")
+    if replaced():  # the re-init dropped it from _tracker_engines too
+        return REPLACED
+
+    def first_sync_done(task: asyncio.Task):
+        """The user's first sync ended — not stopped by a re-init: their
+        Boards show what it brought."""
+        if not task.cancelled():
+            _emit_to_user(user_key, "devops_refreshed", tab)
+
+    asyncio.create_task(engine.start_scheduled_updates())
+    engine.start_first_sync().add_done_callback(first_sync_done)
+    _emit_to_user(user_key, "devops_refreshed", tab)
+    return CONNECTED
+
+
+def _emit_to_user(user_key: int, event_name: str, tab: Optional["AppCore"] = None):
+    """Emit on every open tab of the user, and `tab`. The tab that started
+    the tracker init may be gone by the time a long first sync ends (a
+    reload makes a new client)."""
+    cores = {id(c): c for c in (*([tab] if tab is not None else []), *_app_cores.values())
+             if c.user_key == user_key and getattr(c, "_client_alive", True)}
+    for core in cores.values():
+        try:
+            core.event_bus.emit(event_name)
+        except Exception:
+            pass
 
 
 class AppCore:
@@ -265,8 +411,9 @@ class AppCore:
         """
         Initialize or re-initialize DevOps engine.
         Safe to call multiple times — skips if already initialized.
-        One engine per user: only the user's first connecting tab performs
-        the actual initialization and sync; their other tabs reuse it.
+        One engine per user: only the first start — by one of the user's
+        tabs or by the API — connects and syncs (tracker_engine_for); their
+        other tabs reuse it.
         """
         if not self._initialized:
             self.logger.debug("Local engines not ready — skipping DevOps init")
@@ -279,147 +426,67 @@ class AppCore:
             self.logger.debug("Reusing the user's DevOps engine (already initialized)")
             return
 
-        # The user's init lock, created inside the event loop
-        lock = _tracker_init_locks.setdefault(self.user_key, asyncio.Lock())
+        await tracker_engine_for(self.user_key, start=self._start_trackers)
+        # Started here, or by another tab or the API while this one waited
+        if not self._tracker_initialized and self._adopt_tracker_engine():
+            self.logger.debug("Reusing the user's DevOps engine (initialized while waiting for lock)")
 
-        async with lock:
-            # Re-check inside the lock — another tab may have just finished init
-            if self._adopt_tracker_engine():
-                self.logger.debug("Reusing the user's DevOps engine (initialized while waiting for lock)")
-                return
+    async def _start_trackers(self):
+        """This tab's start of the user's engine, under the user's tracker
+        lock: held back while no customer has a tracker, within a minute of
+        this tab's last try, and without internet."""
+        # If no customers are configured, skip unless explicitly forced
+        if getattr(self, "_tracker_no_customers", False):
+            self.logger.debug("No DevOps customers configured — skipping retry")
+            return
 
-            # If no customers are configured, skip unless explicitly forced
-            if getattr(self, "_tracker_no_customers", False):
-                self.logger.debug("No DevOps customers configured — skipping retry")
-                return
+        # Cooldown
+        import time
 
-            # Cooldown
-            import time
+        last_attempt = getattr(self, "_tracker_last_attempt", 0)
+        if time.time() - last_attempt < 60:
+            self.logger.debug(
+                f"DevOps retry cooldown — {int(60 - (time.time() - last_attempt))}s remaining"
+            )
+            return
+        self._tracker_last_attempt = time.time()
 
-            last_attempt = getattr(self, "_tracker_last_attempt", 0)
-            if time.time() - last_attempt < 60:
-                self.logger.debug(
-                    f"DevOps retry cooldown — {int(60 - (time.time() - last_attempt))}s remaining"
+        # Quick internet check
+        self.logger.info("Checking internet connectivity...")
+        if not await self._check_internet():
+            self.logger.warning("No internet — skipping DevOps init, will retry later")
+            return
+
+        self.logger.info("Internet available — proceeding with DevOps initialization")
+
+        if not self.tracker_engine:
+            try:
+                from ..globals import TrackerEngine
+
+                do_logger = self._setup_logger("DevOps")
+                self.tracker_engine = TrackerEngine(
+                    query_engine=self.query_engine, log_engine=do_logger
                 )
-                return
-            self._tracker_last_attempt = time.time()
-
-            # Quick internet check
-            self.logger.info("Checking internet connectivity...")
-            if not await self._check_internet():
-                self.logger.warning("No internet — skipping DevOps init, will retry later")
+            except Exception as e:
+                self.logger.warning(f"Could not create DevOps engine: {e}")
                 return
 
-            self.logger.info("Internet available — proceeding with DevOps initialization")
-
-            if not self.tracker_engine:
-                try:
-                    from ..globals import TrackerEngine
-
-                    do_logger = self._setup_logger("DevOps")
-                    self.tracker_engine = TrackerEngine(
-                        query_engine=self.query_engine, log_engine=do_logger
-                    )
-                except Exception as e:
-                    self.logger.warning(f"Could not create DevOps engine: {e}")
-                    return
-
-            await self._initialize_trackers_background()
+        await self._initialize_trackers_background()
 
     async def _initialize_trackers_background(self):
-        """Connect the user's trackers, then sync them in the background.
-
-        TRACKER_CONNECT_TIMEOUT covers connecting only. With a connection the
-        engine is adopted for the user, board columns are preloaded and the
-        scheduled syncs start; the first sync then runs as a background task
-        the timeout never cancels — a first sync slower than the timeout used
-        to be cancelled and retried on every navigation, so it never ended.
-        "devops_refreshed" is emitted once connected and again when the first
-        sync ends. A timeout or error leaves _tracker_initialized False: the
-        next page load retries.
-        """
+        """Connect the user's trackers on this tab's engine, then sync them in
+        the background (start_tracker_engine). A timeout or error leaves
+        _tracker_initialized False: the next page load retries. An engine a
+        re-init dropped meanwhile (force_tracker_reinit) changes nothing: the
+        new engine's init takes over."""
         engine = self.tracker_engine
-        try:
-            self.logger.info("Connecting the trackers")
-            await asyncio.wait_for(engine.setup_manager(), timeout=TRACKER_CONNECT_TIMEOUT)
-        except asyncio.TimeoutError:
-            self._tracker_initialized = False
-            self._tracker_no_customers = False
-            self.logger.warning(
-                "Connecting the trackers timed out — will retry on next navigation"
-            )
+        outcome = await start_tracker_engine(
+            self.user_key, engine, self.logger,
+            still_wanted=lambda: self.tracker_engine is engine, tab=self)
+        if outcome == REPLACED:
             return
-        except Exception as e:
-            self._tracker_initialized = False
-            self._tracker_no_customers = False
-            self.logger.warning(f"DevOps initialization failed: {e}")
-            return
-
-        def replaced() -> bool:
-            """force_tracker_reinit() dropped this engine meanwhile (a customer
-            was added): the new engine's init takes over."""
-            if self.tracker_engine is engine:
-                return False
-            engine.syncing = False
-            return True
-
-        if replaced():
-            return
-        if engine.manager is None or not engine.manager.clients:
-            self._tracker_initialized = False
-            self._tracker_no_customers = True
-            self.logger.warning(
-                "No customers with tracker credentials — "
-                "will only retry when a customer is added"
-            )
-            return
-
-        engine.syncing = True  # until its first sync ends
-        try:
-            await engine.load_df()  # what's cached shows while the first sync runs
-        except Exception as e:
-            self.logger.warning(f"Could not load the cached work items: {e}")
-        if replaced():
-            return
-        self._tracker_initialized = True
-        self._tracker_no_customers = False
-        _tracker_engines[self.user_key] = engine
-        self.logger.info(f"DevOps connected — {len(engine.manager.clients)} customer(s)")
-
-        # Warm the Kanban board's column-order cache now (once per engine) so the
-        # board is correct on its very first render instead of only after a user
-        # opens a work-item dialog (see src/pages/board.py _column_order fallback).
-        from ..ui.work_item_handlers import WorkItemHandlers
-
-        engine.preload_started = True
-        try:
-            await WorkItemHandlers(engine, self.logger).preload_cached_board_columns()
-        except Exception as e:
-            self.logger.warning(f"Could not preload the board columns: {e}")
-        if replaced():
-            return
-
-        asyncio.create_task(engine.start_scheduled_updates())
-        engine.start_first_sync().add_done_callback(self._first_sync_done)
-        self._emit_to_user("devops_refreshed")
-
-    def _first_sync_done(self, task: asyncio.Task):
-        """The user's first sync ended — not stopped by a re-init: their
-        Boards show what it brought."""
-        if not task.cancelled():
-            self._emit_to_user("devops_refreshed")
-
-    def _emit_to_user(self, event_name: str):
-        """Emit on every open tab of this user. The tab that started the
-        tracker init may be gone by the time a long first sync ends (a
-        reload makes a new client)."""
-        cores = {id(c): c for c in (self, *_app_cores.values())
-                 if c.user_key == self.user_key and getattr(c, "_client_alive", True)}
-        for core in cores.values():
-            try:
-                core.event_bus.emit(event_name)
-            except Exception:
-                pass
+        self._tracker_initialized = outcome == CONNECTED
+        self._tracker_no_customers = outcome == NO_CUSTOMERS
 
     def _adopt_tracker_engine(self) -> bool:
         """Use this user's ready engine, if there is one."""
@@ -433,8 +500,10 @@ class AppCore:
     def force_tracker_reinit(self):
         """Force DevOps to retry — call this after adding a new DevOps customer.
         The old engine's hourly and nightly syncs, and a first sync still
-        running, stop with it."""
+        running, stop with it, and so does an engine still connecting (the
+        API's too)."""
         self.logger.info("DevOps re-init forced — resetting state")
+        _tracker_resets[self.user_key] = _tracker_resets.get(self.user_key, 0) + 1
         old = [_tracker_engines.pop(self.user_key, None), self.tracker_engine]
         for engine in {id(e): e for e in old if e is not None}.values():
             engine.stop_scheduled_updates()

@@ -350,6 +350,25 @@
             ],
             "description": "An id the device made for this stop (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
             "title": "Request Id"
+          },
+          "store_to_tracker": {
+            "default": false,
+            "description": "Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry",
+            "title": "Store To Tracker",
+            "type": "boolean"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item the entry is for (the dialog's Tracker-ID)",
+            "title": "Work Item Id"
           }
         },
         "required": [
@@ -385,6 +404,17 @@
             "description": "The start on the user's clock, YYYY-MM-DD HH:MM:SS",
             "title": "Start Local",
             "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackerStored"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Storing the comment to the tracker, only when the stop asked for it: the entry is saved whatever it answered"
           }
         },
         "required": [
@@ -533,6 +563,131 @@
           "message"
         ],
         "title": "TimerWarning",
+        "type": "object"
+      },
+      "TrackerItem": {
+        "description": "A work item the Tracker-ID list offers.",
+        "properties": {
+          "id": {
+            "description": "The work item's id on the tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "description": "Its type, id and title: \"User Story: 103 - Title\"",
+            "title": "Label",
+            "type": "string"
+          },
+          "recommended": {
+            "description": "The project's default work item or in its subtree: listed first",
+            "title": "Recommended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "recommended"
+        ],
+        "title": "TrackerItem",
+        "type": "object"
+      },
+      "TrackerOptions": {
+        "description": "The stop dialog's tracker section for a timer on a project: the\ncustomer's open work items, the project's default work item and its\nsubtree first, then newest first.",
+        "properties": {
+          "available": {
+            "description": "The customer's tracker is connected: the dialog shows the section. False for a customer without a tracker, and the rest empty",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "default_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project's default work item, listed or not: the dialog's \"Store to tracker\" starts on when there is one",
+            "title": "Default Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TrackerItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker project the items are of, when the customer has several (the select's value); null for one, whose items are all listed",
+            "title": "Project"
+          },
+          "projects": {
+            "description": "The customer's tracker projects, main first",
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "selected_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project's default work item when it is listed: preselected",
+            "title": "Selected Id"
+          },
+          "syncing": {
+            "description": "The user's first sync since the tracker connected still runs: the list holds what was cached before it",
+            "title": "Syncing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available",
+          "syncing",
+          "projects",
+          "project",
+          "items",
+          "selected_id",
+          "default_id"
+        ],
+        "title": "TrackerOptions",
+        "type": "object"
+      },
+      "TrackerStored": {
+        "description": "What the tracker answered when the comment was posted to it.",
+        "properties": {
+          "message": {
+            "description": "The tracker's message, shown as a notification",
+            "title": "Message",
+            "type": "string"
+          },
+          "stored": {
+            "description": "The comment is on the work item: a success notification",
+            "title": "Stored",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stored",
+          "message"
+        ],
+        "title": "TrackerStored",
         "type": "object"
       },
       "UpdateInfo": {
@@ -999,7 +1154,7 @@
     },
     "/api/timers/stop": {
       "post": {
-        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. 422 {\"detail\": ...} when\nthe device's time is more than 2 minutes ahead, when the stop is before\nthe timer's start, and when new_project_id is not one of the same\ncustomer's projects. With a request id, a repeat within 24 hours gets the\nfirst answer and stops nothing.",
+        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. 422 {\"detail\": ...} when\nthe device's time is more than 2 minutes ahead, when the stop is before\nthe timer's start, and when new_project_id is not one of the same\ncustomer's projects. With work_item_id the entry is for that work item;\nwith store_to_tracker too, the comment is posted to it and `tracker` says\nwhat the tracker answered. With a request id, a repeat within 24 hours\ngets the first answer and stops nothing.",
         "operationId": "stop_timer",
         "requestBody": {
           "content": {
@@ -1066,6 +1221,89 @@
         "summary": "Stop Timer",
         "tags": [
           "timers"
+        ]
+      }
+    },
+    "/api/tracker/options": {
+      "get": {
+        "description": "The tracker section of the stop dialog for a timer on the project:\navailable false when its customer has no connected tracker. Starts the\nuser's tracker engine when it is not running yet.",
+        "operationId": "tracker_options",
+        "parameters": [
+          {
+            "description": "The project the timer runs on",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project the timer runs on",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "List this tracker project's items (one of the customer's) instead of the default item's, or the main one",
+            "in": "query",
+            "name": "tracker_project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "List this tracker project's items (one of the customer's) instead of the default item's, or the main one",
+              "title": "Tracker Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Tracker Options",
+        "tags": [
+          "tracker"
         ]
       }
     },

@@ -1,0 +1,121 @@
+"""The stop dialog's tracker section (spec next-ui-build-1, ticket 08; B7).
+
+GET /api/tracker/options?project_id= answers what the section offers for a
+timer on the project, as the NiceGUI dialog lists it (src/tracker_options.py):
+the customer's tracker projects when it has several, the listed one's open
+work items with the project's default item and its subtree first, the default
+item preselected. A customer without a tracker gets {"available": false}.
+
+The user's tracker engine is the one their NiceGUI tabs use (decision 23):
+the API starts it the first time it needs it (core.app.tracker_engine_for),
+connecting within TRACKER_CONNECT_TIMEOUT; its first sync then runs in the
+background (`syncing`), and the list holds what was cached meanwhile.
+
+store_comment() is the stop's "Store to tracker" (routes_timers.py): the
+comment posted to the work item off the event loop, the tracker's message
+answered; a tracker that fails never undoes the entry.
+"""
+
+import asyncio
+import logging
+from typing import Annotated
+
+import pandas as pd
+from fastapi import APIRouter, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+
+from ..tracker_options import default_item, tracker_choices
+from ..core import app as core_app
+from .deps import ApiUser, CurrentUser
+from .models import ApiError, TrackerItem, TrackerOptions, TrackerStored
+
+NO_SUCH_PROJECT = "No such project"
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["tracker"])
+
+
+@router.get(
+    "/tracker/options",
+    response_model=TrackerOptions,
+    responses={404: {"model": ApiError, "description": "The user has no such project"}},
+)
+async def tracker_options(
+    user: CurrentUser,
+    project_id: Annotated[int, Query(description="The project the timer runs on")],
+    tracker_project: Annotated[str | None, Query(
+        description="List this tracker project's items (one of the customer's) instead "
+                    "of the default item's, or the main one")] = None,
+) -> JSONResponse:
+    """The tracker section of the stop dialog for a timer on the project:
+    available false when its customer has no connected tracker. Starts the
+    user's tracker engine when it is not running yet."""
+    project = await project_tracker(user, project_id)
+    if project is None:
+        # Returned, not raised: NiceGUI turns a raised 404 into its HTML page (spec B1).
+        return JSONResponse({"detail": NO_SUCH_PROJECT}, status_code=404)
+    customer, default_id = project
+    engine = await customer_engine(user, customer)
+    if engine is None:
+        options = TrackerOptions(available=False, syncing=False, projects=[], project=None,
+                                 items=[], selected_id=None, default_id=default_id)
+        return JSONResponse(jsonable_encoder(options))
+    choices = tracker_choices(engine, customer, default_id, tracker_project)
+    options = TrackerOptions(
+        available=True, syncing=bool(engine.syncing), projects=choices.projects,
+        project=choices.project,
+        items=[TrackerItem(id=o.id, label=o.label, recommended=o.recommended)
+               for o in choices.items],
+        selected_id=choices.selected_id, default_id=default_id)
+    return JSONResponse(jsonable_encoder(options))
+
+
+async def project_tracker(user: ApiUser, project_id: int) -> tuple[str, int | None] | None:
+    """The project's customer and default work item (None: none), or None
+    when the user has no such project."""
+    df = await user.call("get_data_input_list")
+    rows = df[df["project_id"] == project_id]
+    if rows.empty:
+        return None
+    row = rows.iloc[0]
+    git_id = row["git_id"]
+    return str(row["customer_name"]), (None if pd.isna(git_id)
+                                       else default_item(git_id))
+
+
+async def customer_engine(user: ApiUser, customer: str):
+    """The user's tracker engine when `customer` has a connected tracker, or
+    None. Started first when the user has none yet and the customer has a
+    tracker set up: a user without one never starts an engine."""
+    engine = core_app.get_tracker_engine(user.key)
+    if engine is None:
+        connections = await user.call("get_tracker_connections")
+        if connections.empty or customer not in set(connections["customer_name"]):
+            return None
+        engine = await core_app.tracker_engine_for(user.key, user.query_engine)
+    if engine is None or not engine.has_customer_connection(customer):
+        return None
+    return engine
+
+
+async def store_comment(user: ApiUser, project_id: int, work_item_id: int,
+                        comment: str | None) -> TrackerStored:
+    """Post `comment` to the work item on the tracker of the project's
+    customer, in a worker thread (a blocking network call), as the NiceGUI
+    dialog's "Store to tracker" does; what the tracker answered. Never
+    raises: the entry is saved already."""
+    try:
+        project = await project_tracker(user, project_id)
+        engine = await customer_engine(user, project[0]) if project else None
+        if engine is None or engine.manager is None:
+            customer = project[0] if project else f"project {project_id}"
+            return TrackerStored(stored=False, message=f"No tracker connection for {customer}")
+        stored, message = await asyncio.to_thread(
+            engine.manager.save_comment, customer_name=project[0], comment=comment or "",
+            git_id=work_item_id)
+        return TrackerStored(stored=bool(stored), message=str(message))
+    except Exception as e:
+        logger.warning(f"Storing the comment to work item {work_item_id} failed: {e}")
+        return TrackerStored(stored=False, message=f"Could not store to the tracker: {e}")

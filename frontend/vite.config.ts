@@ -35,6 +35,13 @@ export default defineConfig({
               name: "react",
               test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/,
             },
+            // Fluent's form controls (with what they use) in a chunk of their
+            // own: all of Fluent in one passed Vite's 500 kB warning once the
+            // stop dialog's Tracker-ID combobox came. Never raise the limit.
+            {
+              name: "fluent-forms",
+              test: /[\\/]node_modules[\\/]@fluentui[\\/]react-(combobox|select|input|textarea|switch|checkbox|field|label)[\\/]/,
+            },
             { name: "fluent", test: /[\\/]node_modules[\\/]@fluentui[\\/]/ },
             { name: "vendor", test: /[\\/]node_modules[\\/]/ },
           ],

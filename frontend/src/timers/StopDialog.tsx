@@ -13,8 +13,13 @@
  * /api/timers/discard), each with a request id made for that click (spec
  * B6). Success closes the dialog and notifies "Entry saved" / "Entry
  * deleted"; a refusal keeps it open with its message. Cancel, Escape and the
- * close button leave the timer running. The tracker section comes in ticket
- * 08.
+ * close button leave the timer running.
+ *
+ * Under the comment, the tracker section (TrackerSection.tsx, ticket 08) when
+ * the customer has a connected tracker: Save logs the entry for the
+ * Tracker-ID chosen and, with "Store to tracker", posts the comment to it; what
+ * the tracker answered is a second notification, a success or an error, and
+ * never undoes the entry.
  */
 import {
   Button,
@@ -34,14 +39,21 @@ import {
   Textarea,
   tokens,
 } from "@fluentui/react-components";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
-import { SignedOutError } from "../api/session";
+import { isSignedOut, SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { AMBER } from "../theme";
+import { TrackerSection, type Tracker } from "./TrackerSection";
 import { elapsedSince, newRequestId, TIMERS_KEY, useNow, type RunningTimer } from "./useTimers";
 
 type RunningTimers = components["schemas"]["RunningTimers"];
@@ -152,6 +164,10 @@ interface StopValues {
   newProjectId?: number;
   /** The custom stop time on the user's clock, YYYY-MM-DDTHH:MM. */
   endTime?: string;
+  /** The Tracker-ID chosen. */
+  workItemId: number | null;
+  /** "Store to tracker": post the comment to the work item. */
+  storeToTracker: boolean;
 }
 
 /**
@@ -193,6 +209,8 @@ function useStopTimer() {
           comment: values.comment.trim() ? values.comment : null,
           new_project_id: values.newProjectId ?? null,
           end_time: values.endTime ?? null,
+          work_item_id: values.workItemId,
+          store_to_tracker: values.storeToTracker,
           request_id: values.requestId,
         },
       }),
@@ -209,6 +227,50 @@ function useDiscardTimer() {
     onSuccess: (_, values) => forgetTimer(queryClient, values.projectId),
     onSettled: () => reload(queryClient),
   });
+}
+
+// ── The tracker section's choice ────────────────────────────────────────────
+
+/** While the user's first sync with the tracker runs, its options load again this often. */
+const TRACKER_SYNC_POLL_MS = 5_000;
+
+/**
+ * The tracker section's options for a timer on the project (GET
+ * /api/tracker/options), and the choice made: the work item chosen, or else
+ * the default one the server preselects, and "Store to tracker", on when the
+ * project has a default item until switched. Another tracker project lists its
+ * own items; the item chosen stays when it is one of them.
+ */
+function useTracker(projectId: number): Tracker {
+  const [project, setProject] = useState<string | null>(null);
+  // undefined: not changed in the dialog, the server's choice holds
+  const [picked, setPicked] = useState<number | null | undefined>(undefined);
+  const [store, setStore] = useState<boolean | undefined>(undefined);
+  const query = useQuery({
+    queryKey: ["tracker-options", projectId, project],
+    queryFn: ({ signal }) =>
+      api.get("/api/tracker/options", {
+        query: { project_id: projectId, tracker_project: project },
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: (q) =>
+      q.state.data?.syncing && !isSignedOut() ? TRACKER_SYNC_POLL_MS : false,
+  });
+  const options = query.data?.available ? query.data : undefined;
+  const listed = (id: number | null) =>
+    id !== null && (options?.items ?? []).some((item) => item.id === id);
+  const workItemId =
+    picked === undefined ? (options?.selected_id ?? null) : listed(picked) ? picked : null;
+  return {
+    options,
+    project: project ?? options?.project ?? null,
+    workItemId,
+    store: store ?? (options ? options.default_id !== null : false),
+    setProject,
+    pick: setPicked,
+    setStore,
+  };
 }
 
 // ── The dialog ──────────────────────────────────────────────────────────────
@@ -245,6 +307,7 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
   const options = projects.data?.projects ?? [{ id: timer.project_id, name: timer.project_name }];
   const projectName = options.find((p) => p.id === projectId)?.name ?? timer.project_name;
 
+  const tracker = useTracker(timer.project_id);
   const stop = useStopTimer();
   const discard = useDiscardTimer();
   const busy = stop.isPending || discard.isPending;
@@ -256,14 +319,22 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
 
   const save = () => {
     setError(null);
-    const values: StopValues = { projectId: timer.project_id, comment };
+    const values: StopValues = {
+      projectId: timer.project_id,
+      comment,
+      workItemId: tracker.workItemId,
+      storeToTracker: tracker.store,
+    };
     if (projectId !== timer.project_id) values.newProjectId = projectId;
     if (custom && end.time) values.endTime = `${end.date}T${end.time}`;
     stop.mutate(
       { ...values, requestId: newRequestId() },
       {
-        onSuccess: () => {
+        onSuccess: (entry) => {
           notify(SAVED_TEXT, "success");
+          if (entry.tracker) {
+            notify(entry.tracker.message, entry.tracker.stored ? "success" : "error");
+          }
           onClose();
         },
         onError: failed,
@@ -386,6 +457,8 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
                 onChange={(_, data) => setComment(data.value)}
               />
             </Field>
+
+            <TrackerSection tracker={tracker} disabled={busy} />
 
             {error && (
               <MessageBar intent="error">
