@@ -30,9 +30,10 @@ services:
   # One-shot setup, as the admin role: creates the database if missing,
   # applies migrations and gives the app's roles their logins. Runs the image
   # worktimer-pg builds (two services building one tag collide on Docker's
-  # containerd image store).
+  # containerd image store). The test copy (scripts/test-copy.sh) sets
+  # WORKTIMER_IMAGE_TAG=test, so its builds never replace the live images.
   migrate:
-    image: worktimer-app:pg
+    image: worktimer-app:${WORKTIMER_IMAGE_TAG:-pg}
     entrypoint: ["uv", "run", "--no-sync", "-m", "src.migrator"]
     environment:
       - DATABASE_URL_ADMIN=postgresql://postgres:${POSTGRES_PASSWORD:-worktimer-dev}@postgres:5432/worktimer
@@ -46,7 +47,7 @@ services:
   # The app. (Its name stays: the Cloudflare tunnel's target is worktimer-pg:8080.)
   worktimer-pg:
     build: .
-    image: worktimer-app:pg
+    image: worktimer-app:${WORKTIMER_IMAGE_TAG:-pg}
     ports:
       # Host-side bind address, localhost by default: in single-user mode the
       # app has no login and the database holds tracker credentials, so
@@ -99,7 +100,7 @@ services:
     build:
       context: ./docker
       dockerfile: backup.Dockerfile
-    image: worktimer-backup:latest
+    image: worktimer-backup:${WORKTIMER_IMAGE_TAG:-latest}
     entrypoint: ["sh", "/pg_backup.sh"]
     environment:
       - PGHOST=postgres

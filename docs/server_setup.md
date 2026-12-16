@@ -66,6 +66,8 @@ Host worktimer
     # Browse the server's WorkTimer at http://localhost:18080
     # (not 8080 — that's the local dev instance; 8081 was taken too)
     LocalForward 18080 127.0.0.1:8080
+    # ...and the test copy at http://localhost:18081 (docs/staging.md)
+    LocalForward 18081 127.0.0.1:8081
 ```
 
 A failed `LocalForward` prints a warning but does **not** abort the session —
