@@ -4,9 +4,13 @@
 # name is historical: the server began as Phase 5's staging copy beside 5.x.
 # Run from anywhere; it works in the checkout it lives in.
 #
-#   staging.sh up       pull the checked-out branch (main), then build and
+#   staging.sh up [--untested]
+#                       pull the checked-out branch (main), then build and
 #                       start postgres, migrate, worktimer-pg and the backup
-#                       service, and cloudflared when .env has a tunnel token
+#                       service, and cloudflared when .env has a tunnel token.
+#                       Only code the test copy has run (scripts/test-copy.sh:
+#                       the same file tree) goes live; --untested deploys
+#                       other code anyway, for an emergency fix
 #   staging.sh import   the move from 5.x: import data-pg/import/worktimer.db
 #                       (a 5.x snapshot, put there by scripts/push_to_staging.py)
 #                       over the account, compare the numbers, save the
@@ -29,14 +33,33 @@ if grep -qE '^CLOUDFLARE_TUNNEL_TOKEN=.+' .env 2>/dev/null; then
 fi
 reports=staging-reports
 official=data-pg/OFFICIAL  # persisted, and outside git
+# What the test copy has run: test-copy.sh writes it, the file tree is field 5.
+tested=${WORKTIMER_TEST_DIR:-/opt/worktimer-test}/tested-trees.txt
 
 case "${1:-}" in
     up)
+        untested=false
+        case "${2:-}" in --untested) untested=true ;; "") ;; *) sed -n '2,24p' "$0"; exit 2 ;; esac
         # A missing password would silently fall back to compose's public dev default.
         for k in POSTGRES_PASSWORD WORKTIMER_APP_PASSWORD WORKTIMER_READONLY_PASSWORD; do
             grep -qE "^$k=.+" .env 2>/dev/null || { echo "refused: set $k in .env" >&2; exit 2; }
         done
-        git pull --ff-only
+        # The code to deploy, checked before anything changes; then exactly that
+        # commit is merged, not whatever the branch holds a moment later.
+        git fetch --quiet
+        incoming=$(git rev-parse '@{u}')
+        tree=$(git rev-parse "$incoming^{tree}")
+        if ! awk -v t="$tree" '$5 == t { found = 1 } END { exit !found }' "$tested" 2>/dev/null; then
+            what=$(git log -1 --format='%h %s' "$incoming")
+            if ! $untested; then
+                echo "refused: $what has not run on the test copy. Try it there first" \
+                    "(scripts/test-copy.sh up <its branch>), or deploy it anyway with" \
+                    "staging.sh up --untested" >&2
+                exit 2
+            fi
+            echo "deploying $what, which has not run on the test copy (--untested)"
+        fi
+        git merge --quiet --ff-only "$incoming"
         "${compose[@]}" up -d --build "${services[@]}"
         "${compose[@]}" ps
         ;;
@@ -99,6 +122,6 @@ case "${1:-}" in
             echo "$(basename "$r"): $(grep '^RESULT:' "$r" | tail -1)"; done
         ;;
     *)
-        sed -n '2,18p' "$0"; exit 2
+        sed -n '2,24p' "$0"; exit 2
         ;;
 esac

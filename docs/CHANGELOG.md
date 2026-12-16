@@ -7,6 +7,12 @@ A modern web-based time tracking application with Azure DevOps and Jira integrat
 ---
 
 ## Changelog
+### 6.4.1 (2026-12-16)
+- **Minor improvements** (for whoever runs the hosted WorkTimer; nothing changes in the app)
+  - ad **a test copy on the server.** `scripts/test-copy.sh up <branch>` runs a branch beside the live WorkTimer, on a fresh copy of the live data, at `127.0.0.1:8081` (through your SSH tunnel, http://localhost:18081): its own compose project, images and database, single-user, without backups, monitoring pings, the tunnel or any tracker token — it never syncs with or writes to DevOps or Jira. `scripts/staging.sh up` now deploys only code the test copy has run (the same file tree); `--untested` deploys anyway, for an emergency fix. The images get their tag from `WORKTIMER_IMAGE_TAG`: unset, they keep their names (`worktimer-app:pg`, `worktimer-backup:latest`); the test copy's are `:test`.
+- **Upgrading**
+  - up **the hosted server** (`docs/staging.md`, Every release: the test copy first): this release can't run on a test copy first, so deploy it with `scripts/staging.sh up --untested`, then start the copy with `scripts/test-copy.sh up main` and check it at http://localhost:18081, after adding `LocalForward 18081 127.0.0.1:8081` to your SSH entry. From then on: push the branch, `test-copy.sh up <branch>`, try it, merge, `staging.sh up`.
+
 ### 6.4.0 (2026-12-15)
 - **Features**
   - ad **your own time zone.** *Settings → Data → Time zone* (Europe/Stockholm to start with) decides what "today" is: the Day, Week and Month spans, the date a form starts from, the refresh at midnight and the day each new entry belongs to. Until now they followed the server's clock — on the hosted WorkTimer, not yours. When your browser is in another zone, WorkTimer offers to switch; *Keep* is remembered for that zone. Changing the zone never moves existing entries: they keep their dates.

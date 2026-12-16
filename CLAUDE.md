@@ -135,6 +135,16 @@ checkout in `/opt/worktimer`; a deploy is `scripts/staging.sh up` there (pull, b
 restart, plus `cloudflared` when `.env` has a tunnel token). The script's name is historical: that
 server is the live WorkTimer.
 
+- **Every release runs on the test copy before it reaches users** (6.4.1, docs/staging.md):
+  `scripts/test-copy.sh up <branch>`, run from `/opt/worktimer`, starts the branch in
+  `/opt/worktimer-test` on a fresh copy of the live data. It is its own compose project
+  (`worktimer-test`, images tagged by `WORKTIMER_IMAGE_TAG=test`), single-user, on
+  `127.0.0.1:8081` (the owner's SSH tunnel: http://localhost:18081), with no backups, pings,
+  tunnel, token key or tracker tokens. Then merge, then `staging.sh up`, which deploys only a file
+  tree the copy recorded (`tested-trees.txt`); `--untested` overrides, for an emergency fix.
+  Handovers and deploy steps therefore start with the test copy, say which step reaches users,
+  and ask before it.
+
 - Compose services: `postgres`, `migrate` (one-shot), `worktimer-pg` (the app; the Cloudflare
   tunnel targets `worktimer-pg:8080`, so the name stays), `backup`, and `cloudflared` (profile
   `hosted`, pinned to a release tag). The app image runs as uid 1000, so `data-pg/` is that user's.
@@ -162,7 +172,7 @@ made-up data only.
 | tests | `flock /tmp/worktimer-pg.lock uv run --frozen pytest -q -rs` | anything |
 | compose | `docker compose config -q` | docker-compose.yml, .env.template |
 | image | `docker build -q -t worktimer-check .` and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, docker/, dependencies |
-| shell | `sh -n scripts/pg_backup.sh && bash -n scripts/staging.sh` | scripts/ |
+| shell | `sh -n scripts/pg_backup.sh && bash -n scripts/staging.sh && bash -n scripts/test-copy.sh` | scripts/ |
 | workflow | `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest` | .github/workflows/ |
 
 - **The tests need the dev Postgres:** `docker compose up -d postgres` in the main checkout

@@ -18,6 +18,10 @@ name.
   tunnel (`http://localhost:18080` while `ssh worktimer` is open) reaches the
   app too, but once sign-in is on it shows "Not signed in": it is for
   administering the server.
+- **A test copy** beside it (`/opt/worktimer-test`, from 6.4.1): every
+  release runs there first, on a copy of the live data, before it is merged
+  and deployed; `staging.sh up` refuses code it has not run. Below, under
+  [Every release: the test copy first](#every-release-the-test-copy-first).
 - **Tracker tokens** are stored encrypted with the server's own key
   (`data-pg/.pat_key`), which you keep in your password manager (below,
   under Backups).
@@ -56,8 +60,11 @@ EOF
 # The app runs as uid 1000, not root: its data folder must be that user's
 install -d -o 1000 -g 1000 data-pg
 
-scripts/staging.sh up       # build, migrate, start app + backups
+scripts/staging.sh up --untested   # build, migrate, start app + backups
 ```
+
+(`--untested`: a new server has no test copy yet, nor live data to give
+one. Later updates go through the test copy, below.)
 
 Then set up the sign-in, as [hosted.md](hosted.md) describes (a domain,
 the Cloudflare tunnel and Access): from then on everyone opens
@@ -88,6 +95,72 @@ scripts/staging.sh up
 Skipped, the app can't read the token key or write notes, settings and
 saved preferences. Only `data-pg/` needs it: the database is a Docker
 volume, and the backup service still runs as root.
+
+## Every release: the test copy first
+
+A release reaches your users only after it has run on the **test copy**: a
+second WorkTimer on the server, in `/opt/worktimer-test`, on a fresh copy of
+the live data. It is its own compose project (`worktimer-test`) with its own
+images, database and ports, single-user (no login: you are user 1, as on
+live), on `127.0.0.1:8081` only. It has no backups, no monitoring pings, no
+tunnel and **no tracker tokens**: it never syncs with DevOps or Jira or
+writes to them. From live it only reads (a dump, the files).
+
+**The routine**, from the live checkout (`ssh worktimer`, then
+`cd /opt/worktimer`):
+
+1. Push the branch (the pull request's), then put it on the test copy:
+
+   ```bash
+   scripts/test-copy.sh up feat/<name>
+   ```
+
+   It checks the branch out in `/opt/worktimer-test`, copies the live data
+   in (a fresh dump of the database, and `data-pg/`'s files as a backup
+   holds them: never the token key), clears every tracker token, builds,
+   runs the branch's migrations on the copy and starts it. A running copy is
+   replaced; whatever you entered there is gone.
+2. Try it at **http://localhost:18081** while `ssh worktimer` is open (the
+   SSH entry's `LocalForward 18081 127.0.0.1:8081`,
+   [server_setup.md](server_setup.md)). A fix on the same branch: push, then
+   `scripts/test-copy.sh up feat/<name> --keep` keeps the copy's data.
+3. Merge the pull request, then deploy:
+
+   ```bash
+   scripts/staging.sh up
+   ```
+
+`staging.sh up` deploys only code the test copy has run: it compares the
+file tree of what it would pull with the trees `test-copy.sh` recorded
+(`/opt/worktimer-test/tested-trees.txt`). A merge of a branch that was up to
+date with `main` has the branch's tree, so it passes. If `main` moved after
+the test (another pull request merged), it refuses and names the commit:
+`scripts/test-copy.sh up main`, check, then `staging.sh up`. For an
+emergency fix, `scripts/staging.sh up --untested` deploys anyway.
+
+To try tracker features on the copy, enter your own token there (Settings):
+from then on its writes reach your real board, so use a throwaway work
+item. The next copy from live clears it again.
+
+| | |
+|---|---|
+| `scripts/test-copy.sh up <branch> [--keep]` | the branch on the test copy; `--keep` keeps its data |
+| `scripts/test-copy.sh status` | what runs, on which code, and the last copy from live |
+| `scripts/test-copy.sh down` | stop it (its data stays until the next copy) |
+| `docker compose -f /opt/worktimer-test/docker-compose.yml logs -f worktimer-pg` | its log |
+
+**Once (6.4.1):** the release that brings the test copy can't run on one
+first, so it goes live with `--untested`; then start the copy on `main`:
+
+```bash
+cd /opt/worktimer
+scripts/staging.sh up --untested
+scripts/test-copy.sh up main
+```
+
+and check it at http://localhost:18081 (add the `LocalForward 18081` line
+to your SSH entry first). The live images keep their names; the copy's are
+`worktimer-app:test` and `worktimer-backup:test`.
 
 ## Every week: import and compare
 
@@ -135,7 +208,8 @@ restarts the count (the next two imports must match on the new code).
 | | |
 |---|---|
 | `scripts/staging.sh status` | containers, whether official, and the latest reports' results |
-| `scripts/staging.sh up` | update: pull the checked-out branch (`main`), rebuild, restart — the data, settings and saved preferences stay |
+| `scripts/staging.sh up` | update: pull the checked-out branch (`main`), rebuild, restart — the data, settings and saved preferences stay. Only code the test copy has run (above); `--untested` for an emergency fix |
+| `scripts/test-copy.sh up <branch>` | the branch on the test copy, on a fresh copy of the live data (above) |
 | `scripts/staging.sh official` | make this the official WorkTimer (below); imports are refused from then on |
 | `docker compose logs -f worktimer-pg` | the app's log |
 | `docker compose run --rm backup pg_restore --list /backups/<file>` | inspect a backup |
@@ -229,7 +303,7 @@ docker compose start worktimer-pg
 newer ones stay.
 
 From a copy on your PC (the server lost): set a new server up as above
-(`staging.sh up`), `scp` the dump and the file archive into its
+(`staging.sh up --untested`), `scp` the dump and the file archive into its
 `/opt/worktimer/backups-pg/`, then restore the same way. The token key is
 not in the copies: while the app is stopped for the restore, put the one
 from your password manager into `data-pg/.pat_key` (`chown 1000:1000`,
