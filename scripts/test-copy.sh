@@ -3,14 +3,17 @@
 # live one, where a branch runs on a copy of the live data before it is merged
 # and deployed. Run it as root from the live checkout (/opt/worktimer).
 #
-#   test-copy.sh up BRANCH [--keep]
+#   test-copy.sh up BRANCH [--keep | --my-tokens]
 #                       check origin's BRANCH out in /opt/worktimer-test, copy
 #                       the live data in (a fresh dump of the database, and
-#                       data-pg's files as a backup holds them: never the
-#                       token key), clear every tracker token, then build,
-#                       migrate and start it. --keep keeps the copy's data
-#                       instead (while you fix the same branch). Once the app
-#                       is healthy, the code's file tree is recorded:
+#                       data-pg's files as a backup holds them: not the token
+#                       key), clear every tracker token, then build, migrate
+#                       and start it. --keep keeps the copy's data instead
+#                       (while you fix the same branch). --my-tokens copies the
+#                       token key too and keeps user 1's tokens, the owner's:
+#                       the copy then syncs with and writes to their boards.
+#                       Everyone else's are cleared, always. Once the app is
+#                       healthy, the code's file tree is recorded:
 #                       `staging.sh up` deploys only recorded trees.
 #   test-copy.sh status what runs, on which code, and the last copy from live
 #   test-copy.sh down   stop it (its data stays until the next copy)
@@ -18,11 +21,13 @@
 # Single-user (no login: you are user 1), on 127.0.0.1:8081 only: reached
 # through SSH (LocalForward 18081 127.0.0.1:8081, then http://localhost:18081).
 # Its own compose project, images, database and ports. No backups, no
-# monitoring pings, no tunnel and no tracker tokens; from live it only reads.
+# monitoring pings, no tunnel, and no tracker tokens but (with --my-tokens) the
+# owner's own; from live it only reads.
 set -euo pipefail
 live=$(cd "$(dirname "$0")/.." && pwd)
 copy=${WORKTIMER_TEST_DIR:-/opt/worktimer-test}
-# One line per start: date, time, branch, commit, file tree, data (copied|kept).
+# One line per start: date, time, branch, commit, file tree, and the data:
+# copied, copied-my-tokens or kept.
 # staging.sh reads it too.
 record="$copy/tested-trees.txt"
 
@@ -38,14 +43,20 @@ roles() {  # roles live_compose|copy_compose: the server's own roles, one per li
         "select rolname from pg_roles where rolname !~ '^pg_' and rolname <> 'postgres' order by 1"
 }
 secret() { head -c 24 /dev/urandom | base64 | tr -d '/+=\n'; }
-usage() { sed -n '2,21p' "$0"; exit 2; }
+usage() { sed -n '2,25p' "$0"; exit 2; }
 
 case "${1:-}" in
     up)
         branch=${2:-}
         [ -n "$branch" ] && [ "${branch#-}" = "$branch" ] || usage
         keep=false
-        case "${3:-}" in --keep) keep=true ;; "") ;; *) usage ;; esac
+        my_tokens=false
+        case "${3:-}" in --keep) keep=true ;; --my-tokens) my_tokens=true ;; "") ;; *) usage ;; esac
+        [ -z "${4:-}" ] || usage  # --keep copies nothing, so not with --my-tokens
+        if $my_tokens && [ ! -f "$live/data-pg/.pat_key" ]; then
+            echo "refused: live has no token key ($live/data-pg/.pat_key), so no tokens to keep" >&2
+            exit 2
+        fi
 
         git -C "$live" fetch --quiet --prune origin
         commit=$(git -C "$live" rev-parse --verify --quiet "refs/remotes/origin/$branch^{commit}") \
@@ -125,7 +136,13 @@ EOF
             live_compose exec -T postgres pg_dump -U postgres worktimer \
                 | copy_psql worktimer --single-transaction -f - >/dev/null
             # No tracker tokens: the copy never syncs with or writes to a tracker.
-            copy_psql worktimer -c "update trackers set pat_token = null where pat_token is not null"
+            # With --my-tokens the owner's (user 1's) stay; never anyone else's.
+            if $my_tokens; then
+                copy_psql worktimer -c \
+                    "update trackers set pat_token = null where pat_token is not null and fk_user <> 1"
+            else
+                copy_psql worktimer -c "update trackers set pat_token = null where pat_token is not null"
+            fi
             # The files a backup holds (scripts/pg_backup.sh): never the token key.
             rm -rf "$copy/data-pg"
             mkdir "$copy/data-pg"
@@ -133,6 +150,11 @@ EOF
                 --exclude=./import --exclude=backups -cf - . | tar -C "$copy/data-pg" -xf -
             chown -R 1000:1000 "$copy/data-pg"
             data=copied
+            if $my_tokens; then
+                # The key that opens them: the copy's only other tokens are cleared.
+                install -m 600 -o 1000 -g 1000 "$live/data-pg/.pat_key" "$copy/data-pg/.pat_key"
+                data=copied-my-tokens
+            fi
         fi
 
         # The branch's migrations run on the copy; then the app, until healthy.
@@ -143,6 +165,10 @@ EOF
             "$data" >> "$record"
         port=$(sed -n 's/^PG_APP_PORT=//p' "$copy/.env")
         echo "test copy: $branch at $(git -C "$copy" log -1 --format='%h %s'), data $data"
+        if [ "$data" = copied-my-tokens ]; then
+            echo "your tracker tokens are in the copy: it syncs with and writes to your real" \
+                "boards until the next copy without --my-tokens (or test-copy.sh down)"
+        fi
         echo "on 127.0.0.1:$port (ssh worktimer, then http://localhost:18081)"
         ;;
     status)
@@ -155,7 +181,7 @@ EOF
         if [ -f "$record" ]; then
             read -r day time branch _ _ data < <(tail -1 "$record")
             echo "last up: $day $time, $branch (data $data)"
-            last=$(grep ' copied$' "$record" | tail -1 | cut -d' ' -f1,2)
+            last=$(awk '$6 ~ /^copied/ { l = $1 " " $2 ($6 == "copied-my-tokens" ? ", with your tokens" : "") } END { print l }' "$record")
             echo "last copy from live: ${last:-none}"
         fi
         ;;

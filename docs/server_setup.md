@@ -133,6 +133,27 @@ lost, so keep the root password in a password manager.
 
 ---
 
+## Swap (2026-12, before the first front-end build)
+
+The box has 4 GB and came without swap. Building WorkTimer's front end
+(Node, from Phase B) beside the running app can take a GB or two, and without
+swap the kernel would kill a process — maybe the app or Postgres — to make
+room. A 2 GB swap file takes the spike; swappiness 10 keeps everything in
+memory otherwise. Once, as root:
+
+```bash
+fallocate -l 2G /swapfile
+chmod 600 /swapfile
+mkswap /swapfile
+swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab          # on again after a reboot
+echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf
+sysctl -p /etc/sysctl.d/99-swappiness.conf
+free -m                                                  # Swap: 2047 total
+```
+
+---
+
 ## VS Code
 
 Install **Remote - SSH** (`ms-vscode-remote.remote-ssh`). It reads the same

@@ -141,8 +141,9 @@ server is the live WorkTimer.
   `scripts/test-copy.sh up <branch>`, run from `/opt/worktimer`, starts the branch in
   `/opt/worktimer-test` on a fresh copy of the live data. It is its own compose project
   (`worktimer-test`, images tagged by `WORKTIMER_IMAGE_TAG=test`), single-user, on
-  `127.0.0.1:8081` (the owner's SSH tunnel: http://localhost:18081), with no backups, pings,
-  tunnel, token key or tracker tokens. Then merge, then `staging.sh up`, which deploys only a file
+  `127.0.0.1:8081` (the owner's SSH tunnel: http://localhost:18081), with no backups, pings or
+  tunnel, and no token key or tracker tokens unless `--my-tokens` (6.4.3) keeps the owner's own
+  (user 1's, with the key; its tracker writes are then real) — never another user's. Then merge, then `staging.sh up`, which deploys only a file
   tree the copy recorded (`tested-trees.txt`); `--untested` overrides, for an emergency fix.
   Handovers and deploy steps therefore start with the test copy, say which step reaches users,
   and ask before it.
