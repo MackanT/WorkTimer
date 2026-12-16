@@ -5,7 +5,7 @@ Toolbar-tab layout (the app's standard idiom) with four sections:
   - DevOps  (sync controls + per-customer contacts/assignees)
   - Tags    (work-item tag table + add/edit dialog)
   - Theme   (colour pickers for the app palette)
-  - Data    (database backup, time & billing defaults, about/version)
+  - Data    (database backup, time zone, time & billing defaults, about/version)
 
 Each section renders as cards with a consistent accent header; per-section
 actions (Add / Reset / Save) live inside the section they affect.
@@ -20,27 +20,35 @@ import shutil
 import tempfile
 import yaml
 from nicegui import app, ui
+from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
-from ..services.backups import create_backup, list_backups
+from ..pg_connection import LOCAL_USER
+from ..services.backups import KEEP, backups_dir, create_backup, list_backups
 from ..user_paths import pref_key
 from .excel_import import render_excel_import_card
 
 
 def _render_backup_card(core) -> None:
-    """Database backup as a Settings card: back up to the local backups/ folder
-    (auto-synced via OneDrive) or download a copy. SQLite online backup, safe live."""
+    """Database backup as a Settings card: back up to the user's backups/
+    folder in the data folder (services/backups.py; under Docker the host's
+    data-pg/) or download a copy: an export of the user's data (gzipped
+    JSON), safe while the app runs."""
     db_file = core.query_engine.file_name
     muted = UI_STYLES.get_layout_classes("muted_text")
+    # backups/ for user 1, users/<key>/backups/ for anyone else.
+    folder = backups_dir(db_file, core.user_key).relative_to(
+        Path(db_file).resolve().parent).as_posix()
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
         ui.label("Database backup").classes(
             f"text-sm font-semibold text-{core.theme.get('accent')}"
         )
         ui.label(
-            "Consistent copies, safe while the app runs. Saved to a backups/ "
-            "folder next to the database; the newest 10 are kept."
+            f"Consistent copies, safe while the app runs. Saved to {folder}/ in "
+            f"WorkTimer's data folder (data-pg/{folder}/ under Docker); the newest "
+            f"{KEEP} are kept."
         ).classes("text-xs " + muted)
 
         list_col = ui.column().classes("w-full gap-0 mt-2 max-h-60 overflow-auto")
@@ -51,7 +59,7 @@ def _render_backup_card(core) -> None:
             with list_col:
                 if not files:
                     ui.label("No backups yet.").classes("text-sm " + muted)
-                for f in files[:10]:
+                for f in files[:KEEP]:
                     kb = f.stat().st_size / 1024
                     ui.label(f"{f.name}  ·  {kb:,.0f} KB").classes("text-xs " + muted)
 
@@ -88,7 +96,7 @@ def _render_backup_card(core) -> None:
             ).tooltip("Save a copy via your browser's download")
             ui.button("Backup now", icon="save", on_click=_backup_now).props(
                 "color=primary no-caps dense"
-            ).tooltip("Save a copy to the backups/ folder next to the database")
+            ).tooltip(f"Save a copy to {folder}/ in the data folder")
 
         _refresh()
 
@@ -291,12 +299,10 @@ IMPORT_MAX_BYTES = 95 * 1024 * 1024  # under Cloudflare's 100 MB request limit
 
 
 def _render_import_card(core) -> None:
-    """Import a WorkTimer 5.x database or a v6 export (Postgres only; v6 Phase
-    4). Checked first — nothing is written until Import — then loaded in one
-    transaction, with the numbers before and after, side by side."""
+    """Import a WorkTimer 5.x database or a v6 export (v6 Phase 4). Checked
+    first — nothing is written until Import — then loaded in one transaction,
+    with the numbers before and after, side by side."""
     db = core.query_engine.db
-    if getattr(db, "backend", "sqlite") != "postgres":
-        return
     from .. import import_bundle, importer
     from .notepad import get_notes_dir
 
@@ -429,8 +435,48 @@ def _render_import_card(core) -> None:
                   label="Choose a file").props('accept=".db,.gz,.zip" flat bordered').classes("w-full")
 
 
+async def _render_timezone_card(core) -> None:
+    """The user's time zone (users.timezone): the day "today" is and the date
+    a new entry gets. Saved as soon as it is picked; this tab uses it at once."""
+    muted = UI_STYLES.get_layout_classes("muted_text")
+    try:
+        names = await core.query_engine.function_db("get_timezone_names")
+    except Exception as ex:
+        core.logger.error(f"Loading the time zones failed: {ex}")
+        names = []
+    current = core.timezone.key
+    if current not in names:
+        names = [current, *names]  # set outside the app — still shown as is
+
+    with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
+        ui.label("Time zone").classes(
+            f"text-sm font-semibold text-{core.theme.get('accent')}"
+        )
+        ui.label(
+            "Your dates follow this zone: what \"today\" is and which day a new "
+            "entry belongs to. Changing it doesn't move existing entries — they "
+            "keep their dates."
+        ).classes("text-xs " + muted + " mb-2")
+
+        async def _on_zone(e):
+            if not e.value or e.value == core.timezone.key:
+                return
+            try:
+                zone = await core.set_timezone(e.value)
+                ui.notify(f"Time zone set to {zone.key}", type="positive")
+            except Exception as ex:
+                core.logger.error(f"Saving the time zone failed: {ex}")
+                ui.notify(f"Save failed: {ex}", type="negative")
+                zone_in.value = core.timezone.key
+
+        zone_in = ui.select(
+            names, value=current, label="Time zone", with_input=True, on_change=_on_zone,
+        ).props("dense outlined options-dense").classes("w-72")
+
+
 def _render_time_settings_card(core) -> None:
-    """Edit the global time/billing defaults (the config's time_settings block).
+    """Edit the global time/billing defaults (the config's time_settings block)
+    and the long-timer limit (long_timer_hours, 6.4.0 D24).
 
     Saved to config/time_settings.yml — a small override file merged over
     config_ui.yml at load — so the commented main config is never rewritten."""
@@ -443,7 +489,8 @@ def _render_time_settings_card(core) -> None:
         )
         ui.label(
             "Global defaults used by Reports — a customer's own expected % "
-            "overrides the target where set."
+            "overrides the target where set. A timer running longer than "
+            "\"Warn after\" turns red and warns you once (0 = never)."
         ).classes("text-xs " + muted + " mb-2")
 
         with ui.row().classes("w-full gap-3 flex-wrap"):
@@ -455,12 +502,7 @@ def _render_time_settings_card(core) -> None:
                 ["up", "nearest", "down"], label="Rounding mode",
                 value=str(ts.get("rounding_mode", "up") or "up"),
             ).props("dense outlined").classes("w-36")
-            currency_in = ui.input(
-                label="Currency suffix", value=str(ts.get("currency", "") or ""),
-            ).props("dense outlined").classes("w-32")
-            # On Postgres each customer has its own currency, shown instead.
-            currency_in.set_visibility(
-                getattr(core.query_engine.db, "backend", "sqlite") != "postgres")
+            # No currency field: each customer has its own currency.
             hours_in = ui.number(
                 label="Target hours/day", min=0, step=0.5,
                 value=float(ts.get("target_hours_per_day", 8) or 8),
@@ -469,14 +511,21 @@ def _render_time_settings_card(core) -> None:
                 label="Target %", min=0, step=5,
                 value=float(ts.get("target_percent", 100) or 100),
             ).props("dense outlined").classes("w-32")
+            long_in = ui.number(
+                label="Warn after (h)", min=0, step=0.5,
+                value=long_timer_hours(ts),
+            ).props("dense outlined").classes("w-36")
 
         def _save():
             values = {
                 "rounding_minutes": int(round_in.value or 0),
                 "rounding_mode": str(mode_in.value or "up"),
-                "currency": str(currency_in.value or ""),
+                # The stored suffix (Reports' unit for an empty period) is kept.
+                "currency": str(ts.get("currency", "") or ""),
                 "target_hours_per_day": float(hours_in.value or 8),
                 "target_percent": float(pct_in.value or 100),
+                # Empty (None) = the default, 9; 0 = no warning.
+                "long_timer_hours": long_timer_hours({"long_timer_hours": long_in.value}),
             }
             try:
                 _save_yaml(_config_path(core, "time_settings.yml"), values)
@@ -495,7 +544,11 @@ def _render_time_settings_card(core) -> None:
 
 async def _render_about_card(core) -> None:
     """App version + update status (reuses the cached daily update check),
-    plus prefilled GitHub links for bug reports / feature requests."""
+    plus prefilled GitHub links for bug reports / feature requests.
+
+    The update status is user 1's only, like the nav badge (spec D3, D41):
+    hosted, the owner, whose deploy it is; single-user, the only user. Anyone
+    else sees the version, and the update check never runs for them."""
     from ..services.update_checker import (
         _current_version,
         check_for_update,
@@ -504,17 +557,18 @@ async def _render_about_card(core) -> None:
 
     muted = UI_STYLES.get_layout_classes("muted_text")
     version = _current_version()
-    status_txt, status_icon, status_cls = "Update check unavailable", "help", muted
-    try:
-        result = await check_for_update()
-        if result.get("available"):
-            status_txt = f"v{result['latest']} available — update with git pull"
-            status_icon, status_cls = "upgrade", "text-amber-400"
-        else:
-            status_txt = "Up to date"
-            status_icon, status_cls = "check_circle", "text-green-500"
-    except Exception:
-        pass
+    status = None  # (text, icon, classes) — none for a colleague
+    if core.user_key == LOCAL_USER:
+        status = ("Update check unavailable", "help", muted)
+        try:
+            result = await check_for_update()
+            if result.get("available"):
+                status = (f"v{result['latest']} available — update with git pull",
+                          "upgrade", "text-amber-400")
+            else:
+                status = ("Up to date", "check_circle", "text-green-500")
+        except Exception:
+            pass
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
         ui.label("About").classes(
@@ -522,8 +576,10 @@ async def _render_about_card(core) -> None:
         )
         with ui.row().classes("items-center gap-2 mt-1"):
             ui.label(f"WorkTimer v{version}").classes("text-sm text-white")
-            ui.icon(status_icon, size="xs").classes(f"{status_cls} shrink-0")
-            ui.label(status_txt).classes("text-xs " + muted)
+            if status:
+                status_txt, status_icon, status_cls = status
+                ui.icon(status_icon, size="xs").classes(f"{status_cls} shrink-0")
+                ui.label(status_txt).classes("text-xs " + muted)
         # Opens GitHub's new-issue form prefilled (version + run mode
         # included) — the user reviews and submits it there.
         with ui.row().classes("items-center gap-2 mt-2"):
@@ -1579,7 +1635,7 @@ def _render_editor_skin_card(core: AppCore) -> None:
                     "from time_entries\n"
                     "group by customer_name\n"
                     "order by amount desc;",
-                    language="SQLite",
+                    language="PostgreSQL",
                 )
                 .classes("flex-1")
                 .style("height: 150px; min-width: 16rem;")
@@ -1720,5 +1776,6 @@ async def settings_page(tab: str = None):
                     _render_backup_card(core)
                     _render_import_card(core)
                     render_excel_import_card(core)
+                    await _render_timezone_card(core)
                     _render_time_settings_card(core)
                     await _render_about_card(core)

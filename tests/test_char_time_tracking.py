@@ -4,21 +4,28 @@ in 5.1.x now that they live in the data layer.
 Part of the Postgres-port oracle (docs/v6_implementation.md, Phase 0.2).
 Everything goes through public ``Database`` methods — no SQL in this file.
 
-Two pinned quirks share one root cause (v6_plan §3, problem 2): a wage
-change gives the customer a new ``customer_id``, but completed time entries
-keep the old one, while the page always asks with the current id. The Postgres
-port finds entries through the project, and a wage change keeps the customer's
-key — the reviewed diffs are marked in their tests. (A third, the running
-timer, was fixed early in 5.1.1; "sort by usage" in 5.1.2.)
+Two quirks of 5.x shared one root cause (v6_plan §3, problem 2): a wage
+change gave the customer a new ``customer_id``, but completed time entries
+kept the old one, while the page always asks with the current id. Postgres
+finds entries through the project, and a wage change keeps the customer's key
+— the reviewed diffs are marked in their tests. (A third, the running timer,
+was fixed early in 5.1.1; "sort by usage" in 5.1.2.)
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
-pytestmark = pytest.mark.backends("sqlite", "postgres")
+from src import clock
+
+pytestmark = pytest.mark.postgres
 
 HOURS = 1e-6  # ≈ 3.6 ms
+# The test user's zone (users.timezone's default). The data layer reads the
+# times it is given as wall-clock time there, so "ago" is counted on that
+# clock — the server's (UTC in CI) would be hours off.
+USER_ZONE = ZoneInfo(clock.DEFAULT_ZONE)
 
 
 def _hours(value):
@@ -49,7 +56,10 @@ def _customer_id(db, name: str) -> int:
 
 
 def _ago(days: int = 0, hours: float = 0) -> str:
-    return (datetime.now() - timedelta(days=days, hours=hours)).strftime("%Y-%m-%d %H:%M")
+    """That long before now on the user's clock, as the Time Tracker's forms
+    give it."""
+    return (clock.now_local(USER_ZONE) - timedelta(days=days, hours=hours)).strftime(
+        "%Y-%m-%d %H:%M")
 
 
 # ── customers and projects ──────────────────────────────────────────────────
@@ -154,10 +164,7 @@ def test_timer_running_across_a_wage_change_follows_the_customer(db):
     new_id, _ = _ids(db, "Acme", "Build")
 
     assert db.get_running_timer_names()["customer_name"].tolist() == ["Acme"]
-    if db.backend == "postgres":  # REVIEWED DIFF: a wage change keeps the key
-        assert new_id == old_id
-    else:
-        assert db.get_running_timer_start(old_id, pid).empty
+    assert new_id == old_id  # REVIEWED DIFF: a wage change keeps the key
     [start] = db.get_running_timer_start(new_id, pid)["start_time"]
     assert start == "2026-09-01 09:00:00"
 
@@ -185,10 +192,10 @@ def test_completed_entries_in_range_newest_first(db):
 
 
 def test_completed_entries_before_a_wage_change(db):
-    """REVIEWED DIFF (Phase 2) — a SQLite bug, fixed on Postgres.
+    """REVIEWED DIFF (Phase 2) — a 5.x (SQLite) bug, fixed on Postgres.
 
-    SQLite's "Manage entries" asks with the current customer id, so an entry
-    logged before a raise is missing from the dialog even though it is in
+    5.x's "Manage entries" asked with the current customer id, so an entry
+    logged before a raise was missing from the dialog even though it was in
     range. Postgres finds entries through the project: both are listed.
     """
     _acme(db)
@@ -200,10 +207,7 @@ def test_completed_entries_before_a_wage_change(db):
 
     df = db.get_completed_entries(new_id, pid, 20260801, 20260930)
 
-    expected = ["2026-09-02 09:00:00"]
-    if db.backend == "postgres":
-        expected.append("2026-08-03 09:00:00")
-    assert df["start_time"].tolist() == expected
+    assert df["start_time"].tolist() == ["2026-09-02 09:00:00", "2026-08-03 09:00:00"]
 
 
 # ── ranges and usage ────────────────────────────────────────────────────────
@@ -243,7 +247,7 @@ def test_recent_hours_include_entries_before_a_wage_change(db):
     _acme(db)
     old_id, pid = _ids(db, "Acme", "Build")
     db.insert_manual_time_row(old_id, pid, _ago(20), _ago(20, -2))  # 2 h before the raise
-    db.insert_customer("Acme", datetime.now().strftime("%Y-%m-%d"), 1200)
+    db.insert_customer("Acme", clock.today_local(USER_ZONE).isoformat(), 1200)  # today
     new_id, _ = _ids(db, "Acme", "Build")
     db.insert_manual_time_row(new_id, pid, _ago(5), _ago(5, -1))  # 1 h after
 

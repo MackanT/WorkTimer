@@ -15,7 +15,7 @@ from psycopg import errors  # noqa: E402
 from src import helpers  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
 
-pytestmark = [pytest.mark.backends("postgres"), pytest.mark.postgres]
+pytestmark = pytest.mark.postgres
 
 
 def _acme_with_an_entry(db, day="2026-09-01"):
@@ -40,7 +40,7 @@ def test_a_users_query_sees_only_their_rows(db, pg_schema_db):
 @pytest.mark.parametrize("query", [
     "delete from customers",
     "update customers set color = 'x'",
-    "insert into tasks (title) values ('x')",
+    "insert into saved_queries (query_name, query_sql) values ('x', 'select 1')",
     "create table planted (x int)",
     "drop table customers",
 ])

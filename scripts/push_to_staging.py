@@ -10,6 +10,9 @@ over the account (scripts/staging.sh import), and the report printed.
 tracker tokens are imported too — re-encrypted with staging's own key; the
 copy is deleted after the import. Without it, staging gets no tokens.
 
+The copies are made readable (chmod a+r) before the import: it runs as uid
+1000, and a server whose sftp umask is 077 would leave them root's alone.
+
 Needs the ssh/scp client and the server set up per docs/staging.md. The exit
 code is the import's: 0 when every customer and month matches.
 """
@@ -47,10 +50,13 @@ def main() -> int:
         print(f"snapshot: {snapshot.stat().st_size:,} bytes" + (", with tokens" if args.with_tokens else ""))
         subprocess.run(["ssh", args.host, f"mkdir -p {IMPORT_DIR} && rm -f {IMPORT_DIR}/pat_key.v5"],
                        check=True)
-        subprocess.run(["scp", "-q", str(snapshot), f"{args.host}:{IMPORT_DIR}/worktimer.db"], check=True)
+        copied = [f"{IMPORT_DIR}/worktimer.db"]
+        subprocess.run(["scp", "-q", str(snapshot), f"{args.host}:{copied[0]}"], check=True)
         if args.with_tokens:
-            subprocess.run(["scp", "-q", str(key), f"{args.host}:{IMPORT_DIR}/pat_key.v5"], check=True)
-    return subprocess.run(["ssh", args.host, f"bash {REMOTE_DIR}/scripts/staging.sh import"]).returncode
+            copied.append(f"{IMPORT_DIR}/pat_key.v5")
+            subprocess.run(["scp", "-q", str(key), f"{args.host}:{copied[1]}"], check=True)
+    return subprocess.run(["ssh", args.host, f"chmod a+r {' '.join(copied)} && "
+                                             f"bash {REMOTE_DIR}/scripts/staging.sh import"]).returncode
 
 
 if __name__ == "__main__":

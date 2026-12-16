@@ -4,73 +4,28 @@ against a seeded throwaway database. The user fixture fails a test on any
 ERROR log, so a page calling something the Postgres data layer lacks, or
 getting a shape it can't render, fails here.
 
-The seed data and the page list are shared with tests/test_smoke_pages.py.
+The seed data, the page list and the fixtures are shared with
+tests/test_smoke_pages.py (tests/_smoke.py).
 """
 
 import asyncio
 import logging
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
-from nicegui.storage import Storage  # noqa: E402
 from nicegui.testing import User  # noqa: E402
-from psycopg.conninfo import make_conninfo  # noqa: E402
 
-from src import globals as wt_globals  # noqa: E402
 from src.core import app as core_app  # noqa: E402
 from src.pages import root  # noqa: E402
 from src.pg_connection import PgConfig, Pools  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
-from src.services import update_checker  # noqa: E402
 
-from _smoke import PAGES, page_built, seed  # noqa: E402
+from _smoke import PAGES, app_url, isolated_app, page_built, projects_engine  # noqa: E402, F401
 
 pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
               pytest.mark.postgres]
-
-REAL_STORAGE = (Path(__file__).resolve().parents[1] / ".nicegui").resolve()
-
-
-@pytest.fixture(scope="module")
-def app_url(pg_schema_db_module, pg_logins, tmp_path_factory):
-    """The app role's URL for a seeded database; the app's shared connection
-    pool is closed when the module is done."""
-    url = make_conninfo(pg_schema_db_module, user="worktimer_app",
-                        password=pg_logins["worktimer_app"])
-    quiet = logging.getLogger("smoke.seed")
-    quiet.handlers = [logging.NullHandler()]
-    quiet.propagate = False
-    pools = Pools(PgConfig(url), max_size=1)
-    seed(PgDatabase(pools, quiet, secrets_dir=str(tmp_path_factory.mktemp("seed"))))
-    pools.close()
-    yield url
-    for key in [k for k in wt_globals._shared_databases if isinstance(k, tuple) and k[0] == url]:
-        wt_globals._shared_databases.pop(key)
-    if url in wt_globals._shared_pools:
-        wt_globals._shared_pools.pop(url).close()
-
-
-@pytest.fixture(autouse=True)
-def isolated_app(app_url, tmp_path_factory, monkeypatch):
-    assert Storage.path.resolve() != REAL_STORAGE, (
-        "NiceGUI storage points at the real .nicegui/ — its test fixtures would "
-        "delete it. The root conftest.py must set NICEGUI_STORAGE_PATH first.")
-    monkeypatch.setenv("DATABASE_URL", app_url)
-    # data/ for the PAT key and backups: a throwaway folder, not the real one.
-    monkeypatch.setenv("DB_NAME", str(tmp_path_factory.mktemp("data") / "worktimer.db"))
-    monkeypatch.setattr(core_app, "_config_loaders", {})
-    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", update_checker._current_version)
-
-    async def offline(self):
-        return False  # skips tracker initialisation, which would need network
-
-    monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
-    yield
-    # The page ran on Postgres: the app opened the data layer for DATABASE_URL.
-    assert isinstance(wt_globals._shared_databases.get((app_url, 1)), PgDatabase)
 
 
 @pytest.mark.parametrize("path", list(PAGES))
@@ -376,3 +331,36 @@ async def test_more_tracker_projects_are_chosen_in_the_update_tab(user: User, ap
              if r["customer_name"] == "Multi AB"]
     assert row["extra_tracker_projects"] == ["Mobile", "Data"]
     pools.close()
+
+
+async def test_the_stop_dialog_opens_before_any_items_have_loaded(user: User):
+    """D34: during a user's first sync the tracker engine has no work items
+    yet (`df` None). Stopping a timer still opens its dialog, with no items to
+    pick, instead of failing on the missing items."""
+    from nicegui import ui
+
+    await user.open("/time")
+    await page_built()
+    core = core_app._app_cores[user.client.id]
+    core.tracker_engine = engine = projects_engine(core, {"Beta": ["Ops"]}, [])
+    engine.df = None
+    running = await core.query_engine.function_db("get_running_timers_with_names")
+    [timer] = running[running["customer_name"] == "Beta"].to_dict("records")
+
+    with user.client:  # the command palette's stop, on the Time page
+        user.client.storage["palette_stop"] = [int(timer["customer_id"]),
+                                               int(timer["project_id"])]
+        core.event_bus.emit("palette_stop_timer")
+
+    def tracker_ids():
+        return [e for e in user.client.elements.values()
+                if isinstance(e, ui.select) and e.props.get("label") == "Tracker-ID"]
+
+    for _ in range(60):
+        if tracker_ids():
+            break
+        await asyncio.sleep(0.05)
+    [ids] = tracker_ids()
+    dialog = next(a for a in ids.ancestors() if isinstance(a, ui.dialog))
+    assert dialog.value
+    assert not ids.options and ids.value is None

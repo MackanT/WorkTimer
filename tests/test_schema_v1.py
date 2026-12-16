@@ -27,7 +27,6 @@ KEYS = {
     "time_entries": "key_time_entry",
     "bonuses": "key_bonus",
     "work_items": "key_work_item",
-    "tasks": "key_task",
     "saved_queries": "key_saved_query",
 }
 TENANT_TABLES = list(KEYS)
@@ -92,10 +91,6 @@ def _seed(conninfo) -> dict:
             k["work_items"] = one(
                 "insert into work_items (fk_user, fk_customer, bk_work_item, title) "
                 "values (%s, %s, 101, 'Item') returning key_work_item", (user, k["customers"]))
-            k["tasks"] = one(
-                "insert into tasks (fk_user, fk_customer, fk_project, title) "
-                "values (%s, %s, %s, 'Task') returning key_task",
-                (user, k["customers"], k["projects"]))
             k["saved_queries"] = one(
                 "insert into saved_queries (fk_user, query_name, query_sql) "
                 "values (%s, 'mine', 'select 1') returning key_saved_query", (user,))
@@ -165,7 +160,7 @@ def test_every_reference_between_user_data_includes_fk_user(pg_schema_db):
             "  and c.connamespace = 'public'::regnamespace").fetchall()
     between = [(src, dst, name, scoped) for src, dst, name, scoped in refs
                if src in TENANT_TABLES and dst in TENANT_TABLES]
-    assert len(between) >= 8
+    assert len(between) >= 5
     assert [name for _, _, name, scoped in between if not scoped] == []
 
 
@@ -255,8 +250,6 @@ def test_rows_cannot_reference_another_users_rows(seeded):
                       "values (%s, now(), 20300101)", (other["projects"],), error=fk)
         refused(conn, "insert into work_items (fk_customer, bk_work_item) values (%s, 1)",
                 (other["customers"],), error=fk)
-        refused(conn, "insert into tasks (title, fk_parent_task) values ('Child', %s)",
-                (other["tasks"],), error=fk)
         refused(conn, "update customers set fk_tracker = %s where key_customer = %s",
                 (other["trackers"], keys[1]["customers"]), error=fk)
 
@@ -492,6 +485,12 @@ def test_it_applies_to_a_second_database_on_the_same_server(pg_db, pg_schema_tem
     """The roles are server-wide and already exist (the template made them)."""
     assert migrate(pg_db) == [m.path.name for m in discover()]
     assert migrate(pg_db) == []
+
+
+def test_the_tasks_table_is_gone_after_migrating(pg_schema_db):
+    """Migration 0008: WorkTimer no longer has to-do tasks."""
+    with psycopg.connect(pg_schema_db) as conn:
+        assert conn.execute("select to_regclass('tasks')").fetchone()[0] is None
 
 
 def test_it_refuses_a_role_that_would_bypass_row_level_security(pg_db, pg_server,

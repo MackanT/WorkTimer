@@ -35,3 +35,7 @@ Run by hand: `DATABASE_URL_ADMIN=… python -m src.migrator`.
   `worktimer_readonly`.
 - [tests/test_schema_v1.py](../tests/test_schema_v1.py) checks these rules for
   every table, so a table that misses one fails the suite.
+- **Change a function with `create or replace`** and the same signature (as
+  `0009` does `app_sign_in`): its owner and grants stay. A new signature
+  means `drop function` and `create function`, then the owner, `revoke … from
+  public` and the grants again (as `0004` did).

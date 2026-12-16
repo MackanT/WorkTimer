@@ -9,7 +9,7 @@ Everything goes through public ``Database`` methods — no SQL in this file.
 
 import pytest
 
-pytestmark = pytest.mark.backends("sqlite", "postgres")
+pytestmark = pytest.mark.postgres
 
 
 def _ids(db, customer: str, project: str) -> tuple[int, int]:

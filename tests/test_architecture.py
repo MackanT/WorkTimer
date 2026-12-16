@@ -104,7 +104,7 @@ def test_the_guard_recognises_the_sql_that_used_to_live_in_pages():
 #
 # Anything on the user's calendar reads the time through src/clock.py. The
 # exceptions are technical timing, where the *server's* clock is the right one
-# (in v6 "local" becomes the user's timezone) — allowed per enclosing
+# ("local" is the user's time zone, users.timezone) — allowed per enclosing
 # function, so unrelated edits don't break the list. Epoch timers
 # (time.time(): retry cooldowns, unique filenames) aren't calendar reads and
 # aren't scanned.
@@ -162,6 +162,79 @@ def test_calendar_time_is_read_through_src_clock():
         "function to TECHNICAL_CLOCK_READS with a reason):\n" + "\n".join(offenders))
     stale = set(TECHNICAL_CLOCK_READS) - seen
     assert not stale, f"allowlist entries with no clock read left: {sorted(stale)}"
+
+
+# ── the user's zone is passed, never ambient (6.4.0, spec D23) ──────────────
+#
+# Calendar code gets the user's zone as an argument (core.timezone, passed
+# down): clock.py takes it as a parameter and keeps none of its own, and no
+# context variable carries one.
+
+
+def test_the_users_zone_is_passed_explicitly():
+    clock_tree = ast.parse((SRC / "clock.py").read_text(encoding="utf-8"))
+    params = {f.name: [a.arg for a in f.args.args] for f in clock_tree.body
+              if isinstance(f, ast.FunctionDef)}
+    assert params["now_local"] == ["zone"] and params["today_local"] == ["zone"]
+    assert not any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(clock_tree)), (
+        "src/clock.py must not keep a zone of its own")
+
+    offenders = []
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = ([a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                     if isinstance(node, (ast.Import, ast.ImportFrom)) else
+                     [node.attr] if isinstance(node, ast.Attribute) else
+                     [node.id] if isinstance(node, ast.Name) else [])
+            if any(n.split(".")[0] in ("contextvars", "ContextVar") for n in names):
+                offenders.append(f"{path.relative_to(SRC.parent)}:{node.lineno}")
+    assert not offenders, (
+        "Pass the user's zone down explicitly, not in a context variable:\n" + "\n".join(offenders))
+
+
+# The app's pages, UI and core — and the helpers they share — read the clock
+# with the user's zone every time: clock.now_local(core.timezone), never the
+# zone-less form that falls back to the server's date (spec D22, D23). A
+# helper takes the date or the zone from its caller.
+
+ZONED_CODE = [SRC / "pages", SRC / "ui", SRC / "core", SRC / "helpers.py"]
+_ZONED_READS = {"now_local", "today_local"}
+
+
+def _reads_without_a_zone(tree) -> list[int]:
+    """Lines of clock.now_local() / clock.today_local() calls that pass no
+    argument, or only None."""
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+        given = list(node.args) + [k.value for k in node.keywords]
+        if name in _ZONED_READS and all(
+                isinstance(a, ast.Constant) and a.value is None for a in given):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_calendar_code_passes_the_users_zone_to_the_clock():
+    offenders = []
+    for place in ZONED_CODE:
+        for path in sorted([place] if place.is_file() else place.rglob("*.py")):
+            for lineno in _reads_without_a_zone(ast.parse(path.read_text(encoding="utf-8"))):
+                offenders.append(f"{path.relative_to(SRC.parent)}:{lineno}")
+    assert not offenders, (
+        "Read the clock in the user's zone — clock.now_local(core.timezone), "
+        "clock.today_local(core.timezone):\n" + "\n".join(offenders))
+
+
+def test_the_zone_guard_recognises_a_read_without_a_zone():
+    """Keeps the guard honest, like the SQL one."""
+    bare = "clock.today_local()\nclock.now_local(None)\nnow_local(zone=None)\n"
+    assert _reads_without_a_zone(ast.parse(bare)) == [1, 2, 3]
+    zoned = ("clock.today_local(core.timezone)\nclock.now_local(self.zone)\n"
+             "clock.now_local(zone=tz)\nclock.now_in(tz)\n")
+    assert _reads_without_a_zone(ast.parse(zoned)) == []
 
 
 # ── one place sets the transaction's user (v6 phase 1.4) ────────────────────

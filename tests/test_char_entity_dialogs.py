@@ -12,7 +12,7 @@ Two pinned quirks are reviewed diffs on Postgres (Phase 2):
 import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.backends("sqlite", "postgres")
+pytestmark = pytest.mark.postgres
 
 
 def _values(df, *cols):
@@ -25,17 +25,17 @@ def _values(df, *cols):
 def test_customer_dropdown_order(db):
     """REVIEWED DIFF (Phase 2) — decided: the Time Tracker's order.
 
-    SQLite's query has no ORDER BY, so dropdowns show its row order: creation
-    order, except that a wage change creates a new row and moves that
-    customer to the end. Postgres guarantees no order, so the port uses the
-    user's sort order, then the name — unchanged by a raise."""
+    5.x's (SQLite) query had no ORDER BY, so dropdowns showed its row order:
+    creation order, except that a wage change created a new row and moved
+    that customer to the end. Postgres guarantees no order, so the port uses
+    the user's sort order, then the name — unchanged by a raise."""
     for name in ["Charlie", "Alpha", "Bravo", "Delta"]:
         db.insert_customer(name, "2026-01-01", 1000)
     db.disable_customer("Delta")
-    before = ["Charlie", "Alpha", "Bravo"] if db.backend == "sqlite" else ["Alpha", "Bravo", "Charlie"]
-    assert db.get_current_customer_names()["customer_name"].tolist() == before
+    assert db.get_current_customer_names()["customer_name"].tolist() == [
+        "Alpha", "Bravo", "Charlie"]
 
-    db.insert_customer("Charlie", "2026-09-01", 1200)  # raise (SQLite: a new row)
+    db.insert_customer("Charlie", "2026-09-01", 1200)  # raise: a new wage period
 
     assert db.get_current_customer_names()["customer_name"].tolist() == [
         "Alpha", "Bravo", "Charlie"]
@@ -96,11 +96,11 @@ def test_disabled_projects_offered_for_re_enable(db):
 
 
 def test_disabled_project_with_a_name_in_use(db):
-    """REVIEWED DIFF (Phase 2) — a SQLite bug, fixed on Postgres.
+    """REVIEWED DIFF (Phase 2) — a 5.x (SQLite) bug, fixed on Postgres.
 
-    SQLite's re-enable candidates exclude any project whose *name* is enabled
-    anywhere, so Beta's disabled "Build" cannot be re-enabled from the dialog
-    while Acme has an enabled "Build". Postgres goes by the project itself.
+    5.x's re-enable candidates excluded any project whose *name* was enabled
+    anywhere, so Beta's disabled "Build" could not be re-enabled from the
+    dialog while Acme had an enabled "Build". Postgres goes by the project.
     """
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_customer("Beta", "2026-01-01", 800)
@@ -109,7 +109,7 @@ def test_disabled_project_with_a_name_in_use(db):
     db.disable_project("Beta", "Build")
 
     candidates = _values(db.get_disabled_projects_with_customer(), "project_name", "customer_name")
-    assert candidates == ([] if db.backend == "sqlite" else [("Build", "Beta")])
+    assert candidates == [("Build", "Beta")]
 
 
 # ── trackers ────────────────────────────────────────────────────────────────

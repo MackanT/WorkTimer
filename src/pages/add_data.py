@@ -154,7 +154,7 @@ def _wire_tracker_projects(core, widgets: dict, data_fetcher) -> None:
         return
     customer, tracker, project = (widgets[n] for n in ("customer_name", "tracker_name",
                                                        "tracker_project"))
-    extra = widgets.get("extra_tracker_projects")  # Postgres: more projects of the org
+    extra = widgets.get("extra_tracker_projects")  # more projects of the org (Update tab)
     cache: dict = {}
     latest = {"n": 0}  # a customer change and its tracker change both refresh: the last wins
     seen = {"options": [], "devops": False}
@@ -346,8 +346,9 @@ def _render_rate_preview(core, widgets: dict) -> None:
         # The form's rate is today's again — saving it untouched changes nothing.
         from ..pg_database import _rate_on
 
-        widgets["wage"].value = _rate_on(plan["after"], clock.today_local())
-        widgets["rate_from"].value = clock.today_local().isoformat()
+        today = clock.today_local(core.timezone)  # the user's date
+        widgets["wage"].value = _rate_on(plan["after"], today)
+        widgets["rate_from"].value = today.isoformat()
         await refresh()
 
     async def refresh(_=None):
@@ -540,9 +541,6 @@ async def render_entity_form(
     # Deep-copy: the config dicts are shared process-wide; assign_dynamic_options
     # writes options into the field dicts, which must not leak across clients.
     fields = copy.deepcopy(form_config.get("fields", []))
-    # A field marked `backend:` exists only there (a customer's currency: Postgres).
-    backend = getattr(getattr(core.query_engine, "db", None), "backend", "sqlite")
-    fields = [f for f in fields if f.get("backend", backend) == backend]
     action = form_config.get("action", {})
 
     data_sources = await prepare_data_sources(core, entity_type, operation)
@@ -669,6 +667,7 @@ async def render_entity_form(
                     label=field.get("label", field_name),
                     initial_value=field.get("default"),
                     field_config=field,
+                    zone=core.timezone,  # date defaults: the user's date
                 )
                 dw.widget.classes("w-full")
                 if field_type in _WIDE_FIELD_TYPES:
@@ -763,8 +762,8 @@ async def prepare_data_sources(core: AppCore, entity_type: str, operation: str) 
                     data_sources["tracker_project_current"] = {}
                     data_sources["expected_work_pct"] = {}
                     data_sources["color"] = {}
-                    data_sources["wage_current"] = {}  # the rate in force today (Postgres)
-                    data_sources["extra_projects_current"] = {}  # Postgres
+                    data_sources["wage_current"] = {}  # the rate in force today
+                    data_sources["extra_projects_current"] = {}
                     tdf = await QE.function_db("get_trackers")
                     data_sources["tracker_types"] = (
                         dict(zip(tdf["tracker_name"], tdf["integration_type"]))
@@ -797,8 +796,8 @@ async def prepare_data_sources(core: AppCore, entity_type: str, operation: str) 
                     df["customer_name"].tolist() if not df.empty else []
                 )
 
-            # Today's date for start_date
-            data_sources["today"] = clock.today_local().isoformat()
+            # Today's date for start_date — the user's
+            data_sources["today"] = clock.today_local(core.timezone).isoformat()
 
         elif entity_type == "tracker":
             # Registered tracker providers feed the "Type" selector — a new
@@ -921,7 +920,7 @@ async def prepare_data_sources(core: AppCore, entity_type: str, operation: str) 
                     p for lst in project_names_by_cust.values() for p in lst
                 ]
 
-            data_sources["today"] = clock.today_local().isoformat()
+            data_sources["today"] = clock.today_local(core.timezone).isoformat()
 
         elif entity_type == "bonus":
             # Get active customers and projects
@@ -933,7 +932,7 @@ async def prepare_data_sources(core: AppCore, entity_type: str, operation: str) 
             data_sources["project_data"] = (
                 proj_df["project_name"].tolist() if not proj_df.empty else []
             )
-            data_sources["today"] = clock.today_local().isoformat()
+            data_sources["today"] = clock.today_local(core.timezone).isoformat()
 
     except Exception as e:
         core.logger.error(

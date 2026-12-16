@@ -1,9 +1,13 @@
-"""Regression (5.1.1): a timer running while its customer's wage changes.
+"""The 5.x importer's engine: the repair of timers orphaned by a wage change
+(``Database._repoint_orphaned_timers``).
 
-A wage change is an SCD2 update — the customer gets a new customer_id. The
-running entry must move with it, or the Time Tracker (which asks with the
-current id) can no longer see or stop it: the checkbox shows stopped, ticking
-it starts a second timer, and the original runs on.
+In 5.x (SQLite) a wage change gave the customer a new customer_id, and before
+5.1.1 a timer running at the time stayed on the old id, where the Time Tracker
+could neither see nor stop it. ``Database.initialize_db()`` repairs that, and
+the importer (src/importer_v5.py) runs it on every 5.x file before reading
+it — so these tests run on that SQLite engine (`sqlite_db`). The app itself
+runs on Postgres, where a wage change keeps the customer's key; a running
+timer there is in tests/test_char_time_tracking.py.
 """
 
 import pytest
@@ -29,56 +33,10 @@ def _running(db) -> list[int]:
 
 
 @pytest.fixture
-def acme(db):
-    db.insert_customer("Acme", "2026-01-01", 1000)
-    db.insert_project("Acme", "Build")
-    return db
-
-
-def test_running_timer_follows_a_wage_change(acme):
-    db = acme
-    old_id, pid = _ids(db, "Acme", "Build")
-    db.insert_timer_start_row(old_id, pid, "2026-09-01 09:00")
-
-    db.insert_customer("Acme", "2026-09-01", 1200)  # raise → new customer_id
-    new_id, _ = _ids(db, "Acme", "Build")
-    assert new_id != old_id
-    assert _running(db) == [new_id]
-
-    # The tracker's stop path, with the current id, stops it — no second timer.
-    db.insert_time_row(new_id, pid, end_time="2026-09-01 11:00")
-
-    [entry] = db.fetch_query("select end_time, wage, cost from time").to_dict("records")
-    assert entry["end_time"] == "2026-09-01 11:00:00"
-    assert entry["wage"] == 1000  # keeps the wage it started at
-    assert entry["cost"] == pytest.approx(2000, abs=0.005)
-
-
-def test_timer_follows_every_raise_while_it_runs(acme):
-    db = acme
-    first_id, pid = _ids(db, "Acme", "Build")
-    db.insert_timer_start_row(first_id, pid, "2026-09-01 09:00")
-
-    db.insert_customer("Acme", "2026-09-10", 1200)
-    db.insert_customer("Acme", "2026-09-20", 1400)
-
-    latest_id, _ = _ids(db, "Acme", "Build")
-    assert _running(db) == [latest_id]
-
-
-def test_completed_entries_stay_on_their_version(acme):
-    """History is untouched: only running entries move."""
-    db = acme
-    old_id, pid = _ids(db, "Acme", "Build")
-    db.insert_manual_time_row(old_id, pid, "2026-08-03 09:00", "2026-08-03 11:00")
-
-    db.insert_customer("Acme", "2026-09-01", 1200)
-
-    [entry] = db.fetch_query("select customer_id, wage from time").to_dict("records")
-    assert (entry["customer_id"], entry["wage"]) == (old_id, 1000)
-
-
-# ── startup repair ──────────────────────────────────────────────────────────
+def acme(sqlite_db):
+    sqlite_db.insert_customer("Acme", "2026-01-01", 1000)
+    sqlite_db.insert_project("Acme", "Build")
+    return sqlite_db
 
 
 def _orphan_the_running_timer(db, old_id):
@@ -123,9 +81,10 @@ def test_startup_repair_lets_the_tracker_stop_a_duplicate_timer_too(acme):
     assert _running(db) == []
 
 
-def test_startup_repair_leaves_other_running_timers_alone(db):
+def test_startup_repair_leaves_other_running_timers_alone(sqlite_db):
     """A customer with no raise, and a disabled customer's timer on its latest
     version, are not orphans."""
+    db = sqlite_db
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
     db.insert_customer("Beta", "2026-01-01", 800)

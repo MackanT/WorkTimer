@@ -5,8 +5,16 @@ Filter by customer + period; see headline stat tiles, a daily hours trend, and
 hours-by-project / hours-by-customer breakdowns (ECharts, no extra deps).
 Optional billing rounding affects only the billable stat tiles / CSV — the live
 Time Tracker and the charts show real tracked hours.
+
+Export (6.4.0, spec D26–D29, D40) opens a dialog: a month (last month by
+default) and its customers and projects, all ticked; "Excel" downloads the
+owner's workbook, "PDF" one PDF per customer (a zip for several). The tree
+and the files are built by src/exports.py, from PgDatabase.export_tree and
+export_entries. A file that cannot be built is logged and shown as a message,
+and nothing downloads.
 """
 
+import asyncio
 import csv
 import io
 import math
@@ -18,7 +26,7 @@ from nicegui import ui, app
 
 from ..core.app import AppCore
 from ..user_paths import pref_key
-from .. import helpers
+from .. import exports, helpers
 from ..helpers import UI_STYLES
 from ..ui.elements import datetime_input, toolbar, toolbar_group, page_card, segmented_chips
 
@@ -396,7 +404,7 @@ async def reports_page():
     _init_round = (
         int(_saved_min) if isinstance(_saved_min, (int, float)) else default_round
     )
-    _month = helpers.get_range_for("Month")
+    _month = helpers.get_range_for("Month", clock.today_local(core.timezone))
     state = {
         "customers": _init_custs,
         "period": "Month",
@@ -418,11 +426,12 @@ async def reports_page():
     }
 
     def _currency_of(row, columns):
-        # None on SQLite (5.x has no currencies): one unnamed currency.
+        # The row's currency code; None for a row without one.
         return row["currency"] if "currency" in columns and pd.notna(row["currency"]) else None
 
     def _money(amount, cur):
-        """An amount with its currency code — on SQLite, the suffix setting."""
+        """An amount with its currency code — without one (an empty period),
+        the suffix setting."""
         unit = cur or currency
         return f"{amount:,.0f} {unit}" if unit else f"{amount:,.0f}"
 
@@ -456,7 +465,8 @@ async def reports_page():
 
     async def _load():
         start, end, ps, pe = _period_bounds(
-            state["period"], state["custom_start"], state["custom_end"], clock.today_local()
+            state["period"], state["custom_start"], state["custom_end"],
+            clock.today_local(core.timezone),  # the user's date
         )
         state["range"] = (start, end)
         sel = [c for c in state["customers"] if c in names]  # empty = all
@@ -702,6 +712,95 @@ async def reports_page():
         _slug = "_".join(state["customers"]) if state["customers"] else "All"
         ui.download(buf.getvalue().encode("utf-8-sig"), f"report_{_slug}_{start}_{end}.csv")
 
+    async def _open_export():
+        """The Export dialog: a month, its customers and projects (all
+        ticked), and an Excel and a PDF button."""
+        today = clock.today_local(core.timezone)  # the user's date
+        first = await QE.function_db("get_first_entry_date")
+        first_day = _parse_date(first.iloc[0]["min_date"]) if not first.empty else None
+        export = {"month": exports.last_month(today), "tree": None}
+
+        async def load_tree():
+            rows = await QE.function_db("export_tree", export["month"])
+            nodes = exports.export_nodes(rows)
+            tree_box.clear()
+            with tree_box:
+                if nodes:
+                    export["tree"] = ui.tree(nodes, tick_strategy="leaf").props("dense")
+                    export["tree"].tick([p["id"] for c in nodes for p in c["children"]])
+                    export["tree"].expand()
+                else:
+                    export["tree"] = None
+                    ui.label("No time in this month.").classes("text-sm " + muted)
+            for button in (excel_button, pdf_button):
+                button.set_enabled(bool(nodes))
+
+        async def on_month(e):
+            if e.value and e.value != export["month"]:
+                export["month"] = e.value
+                await load_tree()
+
+        async def entries():
+            """The ticked projects' entries of the month; None (with a
+            message) when there are none."""
+            tree = export["tree"]
+            projects = exports.ticked_projects(tree.props.get("ticked") if tree else [])
+            if not projects:
+                ui.notify("Tick at least one project", type="warning")
+                return None
+            rows = await QE.function_db("export_entries", export["month"], projects)
+            if rows.empty:
+                ui.notify("No time in the ticked projects", type="warning")
+                return None
+            return rows
+
+        async def download(build):
+            """Builds a file of the ticked entries with `build`
+            (exports.workbook_download or exports.pdf_download) and downloads
+            it. Any error is logged with its traceback and shown to the user,
+            and nothing downloads then (D40)."""
+            try:
+                rows = await entries()
+                if rows is None:
+                    return
+                name, data, media_type = await asyncio.to_thread(build, rows, export["month"])
+            except Exception as e:
+                core.logger.exception("Could not build the export")
+                ui.notify(f"Could not build the export: {str(e) or type(e).__name__}",
+                          type="negative")
+                return
+            ui.download(data, name, media_type)
+
+        async def to_excel():
+            await download(exports.workbook_download)
+
+        async def to_pdf():
+            await download(exports.pdf_download)
+
+        with ui.dialog() as dialog, ui.card().classes("p-4 gap-3").style(
+                "min-width: 24rem; max-width: 34rem"):
+            ui.label("Export a month").classes("text-base font-semibold")
+            ui.select(
+                exports.month_options(first_day, today), value=export["month"],
+                label="Month", on_change=on_month,
+            ).props("dense outlined").classes("w-48")
+            tree_box = ui.column().classes("w-full gap-0").style(
+                "max-height: 50vh; overflow-y: auto")
+            ui.label(
+                "Excel: every ticked entry, with totals per customer and project and your "
+                "bonus. PDF: one per customer to send them — no bonus; several arrive as "
+                "one zip."
+            ).classes("text-xs " + muted)
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Close", on_click=dialog.close).props("flat no-caps")
+                excel_button = ui.button("Excel", icon="grid_on", on_click=to_excel).props(
+                    "no-caps")
+                pdf_button = ui.button("PDF", icon="picture_as_pdf", on_click=to_pdf).props(
+                    "no-caps")
+        await load_tree()
+        await dialog
+        dialog.delete()
+
     with toolbar(core.theme):
         with toolbar_group(core.theme, divider_after=True):
             ui.icon("insights", size="md").classes(f"text-{core.theme.get('accent')}")
@@ -735,6 +834,9 @@ async def reports_page():
         ui.button("CSV", icon="download", on_click=_export_csv).props(
             "flat dense no-caps color=white"
         ).tooltip("Export summary as CSV")
+        ui.button("Export", icon="file_download", on_click=_open_export).props(
+            "flat dense no-caps color=white"
+        ).tooltip("A month as an Excel workbook, or a PDF per customer")
 
     with page_card():
         render_dashboard()

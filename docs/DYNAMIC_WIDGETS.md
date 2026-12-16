@@ -17,7 +17,7 @@ DynamicWidget (Base)
 ├─ DynamicDropDown (select fields)
 ├─ DynamicInput (text fields)
 ├─ DynamicNumber (number fields)
-├─ DynamicDate (date fields)
+├─ DynamicDateInput (date fields)
 └─ DynamicSwitch (toggle fields)
 ```
 
@@ -36,12 +36,17 @@ class DynamicWidget(ABC):
         label: str = "",
         initial_value: Any = None,
         field_config: Dict = None,  # Full field config from YAML
+        *,
+        zone: tzinfo,  # The user's time zone (core.timezone): required
         **widget_kwargs
     ):
         # Creates widget via _create_widget()
         # Auto-wires to parent if provided
         # Sets initial value
 ```
+
+`zone` is required and keyword-only: a date field's default and `{today}` are
+the date in the user's zone, never the server's. Pages pass `core.timezone`.
 
 ## Widget Types
 
@@ -53,7 +58,8 @@ dd = DynamicDropDown(
     data_fetcher=data_fetcher,
     parent=customer_dd,  # Auto-refreshes when customer changes
     label="Project",
-    field_config={"with_input": True, "allow_custom": True}
+    field_config={"with_input": True, "allow_custom": True},
+    zone=core.timezone,
 )
 ```
 
@@ -62,7 +68,8 @@ dd = DynamicDropDown(
 di = DynamicInput(
     name="description",
     label="Description",
-    initial_value="Default text"
+    initial_value="Default text",
+    zone=core.timezone,
 )
 ```
 
@@ -71,16 +78,18 @@ di = DynamicInput(
 dn = DynamicNumber(
     name="hours",
     label="Hours",
-    initial_value=0
+    initial_value=0,
+    zone=core.timezone,
 )
 ```
 
-### DynamicDate
+### DynamicDateInput
 ```python
-dd = DynamicDate(
+dd = DynamicDateInput(
     name="start_date",
     label="Start Date",
-    field_config={"default": "2024-01-01"}
+    field_config={"default": "2024-01-01"},  # without one: today in `zone`
+    zone=core.timezone,
 )
 ```
 
@@ -89,7 +98,8 @@ dd = DynamicDate(
 ds = DynamicSwitch(
     name="is_active",
     label="Active",
-    initial_value=True
+    initial_value=True,
+    zone=core.timezone,
 )
 ```
 
@@ -135,6 +145,7 @@ for field in fields:
         label=field.get("label", field["name"]),
         initial_value=field.get("default"),
         field_config=field,
+        zone=core.timezone,  # the user's date for date defaults and {today}
     )
     
     widgets[field["name"]] = dw
@@ -160,7 +171,7 @@ WIDGET_CLASSES = {
     'input': DynamicInput,
     'text': DynamicInput,  # Alias
     'number': DynamicNumber,
-    'date': DynamicDate,
+    'date': DynamicDateInput,
     'switch': DynamicSwitch,
 }
 ```
@@ -194,12 +205,13 @@ Parent-child relationships are auto-wired in constructor:
 
 ```python
 # Create parent
-customer_dd = DynamicDropDown(name="customer", ...)
+customer_dd = DynamicDropDown(name="customer", zone=core.timezone, ...)
 
 # Create child - auto-wires to parent
 project_dd = DynamicDropDown(
     name="project",
     parent=customer_dd,  # Will refresh when customer changes
+    zone=core.timezone,
     ...
 )
 
@@ -244,6 +256,7 @@ for field in fields:
     dw = widget_class(
         name=field["name"],
         parent=parent_widget,  # Auto-wires
+        zone=core.timezone,
         ...
     )
     

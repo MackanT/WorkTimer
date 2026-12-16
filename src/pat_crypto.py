@@ -1,12 +1,13 @@
 """PAT-token encryption at rest.
 
-Customer PAT tokens live in the customers table, which travels with every
-backup. This module encrypts them with Fernet (symmetric, from the
-`cryptography` package) using a key auto-generated on first use as
-`.pat_key` NEXT TO the database file. `Database.backup_to()` copies only
-the DB via SQLite's backup API, so the key never travels with a backup —
-a restored backup on another machine has unreadable tokens by design:
-re-enter the PATs there (the log says so explicitly).
+Tracker tokens live in the trackers table, which travels with every backup.
+This module encrypts them with Fernet (symmetric, from the `cryptography`
+package) using a key auto-generated on first use as `.pat_key` NEXT TO the
+database file the caller names — for Postgres, the data folder (data/,
+data-pg/ under Docker). The backup service archives that folder without the
+key (scripts/pg_backup.sh), so the key never travels with a backup — a
+restored backup without it has unreadable tokens by design: put the key back
+(docs/staging.md) or re-enter the PATs there (the log says so explicitly).
 
 Format: encrypted values carry the ``enc:`` prefix. Anything without it is
 plaintext — accepted everywhere and migrated once at startup by

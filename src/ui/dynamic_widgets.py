@@ -7,6 +7,7 @@ Base class handles parent-child relationships, data fetching, and common operati
 
 from abc import ABC, abstractmethod
 import asyncio
+from datetime import tzinfo
 import json
 import logging
 import re
@@ -570,6 +571,8 @@ class DynamicWidget(ABC):
         label: str = "",
         initial_value: Any = None,
         field_config: Dict = None,
+        *,
+        zone: tzinfo,
         **widget_kwargs,
     ):
         """
@@ -583,6 +586,8 @@ class DynamicWidget(ABC):
             label: Widget label
             initial_value: Initial value to set
             field_config: Full field configuration dict
+            zone: The user's time zone (core.timezone), required: a date
+                field's default and {today} are the date there (spec D23, D39)
             **widget_kwargs: Additional args passed to widget creation
         """
         self.name = name
@@ -591,6 +596,7 @@ class DynamicWidget(ABC):
         self.parent = parent
         self.label = label
         self.field_config = field_config or {}
+        self.zone = zone  # before _create_widget(), which reads it
         self.widget_kwargs = widget_kwargs
 
         # Create the actual UI widget (implemented by subclass)
@@ -905,7 +911,7 @@ class DynamicDateInput(DynamicWidget):
 
     def _create_widget(self):
         """Create ui.input with date picker menu"""
-        default_val = self.field_config.get("default", clock.today_local().isoformat())
+        default_val = self.field_config.get("default", clock.today_local(self.zone).isoformat())
 
         # Create input with date picker
         date_input = ui.input(
@@ -928,7 +934,7 @@ class DynamicDateInput(DynamicWidget):
     async def _refresh_impl(self, parent_val):
         """Refresh date value based on parent"""
         if not parent_val:
-            self.widget.value = clock.today_local().isoformat()
+            self.widget.value = clock.today_local(self.zone).isoformat()
             return
 
         # Get fresh value from data fetcher
@@ -939,7 +945,7 @@ class DynamicDateInput(DynamicWidget):
         elif isinstance(new_value, str):
             self.widget.value = new_value
         else:
-            self.widget.value = clock.today_local().isoformat()
+            self.widget.value = clock.today_local(self.zone).isoformat()
 
         self.widget.update()
 
@@ -1104,7 +1110,7 @@ class DynamicCodeMirror(DynamicWidget):
 
         # Replace template variables
         if default_val:
-            default_val = default_val.replace("{today}", str(clock.today_local()))
+            default_val = default_val.replace("{today}", str(clock.today_local(self.zone)))
 
         editor = ui.codemirror(
             default_val,
@@ -1206,7 +1212,7 @@ class DynamicEditorWithPreview(DynamicWidget):
             default_val = ""
 
         if default_val:
-            default_val = default_val.replace("{today}", str(clock.today_local()))
+            default_val = default_val.replace("{today}", str(clock.today_local(self.zone)))
 
         self._container = ui.row().classes("gap-4 w-full")
 

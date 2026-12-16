@@ -69,8 +69,8 @@ def test_get_epics_feature_df_builds_hierarchy():
     mgr = _empty_manager()
     mgr.clients = {"CustA": _fake_provider(items)}
 
-    ok, df = mgr.get_epics_feature_df()
-    assert ok
+    ok, df, failed = mgr.get_epics_feature_df()
+    assert ok and failed == set()
     # A type on no backlog level is dropped.
     assert set(df["id"]) == {1, 2, 3}
 

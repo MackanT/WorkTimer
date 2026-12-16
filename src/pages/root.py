@@ -1,22 +1,24 @@
 import asyncio
 import logging
+
 from .. import clock
 
-from nicegui import ui, app
+from nicegui import app, context, ui
 from . import (
     time_tracking_page,
     log_page,
     query_editor_page,
     board_page,
     reports_page,
-    tasks_page,
     notepad_page,
     info_page,
     settings_page,
 )
 from ..auth import AuthError
+from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..pg_connection import LOCAL_USER
+from ..timers import check_running_timers, timer_label
 from ..user_paths import pref_key
 from ..ui.command_palette import setup_command_palette
 
@@ -142,6 +144,23 @@ document.addEventListener('keydown', function (e) {
 """
 
 
+# The browser's own time zone, an IANA name such as "Europe/London".
+BROWSER_ZONE_JS = "Intl.DateTimeFormat().resolvedOptions().timeZone"
+# app.storage.user (under the user's key): the browser zones the user chose to
+# keep their own zone in — no notice in those again.
+ZONE_KEPT_PREF = "timezone_kept_for"
+
+
+# ── timers left running (6.4.0, spec D24, D25) ──────────────────────────────
+# The check itself is src/timers.py; the shell shows its pills and warnings.
+
+# How often the shell looks at the running timers, on every page.
+TIMER_CHECK_SECONDS = 60
+# app.storage.user (under the user's key): the warnings already shown, as
+# "long:<entry key>" / "yesterday:<entry key>" — each once per timer.
+TIMER_WARNED_PREF = "timer_warnings_shown"
+
+
 def _render_signed_out() -> None:
     with ui.column().classes("w-full items-center justify-center").style("height: 80vh;"):
         ui.icon("lock", size="xl").classes("text-grey-6")
@@ -167,8 +186,49 @@ async def _setup_spa_shell() -> bool:
     if not app.storage.client.get("timer_indicator_registered", False):
         app.storage.client["timer_indicator_registered"] = True
 
+        # Timers left running (D24, D25): every minute, on every page, the
+        # running timers' pills are redrawn — red past the user's limit — and
+        # each long or past-midnight timer warns once, sticky until dismissed.
+        warned_key = pref_key(core.user_key, TIMER_WARNED_PREF)
+
+        async def _check_running_timers(warn: bool = True, names: list | None = None):
+            try:
+                df = await core.query_engine.function_db("get_running_timer_details")
+            except Exception as ex:
+                core.logger.debug(f"No running-timer check: {ex!r}")
+                if names is not None:
+                    core.nav_bar.set_active_timers(names)
+                return
+            timers = df.to_dict("records")
+            warned = []
+            if warn:
+                try:
+                    warned = list(app.storage.user.get(warned_key) or [])
+                # No browser request behind this call (RuntimeError), or one whose
+                # user storage is gone (NiceGUI asserts): the next minute's check
+                # warns instead.
+                except (RuntimeError, AssertionError):
+                    warn = False
+            # The run is measured from each timer's absolute start, so a tab
+            # whose zone went stale (changed in another tab) agrees with the
+            # rest; dates are read in this tab's zone (src/timers.py).
+            check = check_running_timers(
+                timers, long_timer_hours(core.ui_config.get("time_settings")),
+                clock.now_utc(), core.timezone, warned)
+            core.nav_bar.set_active_timers(
+                [timer_label(t) for t in timers],
+                long=[timer_label(t) for t in timers if int(t["time_id"]) in check.long])
+            if not warn:
+                return
+            for _, message in check.warnings:
+                core.event_bus.notify(message, type_="warning", close_button="Dismiss",
+                                      timeout=0)
+                core.logger.info(message)
+            if list(check.warned) != warned:
+                app.storage.user[warned_key] = list(check.warned)
+
         async def _on_timer_count_changed(count: int = 0, names: list = None, **_):
-            core.nav_bar.set_active_timers(names or [])
+            await _check_running_timers(names=names or [])
 
         core.event_bus.register("active_timer_count_changed", _on_timer_count_changed)
 
@@ -197,6 +257,10 @@ async def _setup_spa_shell() -> bool:
         # Background update check — fires once per process per 24 h. The badge
         # is clickable: it fetches main's changelog (the local one predates the
         # announced version) and shows the sections newer than this install.
+        # Only user 1 gets it (hosted: the owner, whose first sign-in took over
+        # user 1; single-user: the only user): its deploy command is the
+        # owner's to run. Everyone else hears of a new version from the
+        # post-update popup below, once it is deployed.
         async def _check_for_update():
             from ..services.update_checker import (
                 check_for_update,
@@ -227,7 +291,8 @@ async def _setup_spa_shell() -> bool:
             except Exception:
                 pass
 
-        asyncio.create_task(_check_for_update())
+        if core.user_key == LOCAL_USER:
+            asyncio.create_task(_check_for_update())
 
         # Post-update popup — once per install after a version change: show the
         # local changelog sections between the last-seen version and this one.
@@ -256,12 +321,70 @@ async def _setup_spa_shell() -> bool:
 
         asyncio.create_task(_maybe_show_post_update_news())
 
+        # Time-zone notice — when the browser is in another zone than the
+        # user's (users.timezone), offer to switch; "Keep" is remembered for
+        # that browser zone. The browser answers only once it is connected.
+        client = context.client
+        _zone_notice_host = ui.element("div").classes("hidden")
+
+        def _show_zone_notice(browser_zone: str):
+            user_zone = core.timezone.key
+            kept_key = pref_key(core.user_key, ZONE_KEPT_PREF)
+            with _zone_notice_host, ui.dialog().props("seamless position=bottom") as dlg, \
+                    ui.card().classes("rounded-lg"):
+
+                async def _use():
+                    try:
+                        zone = await core.set_timezone(browser_zone)
+                        ui.notify(f"Time zone set to {zone.key} — existing entries keep "
+                                  "their dates", type="positive")
+                    except Exception as ex:
+                        core.logger.error(f"Switching the time zone failed: {ex}")
+                        ui.notify(f"Could not switch the time zone: {ex}", type="negative")
+                    dlg.close()
+
+                def _keep():
+                    kept = list(app.storage.user.get(kept_key) or [])
+                    app.storage.user[kept_key] = [*kept, browser_zone]
+                    dlg.close()
+
+                with ui.row().classes("items-center gap-3 no-wrap"):
+                    ui.icon("schedule", size="sm").classes("text-amber-400")
+                    ui.label(f"Your browser is in {browser_zone}, but your dates follow "
+                             f"{user_zone}.").classes("text-sm")
+                    ui.button(f"Use {browser_zone}", on_click=_use).props(
+                        "color=primary dense no-caps")
+                    ui.button(f"Keep {user_zone}", on_click=_keep).props(
+                        "flat dense no-caps color=grey-5")
+            dlg.on("hide", lambda: dlg.delete())  # shell-lived — don't accumulate
+            dlg.open()
+
+        zone_checked = []  # once per tab — connect handlers run on reconnects too
+
+        async def _check_browser_zone():
+            if zone_checked:
+                return
+            zone_checked.append(True)
+            try:
+                browser_zone = await client.run_javascript(BROWSER_ZONE_JS, timeout=3.0)
+                kept = app.storage.user.get(pref_key(core.user_key, ZONE_KEPT_PREF))
+                offered = await core.query_engine.function_db("get_timezone_names")
+                if clock.offer_browser_zone(core.timezone.key, browser_zone, kept, offered):
+                    _show_zone_notice(browser_zone)
+            except Exception as ex:  # no answer from the browser: no notice
+                core.logger.debug(f"No time-zone check: {ex!r}")
+
+        # On connect, not client.connected(): awaiting that here would send
+        # the page before the shell is built.
+        client.on_connect(_check_browser_zone)
+
         # Tracker-token expiry warning — once per browser per day: a tracker
         # whose token_expires date is within 30 days (or past) raises a toast,
         # so an expiring PAT / API token gets renewed before sync silently
         # starts failing. The date is set on the tracker (Data Input →
         # Trackers); trackers without one are never nagged about.
-        _today_str = str(clock.today_local())
+        _today = clock.today_local(core.timezone)  # the user's "today"
+        _today_str = str(_today)
         if app.storage.user.get(pref_key(core.user_key, "token_expiry_notified")) != _today_str:
 
             async def _check_token_expiry():
@@ -271,7 +394,7 @@ async def _setup_spa_shell() -> bool:
                     df = await core.query_engine.function_db("get_tracker_expiries")
                     notified = False
                     for _, r in df.iterrows():
-                        lvl = token_expiry_level(r["token_expires"])
+                        lvl = token_expiry_level(r["token_expires"], _today)
                         if lvl is None or lvl[0] == "ok":
                             continue
                         level, days = lvl
@@ -304,16 +427,10 @@ async def _setup_spa_shell() -> bool:
 
             asyncio.create_task(_check_token_expiry())
 
-        # Set initial nav-bar state from DB
-        try:
-            result = await core.query_engine.function_db("get_running_timer_names")
-            initial_names = [
-                f"{r['customer_name']} / {r['project_name']}"
-                for _, r in result.iterrows()
-            ] if not result.empty else []
-            core.nav_bar.set_active_timers(initial_names)
-        except Exception:
-            pass
+        # Initial nav-bar state from the DB; the warnings wait for the browser
+        # (the timer's first run, as soon as it connects), then every minute.
+        await _check_running_timers(warn=False)
+        ui.timer(TIMER_CHECK_SECONDS, _check_running_timers)
 
     ui.sub_pages(
         {
@@ -321,7 +438,6 @@ async def _setup_spa_shell() -> bool:
             "/board": board_page,
             "/reports": reports_page,
             "/query_editor": query_editor_page,
-            "/tasks": tasks_page,
             "/notepad": notepad_page,
             "/log": log_page,
             "/info": info_page,
@@ -342,7 +458,7 @@ async def root_page():
 # Direct Access Pages (for refresh support)
 # These allow refreshing on /time, /board, etc. without 404 errors.
 # Every route renders the same SPA shell, which routes to the matching sub-page
-# — registered in a loop instead of nine identical handler functions.
+# — registered in a loop instead of eight identical handler functions.
 # ============================================================================
 
 _SPA_ROUTES = [
@@ -350,7 +466,6 @@ _SPA_ROUTES = [
     "/board",
     "/reports",
     "/query_editor",
-    "/tasks",
     "/notepad",
     "/log",
     "/info",

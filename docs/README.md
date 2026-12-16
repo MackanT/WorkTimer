@@ -8,38 +8,45 @@ Welcome to **WorkTimer** — a locally hosted web application for time tracking 
 
 ### Requirements
 
-- **Python 3.11+** with [`uv`](https://docs.astral.sh/uv/) for running directly, **or**
-- **Docker** for 24/7 operation
+- **Docker** (e.g. Docker Desktop) — WorkTimer runs on a PostgreSQL database, which Docker runs alongside it
+- **Python 3.11+** with [`uv`](https://docs.astral.sh/uv/) only to run the app from source (development)
 
-### Install
+### Install and start
 
 ```powershell
 # 1. Get the code
 git clone https://github.com/MackanT/worktimer
 cd worktimer
 
-# 2. Install uv (first time only — then restart your terminal)
-pip install uv
+# 2. The app's data folder: create it before the first start
+mkdir data-pg
 
-# 3. Sync the dependencies
-uv sync
-```
-
-### Starting the application
-
-**Option A — Direct Python (recommended for development)**
-```powershell
-uv run -m main
-```
-
-**Option B — Docker (recommended for 24/7 operation)**
-```powershell
+# 3. Build and start the database and the app
 docker compose up -d --build
 ```
 
-Both options read `DB_NAME` and `DEBUG_MODE` from a `.env` file in the project root. The app runs fine without one (defaults: `worktimer.db`, port 8080) — to customise, copy `.env.template` to `.env` and edit it; `.env` is gitignored, so each install keeps its own settings.
+Then open **`http://localhost:8080`** in your browser — one user, no login.
 
-Then open **`http://localhost:8080`** in your browser.
+The app in the container runs as uid 1000 and keeps its files in `data-pg/`. `mkdir data-pg` is enough on Windows and macOS, and on Linux when your user is uid 1000 (`id -u`); otherwise create it with `sudo install -d -o 1000 -g 1000 data-pg` instead. A folder the app can't write stops it at start-up, with the `chown` that fixes it (`docker compose logs worktimer-pg`).
+
+The app runs fine without a `.env` file. To customise it (port, network access, passwords), copy `.env.template` to `.env` and edit it; `.env` is gitignored, so each install keeps its own settings.
+
+**From source (development).** The app needs `DATABASE_URL`, the address of its Postgres database: without it, it refuses to start. Use the Docker stack's database, and run the app from source in place of its container:
+
+```powershell
+# Install uv (first time only — then restart your terminal), and the dependencies
+pip install uv
+uv sync
+
+# The database, set up (as above), with the app's container stopped
+docker compose up -d --build
+docker compose stop worktimer-pg
+
+# DATABASE_URL and DATABASE_URL_READONLY in .env (the two lines in .env.template), then
+uv run -m main
+```
+
+From source, the app's files are in `data/` instead of `data-pg/`.
 
 ### First-time setup
 
@@ -61,13 +68,12 @@ WorkTimer has a fixed top navigation bar with the following pages:
 | **Time Tracker** | Start/stop timers and view logged hours |
 | **Data Input** | A dropdown menu — manage customers, trackers, projects and bonuses in dialogs |
 | **Board** | Kanban board + hierarchy view of tracker work items (shown when a tracker is configured) |
-| **Reports** | Time analytics dashboard — tiles, charts, CSV export |
+| **Reports** | Time analytics dashboard — tiles, charts, CSV, and a month as Excel or PDF |
 | **Query Editor** | Write and run SQL against the local database |
-| **Tasks** | Built-in task manager — disabled by default, enable in `config/config_ui.yml` |
 | **Notepad** | Markdown notes organised in a sidebar |
 | **Log** | Real-time application log |
 | **Documentation** | This guide, plus shortcuts, changelog and tracker contacts |
-| **Settings** | Tracker sync/defaults/contacts, tags, theme, and data tools |
+| **Settings** | Tracker sync/defaults/contacts, tags, theme, time zone and data tools |
 
 ---
 
@@ -82,6 +88,8 @@ Track billable hours across customers and projects.
 - **Right-click a customer header** — update the customer, add a project, or disable the customer
 - **Quick-adds** — a dashed *Add customer* card sits at the end of the row; every customer card has an *＋ Add project* button
 - **Edit Order** — drag rows to reorder projects (a light line shows where the drop lands), use the arrows for single steps, or hit the **sort** button on a card to order that customer's projects by the last 60 days of logged time; **Save Order** persists
+- **Timers left running** — a timer running longer than your limit (*Warn after (h)* in *Settings → Data → Time & billing defaults*: 9 hours to start with, 0 = off) turns its nav pill red and warns once, until you dismiss it; a timer still running after midnight gets its own *running since yesterday* warning. Checked every minute, on every page
+- **Your time zone** — "today", the Day/Week/Month spans and the day a new entry belongs to follow the zone in *Settings → Data → Time zone* (Europe/Stockholm to start with). When the browser is in another zone, WorkTimer offers to switch; changing the zone never moves existing entries
 
 ---
 
@@ -90,6 +98,7 @@ Track billable hours across customers and projects.
 A Kanban view of the connected trackers' work items, from the local cache.
 
 - **Customer tabs** switch between connected customers; type chips follow the customer's tracker levels (Azure: Epic/Feature/User Story; Jira: Epic/Story/Sub-task)
+- **Combined** — a checkbox on the Board shows every customer and project on one board, in *To do* and *In progress*; each card's header shows its customer's colour and name. The chips are levels (*Epics*, *Features*…, *Working items*, *Tasks*), and a card dropped in a column gets the first state of that kind in its own project's process
 - **Drag a card** between columns to move it (Azure: board column; Jira: a workflow status transition)
 - **Click a card** to open the full dialog — description (markdown editor + preview), state/assignee/priority, comments, image insert/paste, and an *Open in tracker* link
 - **Create branch** (Azure DevOps) — the branch button in the card dialog creates a git branch in Azure Repos from a source branch's tip and links it to the work item (its Development area); repo, name and source are editable, with a `story/123-title` style suggestion prefilled. The naming is configurable per tracker/type (see Settings), and the add form has an **Auto-create git branch** switch — turning it on reveals the branch-name template and a base-branch dropdown (repo default preselected), and the branch is made right after the item
@@ -108,6 +117,7 @@ A visual analytics dashboard for your tracked time.
 - **Charts** — daily hours trend, hours by project, hours by customer, and top work items, coloured by each customer's colour
 - **Billing rounding** — round the billable tiles/CSV up to an increment, applied *per entry*, *per work item*, *per project* or on the *grand total*; display-only, never written to the database (the default increment comes from *Settings → Data*)
 - **CSV export** — download the current selection for invoicing or further analysis
+- **Export** — a month's customers and projects, all ticked: **Excel** gives one workbook with every entry and a totals sheet per customer and project; **PDF** gives one file per customer to send them (totals per project and the entries — no bonus, invoice number or VAT), several as one zip. Totals stay in each customer's own currency
 
 ---
 
@@ -160,7 +170,7 @@ A full SQL editor for custom data analysis.
 
 A markdown-based notebook with a VS Code-style sidebar.
 
-- Notes are stored as `.md` files under `data/notes/`
+- Notes are stored as `.md` files under `data-pg/notes/` (from source: `data/notes/`)
 - Assign colors, icons, and groups from the right-click menu; a `/` in the group name nests sub-groups ("Customer/Project"), and collapsing a parent hides its subtree
 - **Drag notes** to reorder — drop on another note to insert before it (adopting its group) or on a group header to move into that group; a light line previews the landing spot
 - Click rendered content to switch to split editor + preview mode; press **Escape** to return
@@ -187,7 +197,9 @@ Define tags used to categorise work items — icon + colour per tag, add/edit/de
 
 ### Data
 - **Backup** — list of recent backups, *Backup now*, and a browser download
-- **Time & billing defaults** — global rounding / currency / target settings used by Reports
+- **Import** — a 5.x zip or database, or a WorkTimer backup
+- **Time zone** — the zone your dates follow
+- **Time & billing defaults** — rounding / target settings used by Reports, and *Warn after (h)*, the long-timer limit
 - **About** — version and update status, plus **Report a bug** / **Request a feature** buttons that open a prefilled GitHub issue (app version and run mode filled in; also available from the command palette)
 
 ---
@@ -215,7 +227,7 @@ WorkTimer speaks to **Azure DevOps** and **Jira Cloud** through per-tracker conn
 
 What works on both trackers: board + hierarchy, search, create/update/move work items, comments, image attachments, time-entry linking and comment write-back. Jira specifics: board moves are workflow transitions, status *is* the board column, and markdown converts to native Jira formatting (headings, lists, tables, checkboxes, code, images) in both directions.
 
-**Credentials are encrypted at rest** with a key stored at `data/.pat_key`. The key is deliberately excluded from backups — a backup restored on another machine needs the tokens re-entered.
+**Credentials are encrypted at rest** with a key stored at `data-pg/.pat_key` (from source: `data/.pat_key`). The key is deliberately excluded from backups — a backup restored on another machine needs the tokens re-entered.
 
 Sync schedule (background):
 - **Incremental** — every hour
@@ -229,6 +241,10 @@ Needs Docker (e.g. Docker Desktop). The image builds locally from the cloned
 repo — no registry involved:
 
 ```powershell
+# Once, before the first start: the app's data folder (on Linux, unless
+# you are uid 1000: sudo install -d -o 1000 -g 1000 data-pg)
+mkdir data-pg
+
 # First start, and after every `git pull` (build + run detached)
 docker compose up -d --build
 
@@ -239,9 +255,17 @@ docker compose logs -f
 docker compose down
 ```
 
-The database file is volume-mounted so data persists across restarts and
-rebuilds. See `docker-compose.yml` for the mount path, and the `.env` file
-for the database name.
+Your data persists across restarts and rebuilds: the database in the
+Docker volume `pgdata`, the token key, notes, settings and your own backups
+in `data-pg/`, and a daily backup of the database and those files (not the
+token key) in `backups-pg/`. (`docker compose down -v` would delete the
+volume, and with it the database.)
+
+**Updating an install from before 6.4.0** (5.x, or 6.x on SQLite): copy its
+data out first, then start with `docker compose up -d --build --remove-orphans`
+— the old `worktimer` container would otherwise keep port 8080 — and import
+the data under *Settings → Data → Import*. The steps are in the 6.4.0 entry of
+the [changelog](CHANGELOG.md).
 
 By default the container is only reachable from the machine running it
 (`http://localhost:8080`). WorkTimer has no login, so network access is an
@@ -254,8 +278,9 @@ then read your data and tracker credentials.
 ## Troubleshooting
 
 **App won't start**
+- `docker compose logs worktimer-pg` says why: a data folder it can't write names the folder and the `chown` that fixes it
+- From source: set `DATABASE_URL` (see [From source](#install-and-start)), and verify Python 3.11+ is installed
 - Check port 8080 is not used by another process
-- Verify Python 3.11+ is installed
 
 **Tracker items not appearing**
 - Use **Test connection** on the tracker to verify the credentials
@@ -267,12 +292,12 @@ then read your data and tracker credentials.
 - Run a Full Sync from Settings → Trackers (or Ctrl+K → "Sync trackers")
 
 **Tokens unreadable after restoring a backup**
-- Expected: the encryption key (`data/.pat_key`) never travels with backups — re-enter the credentials on the trackers
+- Expected: the encryption key (`.pat_key` in `data-pg/`) never travels with backups — re-enter the credentials on the trackers
 
 **UI not updating**
 - Hard-refresh the browser: **Ctrl + Shift + R** (F5 is reserved by the app)
 - Check the Log page for errors
 
 **Database errors**
-- Ensure the `data/` directory is writable
+- `docker compose ps` shows whether `postgres` is up and `worktimer-pg` healthy
 - Check the Log page for SQL error details

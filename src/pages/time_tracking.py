@@ -79,7 +79,7 @@ class PageState:
         return float(row.iloc[0][column_name])
 
     def get_currency(self, customer_id: int) -> str:
-        """The customer's currency (SEK on SQLite, which has none)."""
+        """The customer's currency (SEK, the default, until the page data has it)."""
         df = self.ui_data_df
         if df is None or "currency" not in df.columns:
             return "SEK"
@@ -156,9 +156,14 @@ def build_devops_selector(tracker_engine, c_name, git_id, has_git_id):
     first as the recommended picks; everything else follows. A customer
     with several tracker projects picks the project first — the default
     work item's, else the main one — and the list shows its items; the
-    comment then goes to the chosen item, in its project."""
+    comment then goes to the chosen item, in its project.
+
+    No items loaded yet (`df` None, during the user's first sync) lists none."""
     id_checkbox = None
-    all_df = tracker_engine.df[tracker_engine.df["customer_name"] == c_name]
+    df = tracker_engine.df
+    if df is None:
+        df = pd.DataFrame(columns=["customer_name", "id", "state", "display_name"])
+    all_df = df[df["customer_name"] == c_name]
     projects = tracker_engine.projects(c_name)
     project_select = None
     if len(projects) > 1 and "project" in all_df.columns:
@@ -344,9 +349,9 @@ async def time_tracking_page():
         """Background timer - triggers full refresh at midnight for 'Day' view."""
         try:
             while True:
-                # Sleep until the next midnight (hour 0) — same tested helper the
-                # DevOps 2 AM scheduler uses.
-                await asyncio.sleep(_seconds_until_next(0))
+                # Sleep until the user's next midnight (hour 0 in their zone)
+                # — same tested helper the DevOps 2 AM scheduler uses.
+                await asyncio.sleep(_seconds_until_next(0, clock.now_local(core.timezone)))
 
                 if not core._client_alive:
                     return
@@ -354,7 +359,8 @@ async def time_tracking_page():
                 # If still on "Day" view at midnight, refresh to show new day
                 if state.selected_time == "Day":
                     core.logger.info("Midnight refresh: Updating Day view for new date")
-                    date_input.value = helpers.get_range_for("Day")
+                    date_input.value = helpers.get_range_for(
+                        "Day", clock.today_local(core.timezone))
                     await render_time_tracker()
                     core.event_bus.notify("Date changed to new day", type_="info")
                 else:
@@ -396,7 +402,8 @@ async def time_tracking_page():
     async def on_radio_time_change(e):
         """Update date range when time span radio changes."""
         state.selected_time = selected_time.value
-        range_str = helpers.get_range_for(state.selected_time)
+        today = clock.today_local(core.timezone)  # the user's date
+        range_str = helpers.get_range_for(state.selected_time, today)
 
         # "All-Time" starts at the first recorded entry instead of the
         # hardcoded 2000-01-01 fallback in get_range_for.
@@ -404,7 +411,7 @@ async def time_tracking_page():
             min_df = await core.query_engine.function_db("get_first_entry_date")
             min_date = min_df.iloc[0]["min_date"] if not min_df.empty else None
             if min_date:
-                range_str = f"{min_date} - {clock.now_local().date()}"
+                range_str = f"{min_date} - {today}"
 
         date_input.value = range_str
         asyncio.create_task(update_time_tracker())
@@ -543,7 +550,7 @@ async def time_tracking_page():
             "get_running_timer_start", customer_id, project_id
         )
         start_str = str(running.iloc[0]["start_time"]) if not running.empty else None
-        now_dt = clock.now_local()
+        now_dt = clock.now_local(core.timezone)
         dt_local_fmt = "%Y-%m-%d %H:%M"
         db_fmt = "%Y-%m-%d %H:%M:%S"
 
@@ -597,7 +604,7 @@ async def time_tracking_page():
             def _toggle_end():
                 _end_shown["v"] = not _end_shown["v"]
                 if _end_shown["v"]:
-                    end_input.value = clock.now_local().strftime(dt_local_fmt)
+                    end_input.value = clock.now_local(core.timezone).strftime(dt_local_fmt)
                 end_input.set_visibility(_end_shown["v"])
                 _update_end_hint()
 
@@ -653,7 +660,8 @@ async def time_tracking_page():
                 # Default (field hidden) → None, so the DB stamps the stop time at
                 # the moment of saving. A manual value is used only when revealed.
                 if _end_shown["v"]:
-                    end_val = end_input.value or clock.now_local().strftime(dt_local_fmt)
+                    end_val = (end_input.value
+                               or clock.now_local(core.timezone).strftime(dt_local_fmt))
                     if start_str:
                         try:
                             if (
@@ -817,7 +825,7 @@ async def time_tracking_page():
         has_git_id = git_id is not None and git_id > 0
         has_devops = core.tracker_engine.has_customer_connection(c_name) if core.tracker_engine else False
 
-        now = clock.now_local()
+        now = clock.now_local(core.timezone)
         one_hour_ago = now - timedelta(hours=1)
         dt_fmt = "%Y-%m-%d %H:%M"
 
@@ -900,7 +908,7 @@ async def time_tracking_page():
         c_name = df.iloc[0]["customer_name"] if not df.empty else "Unknown"
         p_name = df.iloc[0]["project_name"] if not df.empty else "Unknown"
 
-        now = clock.now_local()
+        now = clock.now_local(core.timezone)
         dt_fmt = "%Y-%m-%d %H:%M"
 
         _manual_start_card.clear()
@@ -944,7 +952,7 @@ async def time_tracking_page():
         with inline edit (start/end/comment) and delete."""
         start_date, end_date = helpers.parse_date_range(date_input.value)
         if not (start_date and end_date):
-            today = clock.now_local().strftime("%Y%m%d")
+            today = clock.now_local(core.timezone).strftime("%Y%m%d")
             start_date = end_date = today
 
         info = await core.query_engine.function_db(
@@ -1075,7 +1083,7 @@ async def time_tracking_page():
         start_date, end_date = helpers.parse_date_range(date_range_str)
 
         if not start_date or not end_date:
-            today = clock.now_local().strftime("%Y%m%d")
+            today = clock.now_local(core.timezone).strftime("%Y%m%d")
             start_date = end_date = today
 
         return await core.query_engine.function_db(
@@ -1599,7 +1607,8 @@ async def time_tracking_page():
     # ========================================================================
 
     # Wire up event handlers
-    date_input.value = helpers.get_range_for(selected_time.value)
+    date_input.value = helpers.get_range_for(selected_time.value,
+                                             clock.today_local(core.timezone))
     selected_time.on("update:model-value", on_radio_time_change)
 
     ## DEBUG: Uncomment to add red outline to all elements for layout debugging

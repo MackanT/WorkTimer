@@ -5,19 +5,26 @@ v2 — Live mode:
   Drag-and-drop writes to the local DB and calls the Azure DevOps API.
   Card click opens the full update form in a dialog.
   The + button opens the full add form in a dialog.
+
+Combined (6.4.0, D30/D31): one board of every customer's and project's open
+items, its columns the state categories To do / In progress; a drop gives a
+card the first state of that category in its own project's process. Its chips
+are levels (D37): Epics, Features… by name across processes, "Working items"
+(each project's working level) and "Tasks"; each card names its type.
 """
 
 import asyncio
 import math
 import pandas as pd
 from nicegui import app, context, ui
-from ..core.app import AppCore
+from ..core.app import AppCore, get_tracker_engine
 from ..user_paths import pref_key
 from .. import helpers
 from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
 from ..ui.work_item_forms import open_add_work_item_dialog, open_work_item_dialog
-from ..trackers.base import DEFAULT_TYPE_HIERARCHY
-from ..trackers.process import REMOVED, categories, is_closed, is_open
+from ..trackers.base import DEFAULT_TYPE_HIERARCHY, board_key
+from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, REMOVED, WORKING_LEVEL, categories,
+                                category_of, combined_column, is_closed, is_open)
 from .hierarchy import create_hierarchy_view
 
 
@@ -68,6 +75,8 @@ async def board_page():
     PRIORITY_LABELS = {int(k): v for k, v in _pl_raw.items()} if _pl_raw else {1: "Critical", 2: "High", 3: "Medium", 4: "Low"}
     DONE_COLUMN_LIMIT = int(_bsettings.get("done_column_limit", 10))
     DONE_TOKENS = {"done", "closed", "resolved", "completed"}
+    # The combined board's drop targets: its columns, and the Done zone.
+    COMBINED_TARGETS = {**COMBINED_COLUMNS, "Done": COMPLETED}
 
     def _work_item_types(cust: str | None = None, project: str | None = None) -> tuple:
         """This board's work-item types, leaf-first (chips/tab order), the task
@@ -91,6 +100,10 @@ async def board_page():
         "type": _work_item_types()[0],
         "search": "",
         "include_done": bool(app.storage.user.get(pref_key(core.user_key, "board_include_done"), False)),
+        "combined": bool(app.storage.user.get(pref_key(core.user_key, "board_combined"), False)),
+        # The combined board's level chip (its chips are levels, not types).
+        "level": app.storage.user.get(pref_key(core.user_key, "board_combined_level"),
+                                      WORKING_LEVEL),
     }
     known_cols: dict = {}  # (board, type) -> ordered list; never shrinks
     open_kids: set = set()  # (customer, id) of cards whose children are listed
@@ -132,9 +145,47 @@ async def board_page():
                                  on_add=lambda wtype, parent: _open_add_dialog(
                                      preset_type=wtype, preset_parent=parent))
 
+    def _combined_levels() -> tuple:
+        """The combined board's chips: every board's levels, root → leaf
+        (TrackerEngine.combined_levels)."""
+        return DO.combined_levels() if DO is not None else (WORKING_LEVEL,)
+
+    def _level() -> str:
+        """The combined board's chosen level — "Working items" where the
+        remembered one is no board's any more."""
+        level = filter_state["level"]
+        return level if level in _combined_levels() else WORKING_LEVEL
+
+    def _row_scope(row: dict) -> tuple[str, str | None]:
+        """A card's (customer, tracker project) — None for an item cached
+        without one."""
+        project = row.get("project")
+        return (str(row.get("customer_name") or ""),
+                project if isinstance(project, str) and project else None)
+
+    def _board_label(row: dict) -> str:
+        """A card's board on the combined board: its customer — and its
+        project, where the customer has several (as the tabs name them)."""
+        customer, project = _row_scope(row)
+        projects = DO.projects(customer) if DO is not None else []
+        if len(projects) > 1:
+            return board_key(customer, project or projects[0])
+        return customer
+
     def _columns_cache():
         """This user's engine's board-column cache (empty until trackers are up)."""
         return core.tracker_engine.columns_cache if core.tracker_engine is not None else {}
+
+    def _engine():
+        """The user's tracker engine as it is now — it may have connected
+        after this page was built (DO is then None)."""
+        return get_tracker_engine(core.user_key) or core.tracker_engine
+
+    def _first_sync_running() -> bool:
+        """The user's first tracker sync runs and nothing is cached yet: the
+        board says "Syncing…" rather than looking empty or unconfigured."""
+        eng = _engine()
+        return bool(eng is not None and getattr(eng, "syncing", False) and eng.df is None)
 
     # Seed known_cols from the ADO column cache (pre-loaded at startup).
     # Without this, the first render derives order from df insertion order which is arbitrary.
@@ -231,15 +282,19 @@ async def board_page():
         Done-token columns (Done/Closed/Resolved/Completed) are excluded entirely —
         they have no space-consuming column of their own. Instead they're surfaced
         through the persistent Done drop-zone (see render_done_zone / _done_items).
+        Combined: every board's items, in To do / In progress (_combined_data).
         """
         if DO is None or DO.df is None:
             return {}
         board = filter_state["board"]
         wtype = filter_state["type"]
 
-        base_mask = DO.df["type"] == wtype
-        if board:
-            base_mask &= _in_board(board)
+        if filter_state["combined"]:
+            base_mask = DO.item_levels(DO.df) == _level()
+        else:
+            base_mask = DO.df["type"] == wtype
+            if board:
+                base_mask &= _in_board(board)
 
         # Free-text search across each card's visible fields (title, assignee,
         # state, board column, and #id) — case-insensitive substring match.
@@ -284,6 +339,9 @@ async def board_page():
                 haystack = haystack + " " + DO.df["parent_id"].map(_ancestor_text)
             base_mask &= haystack.str.lower().str.contains(query, regex=False, na=False)
 
+        if filter_state["combined"]:
+            return _combined_data(base_mask, bool(filter_state.get("include_done")) and bool(query))
+
         ordered_cols_all = _column_order(board, wtype)
         done_cols = {c for c in ordered_cols_all if _col_norm(c) in DONE_TOKENS}
 
@@ -312,6 +370,42 @@ async def board_page():
 
         return data
 
+    def _combined_data(mask, show_done: bool) -> dict[str, list[dict]]:
+        """The combined board: the rows of `mask` that are open, in To do / In
+        progress by their state category (TrackerEngine.combined_columns) —
+        finished ones in a Done column only with "Incl. done" and a search,
+        as on a tab's board."""
+        columns = DO.combined_columns(DO.df)
+        if show_done:
+            finished = pd.Series([c == COMPLETED for c in categories(DO.df)],
+                                 index=DO.df.index, dtype=bool)
+            columns = columns.mask(finished, "Done")
+        else:
+            mask = mask & ~DO.df["state"].isin(TERMINAL_STATES)
+        mask = mask & columns.notna()
+        data: dict[str, list[dict]] = {c: [] for c in COMBINED_COLUMNS}
+        if show_done:
+            data["Done"] = []
+        for (_, row), col in zip(DO.df[mask].iterrows(), columns[mask]):
+            data.setdefault(col, []).append(row.to_dict())
+        return data
+
+    def _recent_done(done_df) -> tuple[list[dict], int]:
+        """(the DONE_COLUMN_LIMIT most recently changed of `done_df`, how many)."""
+        total = len(done_df)
+        if "changed_date" in done_df.columns:
+            done_df = done_df.sort_values("changed_date", ascending=False)
+        return [row.to_dict() for _, row in done_df.head(DONE_COLUMN_LIMIT).iterrows()], total
+
+    def _combined_done_items(level: str) -> tuple[list[dict], int]:
+        """The combined Done zone's items: every board's finished items on the
+        level (state category Completed)."""
+        if DO is None or DO.df is None:
+            return [], 0
+        finished = pd.Series([c == COMPLETED for c in categories(DO.df)],
+                             index=DO.df.index, dtype=bool)
+        return _recent_done(DO.df[(DO.item_levels(DO.df) == level) & finished])
+
     def _done_target_column(board: str, wtype: str) -> str | None:
         """The canonical Done-token column name to drop items onto, if any."""
         if not board:
@@ -333,12 +427,7 @@ async def board_page():
         done_mask = base_mask & DO.df[_column_field(board, wtype)].apply(
             lambda v: _col_norm(v) in DONE_TOKENS
         )
-        done_df = DO.df[done_mask]
-        total = len(done_df)
-        if "changed_date" in done_df.columns:
-            done_df = done_df.sort_values("changed_date", ascending=False)
-        recent = [row.to_dict() for _, row in done_df.head(DONE_COLUMN_LIMIT).iterrows()]
-        return recent, total
+        return _recent_done(DO.df[done_mask])
 
     async def _reload_board_data(show_notify: bool = False, notify_msg: str = ""):
         if DO is None:
@@ -355,9 +444,10 @@ async def board_page():
 
     # ── move logic (shared by drag-drop and click-to-edit) ────────────────────
     async def _do_move(item_id: int, title: str, customer: str, source_col: str, target_col: str,
-                       by_state: bool = False):
-        """Persist a column change — a state change on the task level: local
-        DB write → ADO API call → df reload."""
+                       by_state: bool = False, category: str | None = None):
+        """Persist a column change — a state change on the task level and on
+        the combined board (`category`: the new state's): local DB write →
+        ADO API call → df reload."""
         if DO is None:
             return
 
@@ -402,6 +492,8 @@ async def board_page():
             row_mask = (DO.df["id"] == item_id) & (DO.df["customer_name"] == customer)
             for field, value in local.items():
                 DO.df.loc[row_mask, field] = value
+            if category is not None and "state_category" in DO.df.columns:
+                DO.df.loc[row_mask, "state_category"] = category
         await _reload_board_data(show_notify=False)
 
     # ── drag handlers ──────────────────────────────────────────────────────────
@@ -413,6 +505,9 @@ async def board_page():
 
     async def _handle_drop(target_col: str, col_el):
         col_el.classes(remove="wt-board-col-hover")
+        if filter_state["combined"]:
+            await _handle_combined_drop(target_col)
+            return
         card_data = drag_state.get("card")
         if not card_data:
             return
@@ -436,6 +531,38 @@ async def board_page():
         await _do_move(item_id, title, customer, source_col, target_col, by_state)
         render_board.refresh()
 
+    async def _handle_combined_drop(target_col: str):
+        """A drop on the combined board: the first state of the column's
+        category for the card's type in its own project's process
+        (TrackerEngine.first_state), moved as any state drop."""
+        card_data = drag_state.get("card")
+        drag_state["card"] = None
+        category = COMBINED_TARGETS.get(target_col)
+        if not card_data or DO is None or category is None:
+            return
+        source_col = str(card_data.get("state") or "")
+        if combined_column(source_col, category_of(source_col, card_data.get("state_category"))) == target_col:
+            return
+        item_id = int(card_data.get("id", 0))
+        customer, project = _row_scope(card_data)
+        wtype = str(card_data.get("type") or "")
+        target_state = await asyncio.to_thread(DO.first_state, customer, project, wtype, category)
+        if not target_state:
+            ui.notify(f"#{item_id}: its process has no {target_col} state for a {wtype}",
+                      type="warning", position="bottom-right")
+            return
+        if target_state == source_col:
+            return
+        ui.notify(
+            f"#{item_id}: {source_col} → {target_state}",
+            type="info",
+            position="bottom-right",
+            timeout=3000,
+        )
+        await _do_move(item_id, str(card_data.get("title") or ""), customer, source_col,
+                       target_state, by_state=True, category=category)
+        render_board.refresh()
+
     # ── click-to-edit dialog (full update form) ──────────────────────────────────
     async def _on_card_click(row: dict):
         """Open the full DevOps update dialog for the clicked card."""
@@ -449,10 +576,12 @@ async def board_page():
 
     # ── add-item dialog (shared, page-independent — see work_item_forms) ─────────
     async def _open_add_dialog(preset_type: str | None = None,
-                               preset_parent: str | None = None):
+                               preset_parent: str | None = None,
+                               scope: tuple | None = None):
         """Open the shared add form seeded with the board's current customer /
         type. `preset_type`/`preset_parent` come from the hierarchy's ＋ button
-        (add a child under the focused node)."""
+        (add a child under the focused node); `scope` (customer, project)
+        from a card's ＋ on the combined board."""
 
         async def _after():
             await _reload_board_data(show_notify=False)
@@ -461,36 +590,41 @@ async def board_page():
             if view_state["view"] == "hierarchy":
                 await hier.refresh()
 
+        customer, project = scope or (filter_state.get("customer"), filter_state.get("project"))
         await open_add_work_item_dialog(
             core,
-            preset_customer=filter_state.get("customer"),
-            preset_project=filter_state.get("project"),
+            preset_customer=customer,
+            preset_project=project,
             preset_type=preset_type or filter_state.get("type", "User Story"),
             preset_parent=preset_parent,
             on_success=_after,
         )
 
     # ── children under a card ─────────────────────────────────────────────────
-    def _open_children() -> dict[int, list[dict]]:
-        """{parent id: its open children} among the tab's customer's items —
-        not started or in progress, never Resolved (the stop dialog's rule)."""
+    def _open_children() -> dict[tuple, list[dict]]:
+        """{(customer, parent id): its open children} among the tab's
+        customer's items (every customer's, combined) — not started or in
+        progress, never Resolved (the stop dialog's rule)."""
         if DO is None or DO.df is None or DO.df.empty or "parent_id" not in DO.df.columns:
             return {}
-        sub = DO.df[DO.df["customer_name"] == filter_state["customer"]]
+        sub = (DO.df if filter_state["combined"]
+               else DO.df[DO.df["customer_name"] == filter_state["customer"]])
         sub = sub[[is_open(st, c) for st, c in zip(sub["state"], categories(sub))]]
-        kids: dict[int, list[dict]] = {}
+        kids: dict[tuple, list[dict]] = {}
         for _, r in sub.sort_values("id").iterrows():
             pid = r.get("parent_id")
             if pid is not None and not (isinstance(pid, float) and math.isnan(pid)):
-                kids.setdefault(int(pid), []).append(r.to_dict())
+                kids.setdefault((str(r.get("customer_name") or ""), int(pid)), []).append(
+                    r.to_dict())
         return kids
 
-    def _child_level(wtype: str) -> tuple[str, str] | None:
-        """The level below `wtype` in the tab's project: (its name, its
-        default type) — None on the lowest level."""
+    def _child_level(wtype: str, scope: tuple | None = None) -> tuple[str, str] | None:
+        """The level below `wtype` in the tab's project — `scope`'s (customer,
+        project) where given: (its name, its default type) — None on the
+        lowest level."""
         if DO is None:
             return None
-        customer, project = filter_state["customer"], filter_state["project"]
+        customer, project = scope or (filter_state["customer"], filter_state["project"])
         process = DO.process(customer, project)
         if process is not None:
             levels = [(lv.name, lv.types) for lv in process.levels]
@@ -515,6 +649,7 @@ async def board_page():
             preset_type=child_type,
             preset_parent=str(row.get("display_name")
                               or f"{row.get('type')}: {int(row.get('id', 0))} - {row.get('title')}"),
+            scope=_row_scope(row) if filter_state["combined"] else None,
         )
 
     def _render_children(key, kids: list[dict], level: tuple[str, str]):
@@ -546,8 +681,9 @@ async def board_page():
 
     # ── card renderer ──────────────────────────────────────────────────────────
     def _render_card(row: dict, kids: dict | None = None):
-        """One card; `kids` (the open children by parent) adds its list and
-        its ＋ — left out where cards are only shown (the Done popup)."""
+        """One card; `kids` (the open children by customer and parent) adds
+        its list and its ＋ — left out where cards are only shown (the Done
+        popup)."""
         item_id = int(row.get("id", 0))
         title = str(row.get("title") or "Untitled")
         priority = row.get("priority")
@@ -569,7 +705,8 @@ async def board_page():
             parent_label = ""
 
         # Tint each card's left edge with the customer's indicator colour.
-        _ccolor = cust_colors.get(str(row.get("customer_name") or ""))
+        customer = str(row.get("customer_name") or "")
+        _ccolor = cust_colors.get(customer)
         _card_style = "padding: 0.5rem 0.65rem;"
         if _ccolor:
             _card_style += f" border-left: 3px solid {_ccolor};"
@@ -588,6 +725,20 @@ async def board_page():
                 return handler
             card.on("click", _make_card_click(row))
 
+            if filter_state["combined"]:
+                # Its customer's colour and name — cards of every board meet here.
+                with ui.row().classes("items-center gap-1.5 w-full no-wrap"):
+                    if _ccolor:
+                        ui.element("div").style(
+                            f"width:9px; height:9px; border-radius:50%;"
+                            f" flex:0 0 auto; background:{_ccolor};"
+                        )
+                    ui.label(_board_label(row)).classes("text-xs font-semibold truncate")
+                    ui.space()
+                    # Its type — a level's chip holds several (User Story, Issue…).
+                    ui.label(str(row.get("type") or "")).classes(
+                        f"text-xs text-{muted} shrink-0")
+
             with ui.row().classes("items-center gap-1 w-full no-wrap"):
                 if priority:
                     ui.icon("circle", size="12px").classes(f"text-{p_color} shrink-0").tooltip(
@@ -598,7 +749,9 @@ async def board_page():
                 # Show a "Done" chip only when the item is in the done sub-state
                 if board_column_done:
                     ui.badge("✓ Done").props("color=positive rounded").classes("text-xs shrink-0")
-                level = _child_level(str(row.get("type"))) if kids is not None else None
+                level = (_child_level(str(row.get("type")),
+                                      _row_scope(row) if filter_state["combined"] else None)
+                         if kids is not None else None)
                 if level is not None:
                     async def _on_add_child(e, r=row, t=level[1]):
                         await _add_child(r, t)
@@ -617,9 +770,8 @@ async def board_page():
                     )
             if assigned:
                 ui.label(f"👤 {assigned}").classes(f"text-xs text-{muted}").style("margin-top:3px;")
-            if level is not None and kids.get(item_id):
-                _render_children((str(row.get("customer_name") or ""), item_id),
-                                 kids[item_id], level)
+            if level is not None and kids.get((customer, item_id)):
+                _render_children((customer, item_id), kids[(customer, item_id)], level)
 
     parent_label_cache: dict[int, str] = {}
 
@@ -659,6 +811,15 @@ async def board_page():
                         ui.separator().classes(helpers.UI_STYLES.get_layout_classes("divider_row"))
                         for _ in range(3):
                             ui.skeleton("rect", width="100%", height="72px")
+            return
+
+        if _first_sync_running():
+            with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
+                ui.spinner(size="xl").classes(f"text-{muted}")
+                ui.label("Syncing…").classes(f"text-{muted} mt-2")
+                ui.label(
+                    "Your work items show here once the first sync with your tracker is done."
+                ).classes(f"text-xs text-{muted}")
             return
 
         if not cust:
@@ -745,8 +906,13 @@ async def board_page():
     def render_done_zone():
         board = filter_state["board"]
         wtype = filter_state["type"]
-        target_col = _done_target_column(board, wtype)
-        recent, total = _done_items(board, wtype) if target_col else ([], 0)
+        if filter_state["combined"]:
+            # Every board's finished items; a drop sets its first Completed state.
+            target_col = "Done" if DO is not None else None
+            recent, total = _combined_done_items(_level())
+        else:
+            target_col = _done_target_column(board, wtype)
+            recent, total = _done_items(board, wtype) if target_col else ([], 0)
 
         with (
             ui.card()
@@ -787,8 +953,20 @@ async def board_page():
         render_done_zone.refresh()
         render_type_chips.refresh()
 
+    async def _on_level_chip_click(level: str):
+        filter_state["level"] = level
+        app.storage.user[pref_key(core.user_key, "board_combined_level")] = level
+        render_board.refresh()
+        render_done_zone.refresh()
+        render_type_chips.refresh()
+
     @ui.refreshable
     def render_type_chips():
+        if filter_state["combined"]:
+            # Levels, not types: one chip shows that level for every customer.
+            segmented_chips(core.theme, [(lv, lv) for lv in _combined_levels()], _level(),
+                            _on_level_chip_click)
+            return
         segmented_chips(
             core.theme,
             [(t, t) for t in _work_item_types(filter_state["customer"], filter_state["project"])],
@@ -810,6 +988,34 @@ async def board_page():
             show_notify=True, notify_msg="Board refreshed from local cache"
         )
 
+    # ── combined board (every customer's and project's items on one board) ──
+    combined_ui: dict = {"box": None, "scope": []}  # the checkbox; the tabs / board name
+
+    def _apply_combined_ui():
+        """The checkbox shows on the Board view; the customer tabs hide while
+        the board is combined (the Hierarchy still picks a customer)."""
+        board_view = view_state["view"] == "board"
+        if combined_ui["box"] is not None:
+            combined_ui["box"].set_visibility(board_view)
+        for el in combined_ui["scope"]:
+            el.set_visibility(not (board_view and filter_state["combined"]))
+
+    def _on_combined(e):
+        # The tab's type stays as it was: the combined board picks a level.
+        filter_state["combined"] = bool(e.value)
+        app.storage.user[pref_key(core.user_key, "board_combined")] = filter_state["combined"]
+        _apply_combined_ui()
+        render_view_controls.refresh()  # the chips, and their group's label: Level / Type
+        render_board.refresh()
+        render_done_zone.refresh()
+
+    def _combined_checkbox():
+        combined_ui["box"] = ui.checkbox(
+            "Combined", value=filter_state["combined"], on_change=_on_combined,
+        ).props("dense").classes("shrink-0").tooltip(
+            "Every customer and project on one board, in To do and In progress"
+        )
+
     # ── view toggle (Board / Hierarchy) ────────────────────────────────────────
     def _on_view_change(value):
         if value == view_state["view"]:
@@ -818,6 +1024,7 @@ async def board_page():
         app.storage.user[pref_key(core.user_key, "devops_view")] = value
         if value == "hierarchy":
             hier.set_customer(filter_state["customer"])
+        _apply_combined_ui()
         render_view_toggle.refresh()
         render_view_controls.refresh()
         render_view_actions.refresh()
@@ -835,7 +1042,9 @@ async def board_page():
     @ui.refreshable
     def render_view_controls():
         if view_state["view"] == "board":
-            with toolbar_group(core.theme, "Type", divider_after=True):
+            # The combined board's chips are levels (D37), a tab's are types.
+            with toolbar_group(core.theme, "Level" if filter_state["combined"] else "Type",
+                               divider_after=True):
                 render_type_chips()
             with toolbar_group(core.theme, "Search", divider_after=False):
                 search_input = ui.input(
@@ -912,6 +1121,7 @@ async def board_page():
 
         if len(board_names) > 1:
             with toolbar_group(core.theme, "Customer", divider_after=True):
+                _combined_checkbox()
                 with (
                     ui.tabs(value=filter_state["board"])
                     .props(
@@ -930,6 +1140,7 @@ async def board_page():
                                         f" flex:0 0 auto; background:{cust_colors[c]};"
                                     )
                                 ui.label(b)
+                combined_ui["scope"].append(cust_tabs)
 
                 async def _on_customer_change(e):
                     filter_state["board"] = e.value
@@ -952,7 +1163,9 @@ async def board_page():
                 cust_tabs.on_value_change(_on_customer_change)
         elif board_names:
             with toolbar_group(core.theme, "Customer", divider_after=True):
-                ui.label(board_names[0]).classes("text-white text-sm shrink-0")
+                _combined_checkbox()
+                combined_ui["scope"].append(
+                    ui.label(board_names[0]).classes("text-white text-sm shrink-0"))
 
         with toolbar_group(core.theme, "View", divider_after=True):
             render_view_toggle()
@@ -963,26 +1176,35 @@ async def board_page():
 
         render_view_actions()
 
+    _apply_combined_ui()
+
     # Reload the board when a DevOps sync completes elsewhere (settings page
     # emits "devops_refreshed" after manual syncs; the background tracker
-    # init emits it when the connections land).
+    # init emits it when the connections land and when the first sync ends).
     page_client = context.client
+    # Built before the user's items were loaded — no engine yet, or its first
+    # sync still running with nothing cached: the tabs come from the items.
+    built_without_items = DO is None or DO.df is None or not board_names
 
     def _on_devops_refreshed(**_):
-        # Page built BEFORE the background init finished (engine/df missing)?
         # The customer tabs and closures can't be rebuilt by a soft refresh —
         # reload this page once, now that data exists (the automatic version
         # of the manual F5 that used to be needed).
-        eng = core.tracker_engine
-        if (DO is None or not board_names) and eng is not None:
-            if eng.df is not None and not eng.df.empty:
-                try:
-                    if board_container.id in page_client.elements:
-                        with page_client:
-                            ui.navigate.reload()
-                except Exception:
-                    pass  # page gone or client disconnected — nothing to do
-                return
+        eng = _engine()
+        if built_without_items and eng is not None and eng.df is not None and not eng.df.empty:
+            try:
+                if board_container.id in page_client.elements:
+                    with page_client:
+                        ui.navigate.reload()
+            except Exception:
+                pass  # page gone or client disconnected — nothing to do
+            return
+        if DO is None:
+            # No engine when built — nothing to reload; redraw, so "Syncing…"
+            # (or the empty state) shows as things now stand.
+            if board_container.id in page_client.elements:
+                render_board.refresh()
+            return
         asyncio.create_task(_reload_board_data(show_notify=False))
 
     core.event_bus.register_unique(

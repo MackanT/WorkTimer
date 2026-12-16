@@ -28,7 +28,7 @@ _STAGED_IMAGES: dict = {}  # token -> (filename, bytes, monotonic timestamp, use
 _STAGED_URL_RE = _re.compile(r"/staged_image/([0-9a-f]{32})")
 
 
-STAGED_MAX_BYTES = 10 * 1024 * 1024  # per image
+STAGED_MAX_BYTES = 10 * 1024 * 1024  # per image, staged or uploaded (/upload_devops_image)
 STAGED_MAX_PER_USER = 30
 
 
@@ -117,7 +117,11 @@ async def upload_devops_image(request: Request, file: UploadFile = File(...)):
         return {"error": "Missing customer"}
     # Item-scoped stores (Jira) attach to the work item being edited.
     work_item_id = form.get("work_item_id")
-    content = await file.read()
+    # One byte past the cap tells a too-large image apart without reading
+    # (or holding) the rest of it — staged or sent on, the same limit.
+    content = await file.read(STAGED_MAX_BYTES + 1)
+    if len(content) > STAGED_MAX_BYTES:
+        return {"error": "Image too large (10 MB at most)"}
     # Add-form paste for an item-scoped store: no item exists yet — stage
     # the bytes; add_work_item uploads them right after the create.
     if form.get("stage") and not work_item_id:
@@ -1199,6 +1203,7 @@ async def render_devops_form(
                         label=field.get("label", fname),
                         initial_value=field.get("default"),
                         field_config=field,
+                        zone=core.timezone,
                     )
                     widgets[fname] = dw
                     parent_map[fname] = dw
@@ -1232,6 +1237,7 @@ async def render_devops_form(
                             label=field.get("label", field_name),
                             initial_value=field.get("default"),
                             field_config=field,
+                            zone=core.timezone,  # {today}, date defaults: the user's (D39)
                         )
                         dw.widget.classes(helpers.UI_STYLES.get_widget_width(field.get("size", default_size)))
                         widgets[field_name] = dw
@@ -1252,7 +1258,7 @@ async def render_devops_form(
                 roles.add("@working")
             return roles
 
-        helpers.setup_template_handling(widgets)
+        helpers.setup_template_handling(widgets, core.timezone)  # {{today}}: the user's
         _setup_conditional_visibility(widgets, fields_by_name, hidden, _type_roles)
         item_handlers_setup = WorkItemHandlers(
             core.tracker_engine, core.logger,

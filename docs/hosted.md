@@ -112,8 +112,8 @@ on, and **Binding Cookie** on. Add only login methods that verify the email
 - The SSH tunnel (`http://localhost:18080`) now shows "Not signed in" — use
   the domain. Single-user mode can't come back on this database: a
   single-user start refuses it once people have signed in.
-- **When something is off:** `docker compose --profile postgres --profile hosted
-  logs cloudflared` shows the tunnel; the app's log (`… logs worktimer-pg`)
+- **When something is off:** `docker compose --profile hosted logs
+  cloudflared` shows the tunnel; the app's log (`… logs worktimer-pg`)
   says why a page was refused ("no valid sign-in: …" — typically a wrong
   `CF_ACCESS_AUD` or team domain).
 

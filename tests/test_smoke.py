@@ -16,7 +16,6 @@ def test_all_page_modules_import():
         query_editor_page,
         root_page,
         settings_page,
-        tasks_page,
         time_tracking_page,
     )
 

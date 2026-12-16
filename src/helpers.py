@@ -13,7 +13,7 @@ were dead fallback paths.
 """
 
 import re
-from datetime import date, timedelta
+from datetime import date, timedelta, tzinfo
 from . import clock
 
 import numpy as np
@@ -32,17 +32,17 @@ from .markdown_utils import (  # noqa: F401
 # ===== DATE & TIME UTILITIES =====
 
 
-def get_range_for(option: str) -> str:
+def get_range_for(option: str, today: date) -> str:
     """Get date range string for a given time period option.
 
     Args:
         option: Time period option ("Day", "Week", "Month", "Year", "All-Time")
+        today: the user's date — the caller reads it in the user's zone,
+            clock.today_local(core.timezone) (spec D38)
 
     Returns:
         Formatted date range string "start - end"
     """
-    today = clock.today_local()
-
     if option == "Day":
         return f"{today} - {today}"
 
@@ -97,8 +97,9 @@ def parse_date_range(date_range_str: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def token_expiry_level(expires, today: date | None = None):
-    """Classify a tracker token's expiry date for the startup warning.
+def token_expiry_level(expires, today: date):
+    """Classify a tracker token's expiry date for the startup warning, as of
+    `today` (the user's date, from the caller).
 
     Returns (level, days_left) where level is "expired" (past), "critical"
     (≤ 7 days), "warning" (≤ 30 days) or "ok" — or None when the value
@@ -108,7 +109,7 @@ def token_expiry_level(expires, today: date | None = None):
         exp = date.fromisoformat(str(expires).strip()[:10])
     except (ValueError, TypeError):
         return None
-    days = (exp - (today or clock.today_local())).days
+    days = (exp - today).days
     if days < 0:
         return ("expired", days)
     if days <= 7:
@@ -222,7 +223,7 @@ def extract_table_name(query_text: str) -> str:
 def extract_id_from_text(
     text: str, pattern: str = r":\s*(\d+)\s*-", group: int = 1
 ) -> int | None:
-    """
+    r"""
     Extract numeric ID from text using a regex pattern.
 
     Generic utility for extracting IDs from formatted strings like:
@@ -335,12 +336,13 @@ def _canon_placeholder(name: str) -> str:
     return _TEMPLATE_ALIASES.get(name, name)
 
 
-def fill_template(template: str, values: dict) -> str:
+def fill_template(template: str, values: dict, zone: tzinfo) -> str:
     """Replace {{field}} placeholders (and the legacy single-brace {today} /
-    {field} forms) with values. 'today' is always available; an UNKNOWN
-    {{placeholder}} stays literal, so a typo is visible instead of silently
-    vanishing."""
-    vals = {"today": str(clock.today_local())}
+    {field} forms) with values. 'today' is always available — the date in
+    `zone`, the user's (core.timezone; required, so no caller falls back to
+    the server's date, spec D23, D39); an UNKNOWN {{placeholder}} stays
+    literal, so a typo is visible instead of silently vanishing."""
+    vals = {"today": str(clock.today_local(zone))}
     for k, v in (values or {}).items():
         vals[k] = "" if v is None else str(v)
 
@@ -362,7 +364,8 @@ def template_has_field(template: str, field_name: str) -> bool:
     )
 
 
-def sync_template_text(text: str, raw_template: str, values: dict) -> str:
+def sync_template_text(text: str, raw_template: str, values: dict,
+                       zone: tzinfo) -> str:
     """Refresh every placeholder-carrying line of `text` from the RAW
     template with the current `values`.
 
@@ -371,7 +374,8 @@ def sync_template_text(text: str, raw_template: str, values: dict) -> str:
     placeholders per line, moved lines and relabelled lines all work), then
     replaced with the freshly rendered line. A line with no literal text at
     all can't be found again once values replaced it and is skipped — keep
-    some label text on placeholder lines."""
+    some label text on placeholder lines. {{today}} is the date in `zone`,
+    as in fill_template."""
     out = text or ""
     for raw_line in (raw_template or "").splitlines():
         if not _TEMPLATE_PLACEHOLDER_RE.search(raw_line):
@@ -387,14 +391,15 @@ def sync_template_text(text: str, raw_template: str, values: dict) -> str:
         m = pattern.search(out)
         if m is None:
             continue
-        out = out[: m.start()] + fill_template(raw_line, values) + out[m.end():]
+        out = out[: m.start()] + fill_template(raw_line, values, zone) + out[m.end():]
     return out
 
 
-def setup_template_handling(widgets: dict) -> None:
+def setup_template_handling(widgets: dict, zone: tzinfo) -> None:
     """Wire the description editor's per-type templates to the form.
 
-    A type change reloads the template through fill_template ({{today}},
+    A type change reloads the template through fill_template ({{today}} —
+    the date in `zone`, the user's (core.timezone, spec D39) —
     {{source}}, {{contact_person}}, …). A dropdown change re-renders the
     placeholder-carrying lines from the raw template with the current
     values (sync_template_text) — position-independent, so templates can be
@@ -440,7 +445,7 @@ def setup_template_handling(widgets: dict) -> None:
                     # Re-render the placeholder-carrying lines from the raw
                     # template with the CURRENT dropdown values.
                     widget.value = sync_template_text(
-                        text, template_content, values
+                        text, template_content, values, zone
                     )
                 else:
                     # Legacy templates without a {{placeholder}}: the old
@@ -465,7 +470,7 @@ def setup_template_handling(widgets: dict) -> None:
                 # Full template reload (only when work_item_type changes).
                 template_content = templates.get(current_type, "")
                 if template_content:
-                    widget.value = fill_template(template_content, values)
+                    widget.value = fill_template(template_content, values, zone)
 
     # Bind to work_item_type changes (full template reload)
     work_item_type_widget.on_value_change(lambda e: update_templates(e, None))
@@ -494,13 +499,15 @@ def assign_dynamic_options(fields: list, data_sources: dict) -> None:
     Args:
         fields: List of field configuration dicts (pass a deep copy — this
             mutates the dicts in place)
-        data_sources: Dictionary of data sources for options
+        data_sources: Dictionary of data sources for options. A date field
+            whose source is "today" gets data_sources["today"]: the caller's
+            date for the user (clock.today_local(core.timezone)).
     """
     for field in fields:
         if field.get("type") in ["date"] and "options_source" in field:
             options_source = field["options_source"]
-            if options_source == "today":
-                field["options"] = [str(clock.today_local())]
+            if options_source == "today" and "today" in data_sources:
+                field["options"] = [str(data_sources["today"])]
         elif "options" in field and "options_source" in field:
             source = field["options_source"]
             # Handle nested data sources (like parent_names)

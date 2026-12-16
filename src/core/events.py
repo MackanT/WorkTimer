@@ -141,7 +141,7 @@ class EventBus:
 
         Use this from SPA sub-pages: page functions re-run on every navigation, and a
         plain register() there would stack one handler per visit. The key identifies
-        the logical subscriber (e.g. "tasks_page") so re-visits swap the handler
+        the logical subscriber (e.g. "board_page") so re-visits swap the handler
         instead of accumulating.
         """
         prev = self._unique_handlers.get((event_name, key))

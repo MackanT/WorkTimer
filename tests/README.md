@@ -1,15 +1,50 @@
 # Tests
 
-Regression suite for WorkTimer — codifies the checks that were run by hand while
-fixing the AUDIT.md findings. Run these locally before pushing.
+Regression suite for WorkTimer. Run it locally before pushing; GitHub Actions
+also runs it on every pull request and every push to `main`
+(`.github/workflows/tests.yml`, against a `postgres:18` service).
+
+## Postgres is required
+
+The app runs on Postgres only, and so do its tests. Start the dev Postgres from
+the repo first:
+
+```bash
+docker compose up -d postgres      # 127.0.0.1:5432
+```
+
+(From Windows with Docker in WSL: `wsl docker compose up -d postgres` in the repo.)
+
+The tests connect as its admin, `postgresql://postgres:worktimer-dev@127.0.0.1:5432/postgres`
+(set `WORKTIMER_TEST_PG_URL` to use another server). Each test gets a throwaway
+database of its own (`wt_test_*`), cloned from one migrated template per session,
+and logs in as the app's roles: tests never touch a real database.
+
+Without a reachable Postgres, every test that needs it is skipped with "Postgres
+not reachable" and the rest of the suite still runs. Skipped is not passed: before
+pushing, run with `-rs` and check that no such skip is listed.
+
+With `WORKTIMER_REQUIRE_PG=1` those tests fail instead of skipping, so the run
+fails. CI sets it, so a pull request never goes green on skipped Postgres tests;
+locally it is unset and they skip. Set it yourself to make a local run strict:
+
+```bash
+WORKTIMER_REQUIRE_PG=1 uv run pytest -rs
+```
+
+Run one test session at a time against a server: a session drops the `wt_test_*`
+databases that an interrupted run left behind, and gives the `worktimer_app` and
+`worktimer_readonly` roles passwords of its own while it runs (put back afterwards).
 
 ## Running
 
 ```bash
-uv run pytest              # full suite
-uv run pytest -v           # verbose (per-test names)
-uv run pytest tests/test_database.py        # one file
-uv run pytest -k bonus     # tests matching a keyword
+uv run pytest                      # full suite
+uv run pytest -rs                  # ...and list what was skipped, and why
+uv run pytest -v                   # verbose (per-test names)
+uv run pytest tests/test_pg_database.py      # one file
+uv run pytest -k bonus             # tests matching a keyword
+uv run pytest -m "not postgres"    # only the tests that need no Postgres
 ```
 
 If `uv run` ever stumbles on a OneDrive file lock during sync, run pytest
@@ -19,22 +54,35 @@ directly against the venv instead:
 .venv/Scripts/python.exe -m pytest
 ```
 
+## Fixtures
+
+`conftest.py` (tests) and the root `conftest.py`:
+
+| Fixture | Gives |
+|---------|-------|
+| `db` | the app's data layer (`PgDatabase`, src/pg_database.py) on a fresh copy of the schema, as user 1 |
+| `sqlite_db` | the 5.x importer's engine (`Database`, src/database.py) on a temp SQLite file |
+| `pg_server`, `pg_db`, `pg_schema_db`, `pg_schema_db_module`, `pg_logins` | the dev Postgres's admin conninfo, an empty or a migrated throwaway database, and the session's role passwords |
+| root `conftest.py` | points NiceGUI's storage at a temp folder before NiceGUI loads, so page tests never clear the app's real storage |
+
+Mark a test that needs Postgres with `pytest.mark.postgres`.
+
 ## Layout
 
-| File | Covers |
-|------|--------|
-| `test_database.py` | schema init & auto-migration, trigger drift/recreation, backdated-bonus rate, customer-scoped devops cache, partial customer/project updates, identifier/table validation, dates-horizon extension |
-| `test_helpers.py` | date ranges, id/table parsing, widget-value + chip-group extraction, dynamic options |
-| `test_markdown.py` | `.wt-md` scoping, checkbox id stamping, `data:` stripping, HTML→markdown |
-| `test_ui_styles.py` | content-idempotent theme resolution, width fallback |
-| `test_events.py` | `register_unique` (no SPA handler stacking), register/unregister |
-| `test_notepad_logic.py` | checkbox toggle, title/filename derivation, save-note collision suffixing |
-| `test_tasks_logic.py` | task-id extraction, NULL-last sorting, `Task.from_df_row`, card signature |
-| `test_devops.py` | credential skipping, `get_description` 4-tuple, epic/feature/story hierarchy df |
-| `test_forms.py` | conditional field visibility, widget-class coverage of every config field type |
-| `test_globals.py` | shared DB connection, next-2 AM scheduler math |
-| `test_smoke.py` | `import main` (page registration), all page modules import, helpers re-exports |
+| Files | Cover |
+|-------|-------|
+| `test_pg_database.py`, `test_char_*.py` | the data layer: time entries (UTC, local dates, snapshots, rounding), rates and raises, currencies, the Time Tracker, Reports, the entity dialogs, the command palette, the work-item cache, pasted imports, backups, each user's own data. The `test_char_*` files pinned 5.1.x's behaviour and were the oracle for the Postgres port |
+| `test_customer_fields.py`, `test_time_reassign.py`, `test_token_expiry.py`, `test_tracker_split.py`, `test_sort_by_usage.py`, `test_row_edit_after_raise.py`, `test_raise_keeps_customer_settings.py` | data-layer regressions: customer fields, re-assigning a stopped timer, token expiry, trackers and their credentials, sort by usage, row edits and raises |
+| `test_pg_query_editor.py` | users' own SQL: the read-only role, one SELECT, their own rows, time and row caps |
+| `test_schema_v1.py`, `test_migrator.py`, `test_sign_in_lookup.py`, `test_pg_connection.py`, `test_pg_fixture.py` | the schema and its row-level security, migrations, sign-in, the connection pools, the test fixtures |
+| `test_importer.py`, `test_import_bundle.py`, `test_paste_import.py` | importing a 5.x file or install, a v6 export, a pasted table |
+| `test_database.py`, `test_running_timer_wage_change.py`, `test_relink_lost_project.py`, the start-up repair in `test_raise_keeps_customer_settings.py` | the SQLite engine the 5.x importer opens files with (`sqlite_db`): schema auto-migration, start-up migrations and repairs of older 5.x files |
+| `test_smoke.py`, `test_smoke_pages.py`, `test_smoke_pages_pg.py`, `_smoke.py` | imports; every page opened as a simulated user on a seeded database |
+| `test_sign_in_pages_pg.py`, `test_auth.py`, `_access.py`, `test_per_user_files.py`, `test_per_user_settings.py`, `test_user_timezone.py`, `test_update_badge.py` | hosted mode: Cloudflare Access sign-in, each user's own files, settings and time zone, the owner's update badge |
+| `test_board_combined.py`, `test_hierarchy.py`, `test_reports.py`, `test_notepad_logic.py`, `test_recommended_first.py`, `test_feedback_links.py`, `test_info_docs.py` | page logic: the combined Board, the hierarchy, Reports' rounding, notes, work-item ordering, feedback links, the Documentation tabs |
+| `test_trackers.py`, `test_devops.py`, `test_devops_project.py`, `test_devops_select.py`, `test_jira_tracker.py`, `test_tracker_engines.py`, `test_tracker_process.py`, `test_tracker_projects.py`, `test_tracker_startup.py`, `test_sync_schedule.py`, `test_branch_creation.py`, `test_description_templates.py`, `test_staged_images.py`, `test_pat_crypto.py` | trackers (Azure DevOps, Jira): providers, per-user engines and their syncs, processes, projects, branches, templates, staged images, token encryption |
+| `test_helpers.py`, `test_clock.py`, `test_markdown.py`, `test_markdown_render.py`, `test_markdown_table.py`, `test_forms.py`, `test_ui_styles.py`, `test_events.py`, `test_globals.py` | shared code: helpers, the clock, markdown, forms, theme styles, the event bus, the shared database connection |
+| `test_http_safety.py`, `test_upload_limits.py`, `test_architecture.py` | the security review's fixes, upload caps, architecture guards |
+| `test_heartbeat.py`, `test_data_dir_check.py`, `test_env_defaults.py`, `test_docker_context.py`, `test_backup.py`, `test_pg_backup_script.py`, `test_pull_backups.py`, `test_update_checker.py` | hosting: health check and heartbeats, the data folder check, settings from the environment, the Docker build context, backups, the update check |
 
-Tests import from `src.*` (configured via `pythonpath = ["."]` in
-`pyproject.toml`) and never touch the real database — DB tests use a temp-file
-SQLite via the `db` fixture in `conftest.py`.
+Tests import from `src.*` (configured via `pythonpath = ["."]` in `pyproject.toml`).

@@ -1,80 +1,193 @@
-# WorkTimer — Claude Context
+# WorkTimer — Claude context
 
-## Project Overview
-WorkTimer V5 is a local NiceGUI web app (SPA) running on port 8080. It tracks time
-against customer/project entries and integrates with issue trackers — Azure DevOps
-and Jira Cloud — via a pluggable provider architecture.
+WorkTimer is a NiceGUI web app for tracking time against customers and projects, billing it (wage
+and bonus per entry, totals per currency) and working on Azure DevOps and Jira Cloud items (Board,
+Hierarchy). One codebase on Postgres runs in two modes: **hosted** for about 7 users on the owner's
+VPS behind Cloudflare Access, and **single-user** on someone's own machine with Docker Compose.
 
-## Stack
-- **Python 3.11+** with `asyncio`
-- **NiceGUI ≥2.24.1** (Quasar/Vue under the hood) — single-page app
-- **SQLite** via custom `QueryEngine` in `src/globals.py`
-- **Azure DevOps** SDK (`azure-devops`, `msrest`); **Jira Cloud** via plain REST v3
-- **cryptography** (Fernet) — tracker credentials encrypted at rest (key: `data/.pat_key`)
-- **Pandas** for query results
-- Version: see `pyproject.toml` → `project.version`
+The repo is public (the update check reads it from raw GitHub without a token): secrets, hostnames
+and anyone's data stay out of tracked files.
 
-## Architecture
+The owner's specs live outside this repo, in `../specs/WorkTimer/` next to the main checkout: one
+folder per planned piece of work (`release-6-4-0/`, `new-frontend/`), each with its decisions. The
+v6 design is docs/v6_plan.md (schema naming: §4), its build history docs/v6_implementation.md.
 
-```
-main.py                    Entry point; calls ui.run() on port 8080
-src/core/app.py            AppCore — per-client state (one instance per NiceGUI client ID)
-src/core/events.py         EventBus — thread-safe cross-thread communication + ui.notify()
-src/pages/root.py          SPA shell; injects layout CSS, renders nav bar, registers sub-pages
-src/ui/elements.py         NavigationBar, toolbar() context manager, card helpers
-src/pages/                 One file per page (time_tracking, settings, log, board, …)
-src/pages/add_data.py      Entity-management DIALOGS (customers/trackers/projects/bonus)
-                           — the old Data Input page is retired; open_entity_dialog()
-src/trackers/              Pluggable tracker providers: base.py (TrackerProvider ABC,
-                           TrackerCapabilities), azure.py, jira.py, registry.py.
-                           Customers link to rows in the `trackers` table (credentials
-                           live there, encrypted); `TrackerManager`
-                           (src/tracker_manager.py) multiplexes per customer
-src/services/              BaseService + typed services; background threads call these
-src/services/update_checker.py  Daily GitHub update check (see Update Check section)
-config/                    YAML configs for theme, UI layout, navigation, tracker contacts
-                           (+ gitignored per-user overrides: time_settings.yml,
-                           tracker_defaults.yml)
-```
+## Modes and sign-in
 
-## Key Patterns
+The mode is a setting, never a fork, and **tenancy** is always on: both modes run every statement
+as one user under row-level security (docs/v6_plan.md §2).
 
-**Per-client isolation** — All runtime state lives in `AppCore`, retrieved via
-`await AppCore.get_or_initialize()`. Never share mutable state between clients.
+- **Single-user** (`WORKTIMER_AUTH` unset): no login, every request is **user 1** (`'local'`).
+  It refuses to start on a database people have signed in to (`globals._shared_pools_for`).
+- **Hosted** (`WORKTIMER_AUTH=cloudflare-access` with `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`):
+  `cloudflared` (compose profile `hosted`) connects out to Cloudflare, Access logs people in, and
+  the app verifies the Access JWT itself (src/auth.py); a request without a valid one gets "Not
+  signed in". A first sign-in creates the user (`app_sign_in`, keyed by the IdP subject).
+- **Owner takeover:** the first sign-in with `WORKTIMER_OWNER_EMAIL` takes over user 1's data, once
+  (migration 0004). User 1 is the owner in both modes: owner-only features, such as the update
+  badge, check `core.user_key == LOCAL_USER`.
+- A page's user is resolved once per tab by `AppCore.get_or_initialize()`. A plain HTTP endpoint
+  (`@app.get` / `@app.post`) takes it from `globals.signed_in_user(request)` and answers 401 on
+  `None`, caps uploads (images: 10 MB) and returns files through `http_safety.file_response`.
+  `http_safety.install` refuses cross-site requests that change state.
 
-**Thread-safe UI updates** — Use `event_bus.emit(event_name, **kwargs)` and
-`event_bus.notify(msg, type_="info"|"positive"|"negative"|"warning")`.
-Background threads must go through the event bus.
+## Data: Postgres with row-level security
 
-**Background tasks** — `core._setup_page_timers("page_name", *async_fns)` cancels
-old tasks for a page and starts new ones. Or use `asyncio.create_task()` for
-one-off tasks.
+- The app requires `DATABASE_URL` (role `worktimer_app`) and exits without it.
+  `DATABASE_URL_READONLY` (`worktimer_readonly`) runs the query editor's SELECTs.
+- **Tenancy lives in one place:** every statement runs inside `Pools.transaction(user_key)`
+  (src/pg_connection.py), which sets `app.user_id` for that transaction; row-level security
+  compares each row's `fk_user` with it. Call sites neither filter by user nor set it
+  (tests/test_architecture.py).
+- The data layer is `PgDatabase` (src/pg_database.py), one per user per process, shared by that
+  user's tabs. Pages call it as `await core.query_engine.function_db("method", ...)` (a worker
+  thread) and get pandas frames back. SQL on WorkTimer's tables lives only in the data layer
+  (same test file).
+- Stored in UTC, handed out as the user's local `YYYY-MM-DD HH:MM:SS`. Each entry keeps the local
+  date it was logged on. The duration is exact, cost is rounded once to öre, and money is totalled
+  per currency, never across currencies.
+- src/database.py (SQLite) only reads 5.x files for the importer (Settings → Import,
+  src/importer.py, src/importer_v5.py); the app's own data is always in Postgres.
 
-**Storage**
-- `app.storage.general` — app-wide, persistent across restarts (used for update check cache)
-- `app.storage.client` — per-client session (browser tab lifetime)
-- `app.storage.user` — per-user (keyed by storage secret)
+## Migrations
 
-**Navigation bar** — `core.nav_bar` is a `NavigationBar` instance on each `AppCore`.
-Key methods: `set_active_timers(names)`, `set_update_available(version_str)`.
+`migrations/NNNN_name.sql`, applied in order by src/migrator.py as the admin role (compose's
+one-shot `migrate` service, or `DATABASE_URL_ADMIN=… python -m src.migrator`); a deploy runs the
+pending ones. Read migrations/README.md before writing one: an applied file is frozen
+(checksummed), and a new user-data table needs `fk_user`, forced row-level security, the `tenant`
+policy and its own grants. tests/test_schema_v1.py fails a table that misses one.
 
-## Update Check
-`src/services/update_checker.py` fetches `pyproject.toml` from the GitHub `main` branch
-once per 24 h (guarded by `app.storage.general`). Result is cached process-wide via
-`_process_cache`. When a newer version is found, `core.nav_bar.set_update_available(version)`
-shows an amber badge on the right side of the nav bar. The check runs as a background task
-in `_setup_spa_shell()` in `root.py`.
+## Tabs, users and their state
 
-GitHub repo: `https://github.com/MackanT/worktimer`
+- **`AppCore`** (src/core/app.py): one per browser tab (NiceGUI client), acting as one `user_key`
+  for its whole life; `await AppCore.get_or_initialize()`. Mutable state lives on it, or in a
+  module-level dict keyed by user key.
+- **One tracker engine per user** (`_tracker_engines` in src/core/app.py, a `TrackerEngine` from
+  src/globals.py), shared by their tabs. The first tab connects within `TRACKER_CONNECT_TIMEOUT`
+  (30 s, connecting only); the first sync then runs as a background task (`engine.syncing`: the
+  Board shows "Syncing…"). Each user syncs hourly at their own minute and in full nightly in their
+  own slot between 02:00 and 04:00. At most `SYNC_SLOTS` syncs (`TRACKER_SYNC_CONCURRENCY`,
+  default 2) run at once across all users. Adding a tracker customer calls
+  `core.force_tracker_reinit()`.
+- **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
+  `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
+  Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, …) are per user,
+  created from the shared templates; config/ holds what ships. Under Docker `data/` is the host's
+  `data-pg/`, and user 1's settings sit in `data-pg/config` (`WORKTIMER_SETTINGS_DIR`).
+- **Browser preferences:** `app.storage.user` belongs to the browser, not the person, so every key
+  goes through `user_paths.pref_key(core.user_key, name)`. `app.storage.general` is process-wide.
 
-## Config Files
-- `config/config_theme.yml` — color palette (Tailwind tokens + hex)
-- `config/config_ui.yml` — navigation structure + form schemas
-- `config/config_ui_styles.yml` — widget sizing, layout classes
-- `.env` — `DB_NAME`, `DEBUG_MODE`
+## The clock and time zones
 
-## CSS Layout Notes
-Layout CSS is injected per-client in `root.py` `_LAYOUT_CSS`. Key variables:
-`--wt-nav-h: 68px`, `--wt-toolbar-h: 56px`. The `.nicegui-sub-pages` container
-is `position: fixed` below the nav bar. Pages use `wt-page-content` class for
-proper flex height chaining.
+Each user has a zone (`users.timezone`, default Europe/Stockholm, set in Settings), loaded into
+`core.timezone`. **Calendar time** (today, date presets, form defaults, the midnight refresh, the
+date an entry belongs to) comes from `clock.now_local(core.timezone)` /
+`clock.today_local(core.timezone)`, with the zone passed down explicitly: a helper gets the date or
+the zone from its caller, never from a global or context variable. **Technical timing**
+(schedulers, cache ages, cooldowns, file stamps) keeps the server's clock through the standard
+library. tests/test_architecture.py enforces this in pages, UI, core and helpers. Tests freeze time
+by patching `clock.now_local`; CI runs in UTC against a Stockholm user, so a test that compares
+with a bare `datetime.now()` fails there.
+
+## NiceGUI patterns
+
+- NiceGUI stays on 2.x (`<3`) until the new front end replaces it.
+- **The shell** (`_setup_spa_shell` in src/pages/root.py) builds the nav bar, the command palette
+  (Ctrl+K), the running-timer check every minute (a red pill past `time_settings.long_timer_hours`,
+  each warning once per timer; the decision is src/timers.py, the shell only shows it), the update
+  badge, the post-update popup, the browser-zone notice and the token-expiry warnings, then
+  `ui.sub_pages` with one route per page. A new page goes into that map, `_SPA_ROUTES` and the
+  navigation in config/config_ui.yml. "Data Input" opens entity dialogs (src/pages/add_data.py),
+  not a page.
+- **From a background task or thread**, reach the UI through `core.event_bus.emit(...)` /
+  `core.event_bus.notify(...)`. `core._setup_page_timers("page", *fns)` replaces a page's previous
+  background tasks.
+- **Forms** are declared in config/config_ui.yml and built by src/ui/dynamic_widgets.py
+  (docs/DYNAMIC_WIDGETS.md).
+- **Logic goes into the data layer or a plain module, and the page only shows it.** src/exports.py
+  is the model: no UI code, Reports hands its bytes to `ui.download`. Moving a page to the new
+  front end then moves only its UI.
+- Layout CSS is `_LAYOUT_CSS` in root.py (`--wt-nav-h`, `--wt-toolbar-h`); page bodies carry the
+  `wt-page-content` class.
+
+## Trackers
+
+Providers in src/trackers/: base.py's `TrackerProvider` and the `WORK_ITEM_COLUMNS` frame every
+provider returns, azure.py, jira.py, registered by key in registry.py. `TrackerManager`
+(src/tracker_manager.py) holds one connection per customer. `TrackerEngine` caches the work items
+and answers per (customer, project), using each Azure DevOps project's own process
+(src/trackers/process.py: levels and state categories). Tracker tokens are Fernet-encrypted with
+the data folder's `.pat_key` (src/pat_crypto.py).
+
+## Monitoring
+
+- `GET /healthz` (src/services/heartbeat.py): `ok` (200) while the database answers, 503
+  otherwise; no sign-in, no data. Docker's health check on `worktimer-pg` asks it every 30 s.
+  Unhealthy is only a mark: the owner restarts a stuck app by hand, after the heartbeat's email.
+- Heartbeats to Healthchecks.io: the app pings `HEALTHCHECK_APP_URL` every 300 s after a database
+  check (`<url>/fail` when it fails); the backup service pings `HEALTHCHECK_BACKUP_URL` after each
+  backup. Unset = off. Outbound only and carrying no data: the server listens on nothing new.
+
+## Deploy and backups
+
+The owner deploys, and the server is theirs alone. The hosted WorkTimer is a Hetzner VPS with the
+checkout in `/opt/worktimer`; a deploy is `scripts/staging.sh up` there (pull, build, migrate,
+restart, plus `cloudflared` when `.env` has a tunnel token). The script's name is historical: that
+server is the live WorkTimer.
+
+- Compose services: `postgres`, `migrate` (one-shot), `worktimer-pg` (the app; the Cloudflare
+  tunnel targets `worktimer-pg:8080`, so the name stays), `backup`, and `cloudflared` (profile
+  `hosted`, pinned to a release tag). The app image runs as uid 1000, so `data-pg/` is that user's.
+- **A change that needs a step beyond `staging.sh up`** (a chown, a new `.env` value, a query to
+  run before deploying) writes that step into docs/staging.md and the changelog in the same work.
+- **Backups:** the `backup` service writes a daily `pg_dump` of the whole database and an archive
+  of `data-pg/`'s files into `backups-pg/` (newest 14, plus each month's first for 12 months). The
+  token key `data-pg/.pat_key` is kept out of them: the owner holds it in a password manager. Off
+  the server: Hetzner Backups and scripts/pull_backups.py to the owner's PC. Settings → Backup now
+  is one user's own export (`.json.gz` in their backups folder).
+- Runbooks: docs/staging.md (the server, deploys, backups and restores, monitoring),
+  docs/hosted.md (Cloudflare, sign-in, a colleague joining), docs/server_setup.md (the box).
+
+## Running locally
+
+`docker compose up -d --build` runs the whole stack on http://localhost:8080, single-user. From
+source: `docker compose stop worktimer-pg`, copy `DATABASE_URL` and `DATABASE_URL_READONLY` from
+.env.template into `.env`, then `uv run -m main` (its files go to `data/`). Local testing uses
+made-up data only.
+
+## Checks
+
+| Check | Command | Run when you change |
+|---|---|---|
+| tests | `flock /tmp/worktimer-pg.lock uv run --frozen pytest -q -rs` | anything |
+| compose | `docker compose config -q` | docker-compose.yml, .env.template |
+| image | `docker build -q -t worktimer-check .` and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, docker/, dependencies |
+| shell | `sh -n scripts/pg_backup.sh && bash -n scripts/staging.sh` | scripts/ |
+| workflow | `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest` | .github/workflows/ |
+
+- **The tests need the dev Postgres:** `docker compose up -d postgres` in the main checkout
+  (127.0.0.1:5432; compose in a worktree is another project and collides on the port). They pass
+  when pytest exits 0 **and** `-rs` lists no "Postgres not reachable" skip. CI
+  (.github/workflows/tests.yml) runs them on every pull request against a `postgres:18` service
+  with `WORKTIMER_REQUIRE_PG=1`, which turns those skips into failures. Fixtures and layout:
+  tests/README.md.
+- **One test session per Postgres at a time:** a session drops other sessions' `wt_test_*`
+  databases and resets the app roles' passwords. Parallel sessions and worktrees therefore
+  serialise on one shared lock file, the `flock /tmp/worktimer-pg.lock` above: the same path for
+  every session.
+
+## Releases
+
+- The version is `project.version` in pyproject.toml and uv.lock's own entry.
+- docs/CHANGELOG.md keeps its `### x.y.z (date)` headings: the post-update popup reads the local
+  file, and user 1's update badge reads main's pyproject.toml and changelog from raw GitHub.
+- The Info page shows docs/guide.md, excel_import.md, shortcuts.md, CHANGELOG.md and
+  DEVOPS_CONTACTS.md (config/config_ui.yml), so those are written for users.
+
+## Next: the new front end (Phase B, 7.0.0)
+
+Every page moves, one at a time, to a React front end over a typed API at `/api` in the same
+FastAPI app, behind the same Access check. It is merged into `main` behind a switch in `.env`: on
+locally, off on the VPS until 7.0.0; new pages are tried at `/next/...`. Read its decisions,
+`new-frontend/decisions.md` in the owner's specs, before work that adds a page, an endpoint or
+front-end code.

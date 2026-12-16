@@ -659,22 +659,19 @@ class JiraProvider(TrackerProvider):
         """This customer's issues as the canonical work-item DataFrame.
 
         Incremental refresh uses the changed-date filter only — Jira ids don't
-        grow per-project the way ADO's do, so `min_id` is ignored."""
+        grow per-project the way ADO's do, so `min_id` is ignored.
+
+        A failed fetch (an HTTP error, an expired token) raises: an empty
+        frame would look like a project without issues. TrackerManager logs
+        it and reports the customer as failed; the other customers' items
+        still load."""
         jql = f'project = "{self.project_key}"'
         if min_changed_date:
             stamp = str(min_changed_date)[:16].replace("T", " ")
             jql += f' AND updated >= "{stamp}"'
         jql += " ORDER BY updated DESC"
 
-        # Degrade like the Azure provider: a failed fetch logs and yields an
-        # empty frame — it must never abort the whole multi-customer preload.
-        try:
-            issues = self._search_issues(jql)
-        except Exception as e:
-            self.log.error(
-                f"Jira issue fetch failed for {self.customer_name}: {e}"
-            )
-            return pd.DataFrame(columns=WORK_ITEM_COLUMNS)
+        issues = self._search_issues(jql)
 
         rows = []
         for issue in issues:

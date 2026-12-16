@@ -11,7 +11,7 @@ Everything goes through public ``Database`` methods — no SQL in this file.
 import pandas as pd
 import pytest
 
-pytestmark = pytest.mark.backends("sqlite", "postgres")
+pytestmark = pytest.mark.postgres
 
 
 def test_tracker_expiries_list_only_trackers_with_a_date(db):

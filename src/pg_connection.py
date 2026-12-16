@@ -50,12 +50,26 @@ class PgConfig:
         return cls(url, os.getenv("DATABASE_URL_READONLY") or None)
 
 
-def describe_database(sqlite_path: str) -> str:
+# Why the app refuses to start, or to open its data layer, without a database.
+DATABASE_REQUIRED = (
+    "WorkTimer runs on Postgres: set DATABASE_URL — `docker compose up -d postgres` starts one")
+
+
+def database_url() -> str:
+    """DATABASE_URL — the app's database, as worktimer_app. WorkTimer runs on
+    Postgres only (6.4.0): ConfigError(DATABASE_REQUIRED) when it is unset."""
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise ConfigError(DATABASE_REQUIRED)
+    return url
+
+
+def describe_database() -> str:
     """Which database the app runs on, for the startup banner — never the
     password."""
     url = os.getenv("DATABASE_URL")
     if not url:
-        return f"SQLite {sqlite_path}"
+        return "Postgres, DATABASE_URL not set"
     from psycopg.conninfo import conninfo_to_dict
 
     info = conninfo_to_dict(url)
@@ -131,6 +145,14 @@ class Pools:
         """How many users have signed in — everyone but 'local'."""
         with self._app.connection() as conn:
             return conn.execute("select app_signed_in_users()").fetchone()[0]
+
+    def ping(self, timeout: float = 5.0) -> None:
+        """Raises unless the database answers: `select 1` on the app pool,
+        with no user set, so no row of anyone's data is read (the health
+        check, src/services/heartbeat.py). `timeout`: seconds to wait for a
+        connection."""
+        with self._app.connection(timeout=timeout) as conn:
+            conn.execute("select 1").fetchone()
 
     def close(self) -> None:
         self._app.close()

@@ -1,9 +1,16 @@
-"""Regression (5.1.2): entries that lost their project but kept its name.
+"""The 5.x importer's engine: the repair of entries that lost their project
+but kept its name (``Database._relink_entries_that_lost_their_project``).
 
-Some older entries have project_id 0 while still carrying project_name. They
-count on Reports (grouped by name) but vanish from the Time Tracker and
-"Manage entries" (joined on id). The startup repair re-links them — only when
-exactly one project of that name exists under the entry's own customer.
+Regression (5.1.2): some older 5.x entries have project_id 0 while still
+carrying project_name. They count on Reports (grouped by name) but vanish from
+the Time Tracker and "Manage entries" (joined on id). The startup repair
+re-links them — only when exactly one project of that name exists under the
+entry's own customer.
+
+``Database.initialize_db()`` runs the repair, and the importer
+(src/importer_v5.py) runs it on every 5.x file before reading it — so these
+tests run on that SQLite engine (`sqlite_db`). On Postgres an entry always
+has its project (a foreign key), so the damage cannot arise there.
 """
 
 import pytest
@@ -37,10 +44,11 @@ def _lose_project_keep_name(db, time_id: int, name: str = None) -> None:
 
 
 @pytest.fixture
-def acme(db):
+def acme(sqlite_db):
     """Acme (Build, Support); one 2 h entry on Build logged at 1000/h; then a
     raise, so the entry sits on a superseded customer version — as all the
     real damaged entries do."""
+    db = sqlite_db
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
     db.insert_project("Acme", "Support")

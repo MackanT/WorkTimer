@@ -10,11 +10,17 @@ fixes) — see ``test_rounding_per_project_and_same_named_projects`` and
 ``test_rounding_per_work_item_and_how_untagged_time_was_logged``.
 """
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
-pytestmark = pytest.mark.backends("sqlite", "postgres")
+from src import clock
+
+pytestmark = pytest.mark.postgres
+
+# The test user's zone: the data layer reads a running timer's start on their clock.
+USER_ZONE = ZoneInfo(clock.DEFAULT_ZONE)
 
 HOURS = 1e-6  # ≈ 3.6 ms
 MONEY = 0.005  # half an öre
@@ -142,7 +148,7 @@ def test_running_timer_counts_in_hours_but_not_in_cost(db):
     the page derives its blended rate from completed hours for that reason."""
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
-    now = datetime.now()
+    now = clock.now_local(USER_ZONE)
     db.insert_timer_start_row(
         *_ids(db, "Acme", "Build"),
         (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"),
@@ -199,13 +205,13 @@ def test_breakdowns_honour_the_customer_filter(seeded):
 
 
 def test_money_per_currency_matches_the_totals_for_one_currency(seeded):
-    """All SEK (Postgres's default; SQLite has no currencies): one row, the
-    same hours and cost as the totals."""
+    """All SEK (the default currency): one row, the same hours and cost as
+    the totals."""
     [a] = seeded.report_amounts(*SEPTEMBER).to_dict("records")
     [t] = seeded.report_totals(*SEPTEMBER).to_dict("records")
 
     assert (a["h"], a["c"], a["cth"]) == (t["h"], t["c"], t["cth"])
-    assert a["currency"] == ("SEK" if seeded.backend == "postgres" else None)
+    assert a["currency"] == "SEK"
 
 
 # ── billing-rounding units ──────────────────────────────────────────────────
@@ -232,10 +238,10 @@ def test_rounding_per_work_item_pools_all_untagged_time(seeded):
 def test_rounding_per_work_item_and_how_untagged_time_was_logged(db):
     """REVIEWED DIFF (Phase 2) — decided: untagged time is one unit.
 
-    SQLite stores "no work item" as 0 from a manual entry but NULL from a
-    stopped timer, and rounding groups by COALESCE(git_id, -1) — so untagged
-    time rounds as two units depending on how it was logged. Postgres stores
-    NULL everywhere (v6_plan §4), which pools them.
+    5.x (SQLite) stored "no work item" as 0 from a manual entry but NULL from
+    a stopped timer, and rounding grouped by COALESCE(git_id, -1) — so
+    untagged time rounded as two units depending on how it was logged.
+    Postgres stores NULL everywhere (v6_plan §4), which pools them.
     """
     db.insert_customer("Acme", "2026-01-01", 1000)
     db.insert_project("Acme", "Build")
@@ -246,18 +252,17 @@ def test_rounding_per_work_item_and_how_untagged_time_was_logged(db):
 
     df = db.report_hours_for_rounding(*SEPTEMBER, [], "work_item")
 
-    assert _sorted_hours(df) == ([1.0, 2.0] if db.backend == "sqlite" else [3.0])
+    assert _sorted_hours(df) == [3.0]
 
 
 def test_rounding_per_project_and_same_named_projects(seeded):
     """REVIEWED DIFF (Phase 2) — decided: each project rounds on its own.
 
-    SQLite's rounding "per project" groups by project *name* only, so Acme's
-    Build (3.5 h) and Beta's Build (1.0 h) round as a single 4.5 h unit —
-    while the by-project chart keeps them apart. Postgres groups by project.
+    5.x's (SQLite) rounding "per project" grouped by project *name* only, so
+    Acme's Build (3.5 h) and Beta's Build (1.0 h) rounded as a single 4.5 h
+    unit — while the by-project chart kept them apart. Postgres groups by
+    project.
     """
     df = seeded.report_hours_for_rounding(*SEPTEMBER, [], "project")
 
-    expected = ([0.75, 1.25, 3.0, 4.5] if seeded.backend == "sqlite"
-                else [0.75, 1.0, 1.25, 3.0, 3.5])
-    assert _sorted_hours(df) == expected
+    assert _sorted_hours(df) == [0.75, 1.0, 1.25, 3.0, 3.5]

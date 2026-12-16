@@ -220,6 +220,7 @@ class PgDatabase:
         # pat_crypto keeps the Fernet key (.pat_key) beside "the database
         # file"; for Postgres that is secrets_dir — data/, as in 5.x.
         self.db_file = os.path.join(secrets_dir, "postgres")
+        self._timezone_names: list[str] | None = None  # get_timezone_names()
 
     # ── plumbing ────────────────────────────────────────────────────────────
 
@@ -274,6 +275,38 @@ class PgDatabase:
     def execute_query(self, query: str, params=None) -> None:
         with self._tx() as conn:
             conn.execute(query, params)
+
+    # ── the user's time zone (6.4.0, D21) ───────────────────────────────────
+
+    def get_timezone_names(self) -> list[str]:
+        """The zones a user can pick: clock.zone_names() that this Postgres
+        knows too — a newer Debian moved old aliases such as Asia/Calcutta to
+        tzdata-legacy, which Python may still list. Read once per instance."""
+        if self._timezone_names is None:
+            with self._tx() as conn:
+                known = {row[0] for row in conn.execute("select name from pg_timezone_names")}
+            self._timezone_names = [name for name in clock.zone_names() if name in known]
+        return list(self._timezone_names)
+
+    def get_user_timezone(self) -> str:
+        """The signed-in user's time zone, an IANA name (users.timezone)."""
+        with self._tx() as conn:
+            return self._one(conn, "select timezone from users where key_user = app_user()")
+
+    def set_user_timezone(self, name: str) -> str:
+        """Set the signed-in user's time zone; returns its name. ValueError for
+        a zone the app doesn't offer, before the database is reached, and for
+        one this Postgres doesn't know (every local time would fail on it).
+        Existing entries keep their dates: fk_date is stored, not derived."""
+        zone = clock.user_zone(name)
+        with self._tx() as conn:
+            if not self._one(conn, "select exists (select from pg_timezone_names where name = %s)",
+                             (zone.key,)):
+                raise ValueError(f"The database does not know the time zone '{zone.key}'")
+            if conn.execute("update users set timezone = %s where key_user = app_user()",
+                            (zone.key,)).rowcount != 1:
+                raise ValueError("No signed-in user to set the time zone for")
+        return zone.key
 
     # ── time entries: the one write path ────────────────────────────────────
 
@@ -880,6 +913,26 @@ class PgDatabase:
             order by c.customer_name collate "C", p.project_name collate "C"
             """)
 
+    def get_running_timer_details(self) -> pd.DataFrame:
+        """Every running timer: its entry key (time_id), customer_name,
+        project_name, start_time (local, for display) and start_epoch (the
+        start in seconds since 1970-01-01 UTC), in get_running_timer_names'
+        order — what the shell's long-timer check reads (6.4.0, D25). The
+        check measures from start_epoch, so a tab whose zone is stale gets the
+        same run time."""
+        return self.fetch_query(
+            f"""
+            select te.key_time_entry as time_id, c.customer_name, p.project_name,
+                   {_local('te.started_at')} as start_time,
+                   extract(epoch from te.started_at) as start_epoch
+            from time_entries te
+            join projects p on p.key_project = te.fk_project
+            join customers c on c.key_customer = p.fk_customer
+            where te.ended_at is null and te.deleted_at is null
+            order by c.customer_name collate "C", p.project_name collate "C",
+                     te.key_time_entry
+            """)
+
     def get_running_timer_start(self, customer_id: int, project_id: int) -> pd.DataFrame:
         """start_time (local) of the project's latest running timer; empty if none."""
         return self.fetch_query(
@@ -1261,169 +1314,73 @@ class PgDatabase:
             """,
             self._report_params(start, end, customers))
 
-    # ── tasks ───────────────────────────────────────────────────────────────
-    # A task names its customer and project through keys now; reads return
-    # today's column names (customer_name, project_name, completed, …).
+    # ── exports (6.4.0, spec D26–D29) ───────────────────────────────────────
+    # A month on the user's calendar: an entry belongs to the (local) day it
+    # starts, as in Reports. Only completed entries: a running timer has no
+    # amount yet. Soft-deleted entries never count; disabled customers' and
+    # projects' time in the month does. Customers and projects come in the
+    # user's order (the Time Tracker's).
 
-    _TASK_SELECT = f"""
-        select t.key_task as task_id, t.title, t.description, t.status, t.priority,
-               t.is_completed::integer as completed, t.assigned_to,
-               c.customer_name, p.project_name, t.fk_parent_task as parent_task_id,
-               to_char(t.due_date, 'YYYY-MM-DD') as due_date,
-               t.estimated_hours, t.actual_hours, t.progress_pct as progress_percentage,
-               t.tags,
-               {_local('t.created_at')} as created_at,
-               {_local('t.updated_at')} as updated_at,
-               {_local('t.completed_at')} as completed_at,
-               cu.display_name as created_by, uu.display_name as updated_by
-        from tasks t
-        left join customers c on c.key_customer = t.fk_customer
-        left join projects p on p.key_project = t.fk_project
-        left join users cu on cu.key_user = t.created_by
-        left join users uu on uu.key_user = t.updated_by
-        where t.deleted_at is null
+    _EXPORT_ENTRIES = """
+        from time_entries te
+        join projects p on p.key_project = te.fk_project
+        join customers c on c.key_customer = p.fk_customer
     """
-
-    # The toolbar's sort labels (single source of truth, as in Database).
-    # NULLs sort as in 5.x: undated tasks last in the due-date sorts, and —
-    # explicitly, since Postgres puts NULLs last — first everywhere else.
-    TASK_SORTS = {
-        "Due Date (Earliest First)": "order by t.due_date is null, t.due_date, t.key_task",
-        "Due Date (Latest First)": "order by t.due_date is null, t.due_date desc, t.key_task",
-        "Priority (High to Low)": """order by case t.priority
-            when 'Critical' then 1 when 'High' then 2
-            when 'Medium' then 3 when 'Low' then 4 else 5 end, t.key_task""",
-        "Priority (Low to High)": """order by case t.priority
-            when 'Critical' then 1 when 'High' then 2
-            when 'Medium' then 3 when 'Low' then 4 else 5 end desc, t.key_task""",
-        "Status": "order by t.is_completed, t.due_date nulls first, t.key_task",
-        "Customer": 'order by c.customer_name collate "C" nulls first, t.due_date nulls first, t.key_task',
-        "Project": 'order by p.project_name collate "C" nulls first, t.due_date nulls first, t.key_task',
-        "Created (Newest First)": "order by t.created_at desc, t.key_task desc",
-        "Created (Oldest First)": "order by t.created_at, t.key_task",
-    }
-
-    @classmethod
-    def task_sort_clause(cls, sort_by: str) -> str:
-        return cls.TASK_SORTS.get(sort_by, cls.TASK_SORTS["Due Date (Earliest First)"])
+    _EXPORT_WHERE = """
+        where te.deleted_at is null and te.ended_at is not null
+          and te.fk_date between %(first)s and %(last)s
+    """
+    _EXPORT_ORDER = f"{_CUSTOMER_ORDER}, p.sort_order, p.project_name collate \"C\""
 
     @staticmethod
-    def _task_refs(conn, customer_name, project_name):
-        """(fk_customer, fk_project) for the names a task form sends. A
-        project named without its customer is found if its name is unique."""
-        customer = project = None
-        if customer_name:
-            customer = PgDatabase._one(conn, "select key_customer from customers "
-                                             "where customer_name = %s", (customer_name,))
-            if customer is None:
-                raise ValueError(f"No customer named '{customer_name}'")
-        if project_name:
-            rows = conn.execute(
-                "select key_project, fk_customer from projects where project_name = %s "
-                "and (%s::integer is null or fk_customer = %s)",
-                (project_name, customer, customer)).fetchall()
-            if len(rows) != 1:
-                raise ValueError(f"No single project named '{project_name}'"
-                                 + (f" for '{customer_name}'" if customer_name else ""))
-            project, customer = rows[0]
-        return customer, project
+    def _month_params(month: str) -> dict:
+        """'YYYY-MM' → its first and last date keys (YYYYMMDD); ValueError
+        for anything else."""
+        if not isinstance(month, str) or not re.fullmatch(r"\d{4}-\d{2}", month):
+            raise ValueError(f"'{month}' is not a month (use YYYY-MM)")
+        first = date.fromisoformat(f"{month}-01")
+        last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        return {"first": _date_key(first), "last": _date_key(last)}
 
-    def insert_task(self, title: str, description: str = None, status: str = "To Do",
-                    priority: str = "Medium", assigned_to: str = None,
-                    customer_name: str = None, project_name: str = None,
-                    due_date: str = None, estimated_hours: float = 0, tags: str = None,
-                    created_by: str = None):
-        """(ok, message, task as a dict)."""
-        try:
-            with self._tx() as conn:
-                customer, project = self._task_refs(conn, customer_name, project_name)
-                key = self._one(
-                    conn,
-                    """
-                    insert into tasks (title, description, status, priority, assigned_to,
-                                       fk_customer, fk_project, due_date, estimated_hours, tags)
-                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    returning key_task
-                    """,
-                    (title, description, status or "To Do", priority or "Medium", assigned_to,
-                     customer, project, due_date or None, estimated_hours or 0, tags))
-                task = self._df(conn, self._TASK_SELECT + " and t.key_task = %s", (key,))
-            return True, f"Task '{title}' created successfully", task.iloc[0].to_dict()
-        except Exception as e:
-            self.log_engine.error(f"Failed to create task '{title}': {e}")
-            return False, f"Failed to create task '{title}': {e}", None
+    def export_tree(self, month: str) -> pd.DataFrame:
+        """The customers and projects with time in `month` ('YYYY-MM'), one
+        row per project: customer_id, customer_name, currency, project_id,
+        project_name, hours."""
+        return self.fetch_query(
+            f"""
+            select c.key_customer as customer_id, c.customer_name, c.currency,
+                   p.key_project as project_id, p.project_name,
+                   sum(te.duration_hours) as hours
+            {self._EXPORT_ENTRIES}
+            {self._EXPORT_WHERE}
+            group by c.key_customer, p.key_project
+            order by {self._EXPORT_ORDER}
+            """,
+            self._month_params(month))
 
-    def update_task(self, task_id: int, title: str = None, description: str = None,
-                    status: str = None, priority: str = None, assigned_to: str = None,
-                    due_date: str = None, estimated_hours: float = None,
-                    actual_hours: float = None, progress_percentage: int = None,
-                    tags: str = None, updated_by: str = None):
-        """Only the given fields; (ok, message). Who updated it is recorded
-        from the transaction's user."""
-        changes = {k: v for k, v in {
-            "title": title, "description": description, "status": status,
-            "priority": priority, "assigned_to": assigned_to, "due_date": due_date,
-            "estimated_hours": estimated_hours, "actual_hours": actual_hours,
-            "progress_pct": progress_percentage, "tags": tags,
-        }.items() if v is not None}
-        if not changes:
-            return False, "No fields to update for task"
-        if "due_date" in changes:
-            changes["due_date"] = changes["due_date"] or None
-        assignments = ", ".join(f"{c} = %({c})s" for c in changes)
-        if status == "Done":
-            assignments += ", completed_at = now()"
-        try:
-            self.execute_query(f"update tasks set {assignments} "
-                               "where key_task = %(key)s and deleted_at is null",
-                               {**changes, "key": task_id})
-            return True, f"Task {task_id} updated successfully"
-        except Exception as e:
-            self.log_engine.error(f"Failed to update task {task_id}: {e}")
-            return False, f"Failed to update task {task_id}: {e}"
-
-    def delete_task(self, task_id: int):
-        """Soft delete; (ok, message)."""
-        with self._tx() as conn:
-            title = self._one(conn, "update tasks set deleted_at = now() "
-                                    "where key_task = %s and deleted_at is null returning title",
-                              (task_id,))
-        if title is None:
-            return False, f"Task {task_id} not found"
-        return True, f"Task '{title}' (ID: {task_id}) deleted successfully"
-
-    def set_task_completion(self, task_id: int, completed: bool):
-        with self._tx() as conn:
-            title = self._one(
-                conn,
-                "update tasks set is_completed = %(done)s, "
-                "completed_at = case when %(done)s then now() end "
-                "where key_task = %(key)s and deleted_at is null returning title",
-                {"done": bool(completed), "key": task_id})
-        if title is None:
-            return False, f"Task {task_id} not found"
-        action = "completed" if completed else "marked as incomplete"
-        return True, f"Task '{title}' (ID: {task_id}) {action}"
-
-    def get_task_by_id(self, task_id: int):
-        """The task as a pandas Series, or None."""
-        df = self.fetch_query(self._TASK_SELECT + " and t.key_task = %s", (task_id,))
-        return df.iloc[0] if not df.empty else None
-
-    def get_tasks_by_customer(self, customer_name: str = None) -> pd.DataFrame:
-        if customer_name:
-            return self.fetch_query(self._TASK_SELECT + " and c.customer_name = %s "
-                                    "order by t.created_at desc, t.key_task desc", (customer_name,))
-        return self.fetch_query(self._TASK_SELECT + " order by t.created_at desc, t.key_task desc")
-
-    def get_tasks(self, sort_by: str = "Due Date (Earliest First)",
-                  show_completed: bool = False) -> pd.DataFrame:
-        where = "" if show_completed else " and not t.is_completed"
-        return self.fetch_query(self._TASK_SELECT + where + " " + self.task_sort_clause(sort_by))
-
-    def get_task_titles(self) -> pd.DataFrame:
-        return self.fetch_query('select key_task as task_id, title from tasks '
-                                'where deleted_at is null order by title collate "C", key_task')
+    def export_entries(self, month: str, project_ids) -> pd.DataFrame:
+        """The entries of the projects `project_ids` in `month` ('YYYY-MM'),
+        by customer, project and start: date (ISO), customer, project,
+        work_item ("<id> - <title>", the id alone when the item isn't
+        cached; NULL without one), comment, hours, rate, amount, currency
+        (the customer's), bonus (the user's own)."""
+        return self.fetch_query(
+            f"""
+            select to_char(to_date(te.fk_date::text, 'YYYYMMDD'), 'YYYY-MM-DD') as date,
+                   c.customer_name as customer, p.project_name as project,
+                   case when te.bk_work_item is not null then
+                       concat_ws(' - ', coalesce(w.display_ref, te.bk_work_item::text), w.title)
+                   end as work_item,
+                   te.comment, te.duration_hours as hours, te.wage_snapshot as rate,
+                   te.cost as amount, c.currency, te.user_bonus as bonus
+            {self._EXPORT_ENTRIES}
+            left join work_items w on w.fk_customer = c.key_customer
+                                  and w.bk_work_item = te.bk_work_item
+            {self._EXPORT_WHERE}
+              and te.fk_project = any(%(projects)s::integer[])
+            order by {self._EXPORT_ORDER}, te.started_at, te.key_time_entry
+            """,
+            {**self._month_params(month), "projects": [int(p) for p in project_ids]})
 
     # ── saved queries ───────────────────────────────────────────────────────
     # The default queries are rewritten for the new schema in Phase 3, with
@@ -1662,7 +1619,7 @@ class PgDatabase:
     _EXPORT_TABLES = {  # parents first; table → key column
         "trackers": "key_tracker", "customers": "key_customer",
         "customer_wages": "key_customer_wage", "projects": "key_project",
-        "bonuses": "key_bonus", "time_entries": "key_time_entry", "tasks": "key_task",
+        "bonuses": "key_bonus", "time_entries": "key_time_entry",
         "saved_queries": "key_saved_query", "work_items": "key_work_item",
     }
 
@@ -1995,11 +1952,6 @@ class PgDatabase:
                                             "cost", "user_bonus", "bk_work_item", "comment",
                                             "created_at", "updated_at", "deleted_at"],
                          {"fk_project": "projects"}),
-        "tasks": ("key_task", ["fk_customer", "fk_project", "fk_parent_task", "title",
-                               "description", "status", "priority", "is_completed", "assigned_to",
-                               "due_date", "estimated_hours", "actual_hours", "progress_pct",
-                               "tags", "completed_at", "created_at", "updated_at", "deleted_at"],
-                  {"fk_customer": "customers", "fk_project": "projects", "fk_parent_task": "tasks"}),
         "saved_queries": ("key_saved_query", ["query_name", "query_sql", "created_at",
                                               "deleted_at"], {}),
         "work_items": ("key_work_item", ["fk_customer", "bk_work_item", "bk_parent_work_item",
@@ -2010,8 +1962,8 @@ class PgDatabase:
                        {"fk_customer": "customers"}),
     }
     _NUMERIC = {"duration_hours", "cost", "user_bonus", "bonus_pct_snapshot", "bonus_pct",
-                "expected_work_pct", "estimated_hours", "actual_hours"}
-    _DATES = {"valid_from", "valid_to", "due_date", "token_expires"}
+                "expected_work_pct"}
+    _DATES = {"valid_from", "valid_to", "token_expires"}
 
     def _import_value(self, column: str, value):
         """An export value (JSON text for money, dates, times) as its column's type."""
@@ -2036,8 +1988,7 @@ class PgDatabase:
         return not conn.execute(
             """
             select exists (select from customers) or exists (select from trackers)
-                or exists (select from bonuses) or exists (select from tasks)
-                or exists (select from work_items)
+                or exists (select from bonuses) or exists (select from work_items)
                 or exists (select from saved_queries where not is_default)
             """).fetchone()[0]
 
@@ -2050,13 +2001,13 @@ class PgDatabase:
         transaction; {table: rows loaded}. Refused unless the account is
         empty — or `replace`, which first deletes all of the user's data.
         Default saved queries are skipped; this server's defaults are
-        re-seeded instead."""
+        re-seeded instead. A table this schema no longer has (an older
+        export's tasks) is left out."""
         tables = data.get("tables", {})
         loaded = {}
         with self._tx() as conn:
             if replace:
-                for table in ("time_entries", "tasks", "work_items", "customers", "bonuses",
-                              "trackers"):
+                for table in ("time_entries", "work_items", "customers", "bonuses", "trackers"):
                     conn.execute(f"delete from {table}")
                 conn.execute("delete from saved_queries where not is_default")
             elif not self._account_is_empty(conn):
@@ -2067,8 +2018,6 @@ class PgDatabase:
                 rows = tables.get(table) or []
                 if table == "saved_queries":
                     rows = [r for r in rows if not r.get("is_default")]
-                if table == "tasks":
-                    rows = self._parents_first(rows)
                 for row in rows:
                     values = {}
                     for column in columns:
@@ -2077,7 +2026,7 @@ class PgDatabase:
                         value = row[column]
                         if column in refs and value is not None:
                             value = keys[refs[column]].get(value)
-                            if value is None and column != "fk_parent_task":
+                            if value is None:
                                 raise ValueError(f"{table} row {row.get(key)}: {column} "
                                                  "names a row that isn't in the import")
                         values[column] = self._import_value(column, value)
@@ -2091,29 +2040,6 @@ class PgDatabase:
                 loaded[table] = len(rows)
             self._seed_default_queries(conn)
         return loaded
-
-    @staticmethod
-    def _parents_first(tasks: list) -> list:
-        """Tasks ordered so each parent is loaded before its subtasks (a
-        parent that is missing, or a cycle, loads without its link)."""
-        by_key = {t.get("key_task"): t for t in tasks}
-        ordered, placed = [], set()
-
-        def place(task, trail=()):
-            k = task.get("key_task")
-            if k in placed:
-                return
-            parent = task.get("fk_parent_task")
-            if parent in by_key and parent not in trail:
-                place(by_key[parent], trail + (k,))
-            elif parent is not None and (parent not in by_key or parent in trail):
-                task = {**task, "fk_parent_task": None}
-            placed.add(k)
-            ordered.append(task)
-
-        for task in tasks:
-            place(task)
-        return ordered
 
     def import_totals(self) -> pd.DataFrame:
         """Per customer: entries, hours and cost — the "after" side of the

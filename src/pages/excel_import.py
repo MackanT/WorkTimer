@@ -32,9 +32,6 @@ def _day(date_key: int) -> str:
 
 
 def render_excel_import_card(core) -> None:
-    db = core.query_engine.db
-    if getattr(db, "backend", "sqlite") != "postgres":
-        return
     muted = UI_STYLES.get_layout_classes("muted_text")
     accent = core.theme.get("accent")
     state: dict = {"rows": [], "has_header": False, "fields": [], "entries": [],
@@ -147,7 +144,7 @@ def render_excel_import_card(core) -> None:
     def render_customers(entries, check, skipped: int, blocked: bool):
         groups = paste_import.by_customer(entries)
         state["rates"], state["active"] = {}, {}
-        recent = clock.today_local() - ACTIVE_WITHIN
+        recent = clock.today_local(core.timezone) - ACTIVE_WITHIN
         heads = ["Customer", "Entries", "Hours", "Period", "Projects", "Already here",
                  "Hourly rate", "Active"]
         already = sum(info["already_here"] for info in check.values())

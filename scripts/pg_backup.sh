@@ -1,18 +1,20 @@
 #!/bin/sh
-# Backups of the Postgres WorkTimer — compose's "backup" service (profile
-# "postgres"). Every BACKUP_INTERVAL_SECONDS it runs pg_dump (custom format)
+# Backups of the Postgres WorkTimer — compose's "backup" service (default
+# profile). Every BACKUP_INTERVAL_SECONDS it runs pg_dump (custom format)
 # of the whole database as the admin role, and archives the files beside it
 # (./data-pg, mounted at /data: notes, settings, saved preferences — never the
 # token key or the other secrets), into /backups. The newest BACKUP_KEEP of
 # each stay; each month's first is also kept in /backups/monthly, the newest
 # BACKUP_KEEP_MONTHLY there (0: all). The postgres image's pg_dump always
-# matches the server.
+# matches the server. With HEALTHCHECK_BACKUP_URL set (a Healthchecks.io ping
+# URL; docs/staging.md, Monitoring), each backup ends with a ping: the URL
+# when the dump and the files were both written, <url>/fail otherwise.
 #
 # One backup now (e.g. before an import):
-#   docker compose --profile postgres run --rm backup --once
+#   docker compose run --rm backup --once
 #
 # Restore into the (stopped-app) database, as the admin:
-#   docker compose --profile postgres run --rm backup \
+#   docker compose run --rm backup \
 #     pg_restore --clean --if-exists -d worktimer /backups/worktimer_<stamp>.dump
 set -eu
 umask 077  # the dumps hold every user's data: root only
@@ -31,6 +33,15 @@ prune() {
         while read -r old; do rm -f -- "$old"; done
 }
 
+# Tell the monitoring how the backup went ($1: 0 ok, else failed). The ping
+# carries no data, and a failed ping never fails the backup. Unset: none.
+ping_healthcheck() {
+    url="${HEALTHCHECK_BACKUP_URL:-}"
+    [ -n "$url" ] || return 0
+    [ "$1" -eq 0 ] || url="${url%/}/fail"
+    curl -fsS -m 10 --retry 3 -o /dev/null "$url" || echo "healthcheck ping failed" >&2
+}
+
 # Copy $1 to $2 unless the month already has its copy.
 keep_for_month() {
     if [ -n "$1" ] && [ ! -e "$2" ]; then
@@ -40,6 +51,7 @@ keep_for_month() {
 }
 
 backup() {
+    failed=0
     stamp=$(date +%Y-%m-%d_%H%M%S)
     month=${stamp%-??_*}
     dump="$backups/worktimer_$stamp.dump"
@@ -78,6 +90,8 @@ backup() {
     prune "$backups/files_*.tar.gz" "$keep"
     prune "$backups/monthly/worktimer_*.dump" "$keep_monthly"
     prune "$backups/monthly/files_*.tar.gz" "$keep_monthly"
+
+    ping_healthcheck "$failed"
 }
 
 case "${1:-}" in

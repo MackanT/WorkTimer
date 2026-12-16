@@ -1,5 +1,5 @@
 """
-WorkTimer V5
+WorkTimer
 
 This is the main file doing the following work:
 1. Minimal startup code
@@ -10,6 +10,7 @@ This is the main file doing the following work:
 
 import os
 import secrets
+import tempfile
 from pathlib import Path
 
 from nicegui import ui
@@ -18,7 +19,7 @@ from dotenv import load_dotenv
 # Import only what we need for startup
 from src.auth import auth_config
 from src.core import get_config_loader
-from src.pg_connection import describe_database
+from src.pg_connection import ConfigError, database_url, describe_database
 from src.pages import root_page  # noqa: F401 — importing registers all @ui.page routes
 
 
@@ -28,15 +29,19 @@ def initialize_app():
     # Load environment variables
     load_dotenv()
 
+    # Refuse a start that can't work, before anything writes to data/.
+    _require_database()
+    check_data_dir()
+
     # Pre-load configuration
-    print("=== WorkTimer V5 Initialization ===")
+    print("=== WorkTimer Initialization ===")
     config_loader = get_config_loader()
     configs = config_loader.load_all()
 
     print("=" * 60)
-    print("WorkTimer V5")
+    print("WorkTimer")
     print("=" * 60)
-    print(f"Database: {describe_database(configs['settings'].db_path)}")
+    print(f"Database: {describe_database()}")
     print(f"Sign-in: {_describe_sign_in()}")
     print(f"Debug mode: {configs['settings'].debug_mode}")
     print("Multi-client support: Enabled (with storage_secret)")
@@ -46,23 +51,57 @@ def initialize_app():
     print("=" * 60)
 
 
+DATA_DIR = Path("data")  # relative to the working directory: /app/data under Docker
+
+
+def _require_database() -> None:
+    """WorkTimer runs on Postgres only (6.4.0): no DATABASE_URL, no start."""
+    try:
+        database_url()
+    except ConfigError as e:
+        raise SystemExit(str(e)) from None
+
+
+def check_data_dir(folder: Path = DATA_DIR) -> None:
+    """Exit with one plain message unless the data folder can be created and
+    written (spec D36). Docker creates a missing bind-mounted folder as root's,
+    and the image runs as uid 1000: without this check the app would start and
+    fail later, at its first write (the storage secret, the token key, a note)."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".write-check-"):
+            pass
+    except OSError:
+        raise SystemExit(_data_dir_problem(folder)) from None
+
+
+def _data_dir_problem(folder: Path) -> str:
+    """What is wrong with the data folder, the user the app runs as, and the fix."""
+    where = folder.absolute()
+    if not hasattr(os, "getuid"):  # Windows: no uid to name
+        return (f"WorkTimer can't create or write its data folder {where}: give the "
+                "user WorkTimer runs as write access to it.")
+    uid, gid = os.getuid(), os.getgid()
+    # Under Docker the folder is the host's data-pg/, mounted at /app/data.
+    target = "data-pg (next to docker-compose.yml)" if os.getenv("WORKTIMER_DOCKER") else where
+    return (f"WorkTimer can't create or write its data folder {where}: it runs as "
+            f"uid {uid}. Give the folder to that user: sudo chown -R {uid}:{gid} {target}")
+
+
 def _describe_sign_in() -> str:
     """The sign-in mode — refusing a bad setup before the server starts:
-    multi-user needs Postgres (docs/v6_plan.md §2)."""
+    single-user mode refuses a database people have signed in to
+    (docs/v6_plan.md §2)."""
     auth = auth_config()  # AuthError on a bad WORKTIMER_AUTH setup
-    if not auth.multi_user:
-        url = os.getenv("DATABASE_URL")
-        if url:  # refuse to start single-user on a database people signed in to
-            from src.globals import _shared_pools_for
+    if auth.multi_user:
+        return f"Cloudflare Access ({auth.team_domain})"
+    from src.globals import _shared_pools_for
 
-            try:
-                _shared_pools_for(url)
-            except Exception as e:
-                raise SystemExit(f"Refusing to start: {e}")
-        return "none (single user)"
-    if not os.getenv("DATABASE_URL"):
-        raise SystemExit("WORKTIMER_AUTH=cloudflare-access needs Postgres: set DATABASE_URL.")
-    return f"Cloudflare Access ({auth.team_domain})"
+    try:
+        _shared_pools_for(database_url())
+    except Exception as e:
+        raise SystemExit(f"Refusing to start: {e}")
+    return "none (single user)"
 
 
 def _get_storage_secret() -> str:
@@ -98,6 +137,11 @@ def main():
     from src.http_safety import install
 
     install(app)
+    # GET /healthz for Docker's health check, and the Healthchecks.io
+    # heartbeat when HEALTHCHECK_APP_URL is set (src/services/heartbeat.py).
+    from src.services import heartbeat
+
+    heartbeat.install(app)
     # A message from the browser may be up to 5 MB (Socket.IO's default is
     # 1 MB): a time report pasted for the Excel import arrives in one, and a
     # larger one would drop the connection instead of being refused politely.

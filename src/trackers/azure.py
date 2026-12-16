@@ -89,12 +89,15 @@ class AzureDevOpsProvider(AzureDevOpsClient, TrackerProvider):
     def fetch_work_items(self, min_id=None, min_changed_date=None):
         """Fetch this customer's work items on its projects' backlog levels
         (tasks included) as the canonical work-item DataFrame
-        (WORK_ITEM_COLUMNS schema)."""
+        (WORK_ITEM_COLUMNS schema). Raises when the fetch fails (an HTTP or
+        service error, an expired token): an empty frame means no items."""
         status, items = self.get_workitem_level(
             level=None, return_full=True, min_id=min_id,
             min_changed_date=min_changed_date,
         )
-        if not status or not items:
+        if not status:
+            raise RuntimeError(items)  # the error message
+        if not items:
             return pd.DataFrame(columns=WORK_ITEM_COLUMNS)
 
         def _assigned_to(fields):

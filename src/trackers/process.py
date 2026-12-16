@@ -51,6 +51,33 @@ def is_open(state, category) -> bool:
     return category in (None, PROPOSED, IN_PROGRESS)
 
 
+# The combined Board's columns (6.4.0, D31): the state categories every
+# process shares — Done hidden, as on every board.
+TO_DO_COLUMN, IN_PROGRESS_COLUMN = "To do", "In progress"
+COMBINED_COLUMNS = {TO_DO_COLUMN: PROPOSED, IN_PROGRESS_COLUMN: IN_PROGRESS}
+
+
+def combined_column(state, category) -> str | None:
+    """An item's column on the combined Board: To do when not started, In
+    progress once started (a state of unknown category too) — None when it
+    is not open (is_open: finished, removed or Resolved)."""
+    if not is_open(state, category):
+        return None
+    return TO_DO_COLUMN if category == PROPOSED else IN_PROGRESS_COLUMN
+
+
+def first_state(process, wtype, category, options=()) -> str | None:
+    """The first state of `category` for `wtype` in workflow order — the
+    state a card dropped in that category's column gets. From the process;
+    without one (Jira), or where it has no states for the type, the first of
+    `options` (the tracker's state names) whose name says that category.
+    None when there is none."""
+    states = process.states.get(wtype) if process is not None else None
+    if states:
+        return next((s for s, c in states.items() if c == category), None)
+    return next((s for s in options if guess_category(s) == category), None)
+
+
 @dataclass(frozen=True)
 class Level:
     name: str            # the backlog's name, also its board's (e.g. Stories)
@@ -99,6 +126,56 @@ class Process:
 
     def category(self, wtype, state) -> str | None:
         return self.states.get(wtype, {}).get(state) or guess_category(state)
+
+    @property
+    def portfolio(self) -> tuple:
+        """The levels above the working level, root first (Epics, Features)."""
+        above = [lv for lv in self.levels if not lv.tasks]
+        return tuple(above[:-1])
+
+
+# The combined Board's level chips besides the levels above the working one,
+# which keep their own names (6.4.0, D37).
+WORKING_LEVEL, TASK_LEVEL = "Working items", "Tasks"
+
+
+def from_types(types, working_type) -> Process:
+    """The levels of a tracker without a process (Jira): one per type of its
+    hierarchy root → leaf, named as its board would be (Epics, Stories) —
+    those below `working_type`, the level people work at, its task level."""
+    types = tuple(types)
+    cut = types.index(working_type) + 1 if working_type in types else len(types)
+    return Process(tuple(
+        Level(t[:-1] + "ies" if t.endswith("y") else t + "s", (t,), tasks=i >= cut)
+        for i, t in enumerate(types)))
+
+
+def combined_level(process, wtype) -> str:
+    """A type's chip on the combined Board: its level's name above the
+    working level (Epics, Features), TASK_LEVEL on the task level, else
+    WORKING_LEVEL — the working level, and a type no level lists."""
+    level = process.level_of(wtype)
+    if level is None:
+        return WORKING_LEVEL
+    if level.tasks:
+        return TASK_LEVEL
+    return level.name if level in process.portfolio else WORKING_LEVEL
+
+
+def combined_levels(processes) -> tuple:
+    """The combined Board's chips for `processes`, root → leaf: the levels
+    above each one's working level by name — a name once, in the order the
+    processes give them (Epics before Features) — then WORKING_LEVEL, then
+    TASK_LEVEL where any has a task level."""
+    names: list = []
+    for process in processes:
+        above = [lv.name for lv in process.portfolio]
+        for i, name in enumerate(above):
+            if name not in names:
+                after = [names.index(n) for n in above[i + 1:] if n in names]
+                names.insert(min(after, default=len(names)), name)
+    tasks = any(lv.tasks for process in processes for lv in process.levels)
+    return (*names, WORKING_LEVEL, *((TASK_LEVEL,) if tasks else ()))
 
 
 _AGILE_STATES = {"New": PROPOSED, "Active": IN_PROGRESS, "Resolved": IN_PROGRESS,
