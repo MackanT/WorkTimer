@@ -1,0 +1,9 @@
+# Installed by npm ci / npm install
+node_modules/
+# npm run build: the app serves it at /next (the image builds its own)
+dist/
+# Vite and tsc caches
+*.tsbuildinfo
+.vite/
+coverage/
+*.local
