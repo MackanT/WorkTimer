@@ -102,6 +102,29 @@ class TrackerCustomer:
     currency: str
 
 
+@dataclass(frozen=True)
+class RunningTimerRow:
+    """A running timer: a typed row for the new front end's API (spec
+    next-ui-build-1, ticket 06). The keys check_running_timers reads
+    (time_id, customer_name, project_name, start_epoch) are fields of the
+    same names: it takes `dataclasses.asdict(row)`."""
+
+    time_id: int
+    customer_id: int
+    customer_name: str
+    project_id: int
+    project_name: str
+    start_time: str
+    """The start on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    start_epoch: float
+    """The start in seconds since 1970-01-01 UTC."""
+
+
+class TimerConflict(ValueError):
+    """start_timer refused: the project has a running timer, or it (or its
+    customer) is disabled. It starts only, never stops."""
+
+
 def _code_only(query: str) -> str:
     """`query` with string literals, quoted identifiers, comments and
     dollar-quoted bodies blanked out — the SQL structure that is left."""
@@ -412,6 +435,43 @@ class PgDatabase:
         """Start a timer at an explicit (local) time instead of now."""
         with self._tx() as conn:
             self._start(conn, project_id, _parse_local(start_time), self._timezone(conn))
+
+    def start_timer(self, project_id: int, started_at: datetime | None = None
+                    ) -> RunningTimerRow:
+        """Start the project's timer at now, or at `started_at` (an aware
+        instant: the device's time of a replayed start), and return it. Starts
+        only, never stops, unlike the toggling insert_time_row: TimerConflict
+        when the project has a running timer or it or its customer is
+        disabled, LookupError when the user has no such project. The project's
+        row is locked first, so two starts at once cannot both find it idle."""
+        with self._tx() as conn:
+            found = conn.execute(
+                """
+                select p.project_name, p.is_enabled and c.is_enabled
+                from projects p join customers c on c.key_customer = p.fk_customer
+                where p.key_project = %s
+                for update of p
+                """,
+                (int(project_id),),
+            ).fetchone()
+            if found is None:
+                raise LookupError(f"No project {project_id}")
+            name, enabled = found
+            if not enabled:
+                raise TimerConflict(f"{name} is disabled")
+            if self._one(conn, "select exists (select from time_entries where fk_project = %s "
+                               "and ended_at is null and deleted_at is null)", (int(project_id),)):
+                raise TimerConflict(f"A timer is already running on {name}")
+            tz = self._timezone(conn)
+            if started_at is None:
+                start = clock.now_in(tz)
+            else:
+                if started_at.tzinfo is None:  # a naive time would be read on the server's clock
+                    raise ValueError("started_at must be timezone-aware")
+                start = started_at.astimezone(tz).replace(tzinfo=None)
+            key = self._start(conn, int(project_id), start.replace(microsecond=0), tz)
+            self.log_engine.info(f"Starting timer for project {project_id}")
+            return self._running_timer_rows(conn, key)[0]
 
     def insert_manual_time_row(
         self, customer_id: int, project_id: int, start_time: str, end_time: str,
@@ -954,6 +1014,38 @@ class PgDatabase:
             order by c.customer_name collate "C", p.project_name collate "C",
                      te.key_time_entry
             """)
+
+    def get_running_timer_rows(self) -> list[RunningTimerRow]:
+        """Every running timer as a typed row, in get_running_timer_details'
+        order, with the customer's and the project's keys too: the API's
+        running timers (spec next-ui-build-1, ticket 06)."""
+        with self._tx() as conn:
+            return self._running_timer_rows(conn)
+
+    @staticmethod
+    def _running_timer_rows(conn, key: int | None = None) -> list[RunningTimerRow]:
+        """The running timers, or the one entry `key` (running or not)."""
+        where = ("te.key_time_entry = %(key)s" if key is not None
+                 else "te.ended_at is null")
+        rows = conn.execute(
+            f"""
+            select te.key_time_entry, c.key_customer, c.customer_name,
+                   p.key_project, p.project_name,
+                   {_local('te.started_at')},
+                   extract(epoch from te.started_at)::float8
+            from time_entries te
+            join projects p on p.key_project = te.fk_project
+            join customers c on c.key_customer = p.fk_customer
+            where {where} and te.deleted_at is null
+            order by c.customer_name collate "C", p.project_name collate "C",
+                     te.key_time_entry
+            """,
+            {"key": key},
+        ).fetchall()
+        return [RunningTimerRow(int(time_id), int(customer), customer_name, int(project),
+                                project_name, start_time, float(epoch))
+                for time_id, customer, customer_name, project, project_name, start_time, epoch
+                in rows]
 
     def get_running_timer_start(self, customer_id: int, project_id: int) -> pd.DataFrame:
         """start_time (local) of the project's latest running timer; empty if none."""

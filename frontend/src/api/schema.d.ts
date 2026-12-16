@@ -48,6 +48,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Running Timers
+         * @description The user's running timers by customer and project, each with its
+         *     state for the user's limit and zone.
+         */
+        get: operations["running_timers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timers/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Timer
+         * @description Start the project's timer, now or at the device's time, and answer it
+         *     with its state. 422 {"detail": "device_time is in the future"} when the
+         *     device's time is more than 2 minutes ahead. With a request id, a repeat
+         *     within 24 hours gets the first answer and starts nothing.
+         */
+        post: operations["start_timer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update": {
         parameters: {
             query?: never;
@@ -116,6 +160,77 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * RunningTimer
+         * @description A running timer with its state from timers.check_running_timers, for
+         *     the user's limit and zone (spec B4, B5).
+         */
+        RunningTimer: {
+            /** Customer Id */
+            customer_id: number;
+            /** Customer Name */
+            customer_name: string;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Long
+             * @description Running longer than the user's limit (red)
+             */
+            long: boolean;
+            /** Project Id */
+            project_id: number;
+            /** Project Name */
+            project_name: string;
+            /**
+             * Since Yesterday
+             * @description Started before today on the user's calendar
+             */
+            since_yesterday: boolean;
+            /**
+             * Start Epoch
+             * @description The start in seconds since 1970-01-01 UTC: the front end ticks from it
+             */
+            start_epoch: number;
+            /**
+             * Start Local
+             * @description The start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
+            /**
+             * Warnings
+             * @description Every warning due for it (long, since yesterday); the front end shows those it has not shown before
+             */
+            warnings: components["schemas"]["TimerWarning"][];
+        };
+        /**
+         * RunningTimers
+         * @description The user's running timers (GET /api/timers), by customer and project.
+         */
+        RunningTimers: {
+            /** Timers */
+            timers: components["schemas"]["RunningTimer"][];
+        };
+        /**
+         * StartTimer
+         * @description Start a project's timer (POST /api/timers/start).
+         */
+        StartTimer: {
+            /**
+             * Device Time
+             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it, the timer starts now
+             */
+            device_time?: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Request Id
+             * @description An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
         };
         /**
          * TimeCustomer
@@ -192,6 +307,23 @@ export interface components {
              * @description The range's first day (inclusive), on the user's calendar
              */
             start: string;
+        };
+        /**
+         * TimerWarning
+         * @description A warning about a running timer, which the front end shows once per
+         *     browser (spec B5).
+         */
+        TimerWarning: {
+            /**
+             * Id
+             * @description long:<entry id> or yesterday:<entry id>: what the browser remembers as shown
+             */
+            id: string;
+            /**
+             * Message
+             * @description The text to show, as the NiceGUI shell words it
+             */
+            message: string;
         };
         /**
          * UpdateInfo
@@ -294,6 +426,95 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    running_timers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunningTimers"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start_timer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartTimer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunningTimer"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A timer already runs on the project, or it is disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

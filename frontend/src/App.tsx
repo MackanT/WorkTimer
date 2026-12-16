@@ -25,7 +25,11 @@ const BASENAME = "/next";
 const TimePage = lazy(() => import("./pages/TimePage").then((m) => ({ default: m.TimePage })));
 
 const useStyles = makeStyles({
-  // The window's height: the shell scrolls its page, not the window.
+  // The window's height: the shell scrolls its page, not the window. On a div
+  // inside FluentProvider, never on the provider: Fluent copies the provider's
+  // className onto the mount node of every popup (menus, popovers, tooltips,
+  // notifications), which sits over the page, and this window-high background
+  // there hid the whole page while one was open.
   root: {
     display: "flex",
     flexDirection: "column",
@@ -43,21 +47,23 @@ export default function App() {
   const [queryClient] = useState(createQueryClient);
   const styles = useStyles();
   return (
-    <FluentProvider theme={theme} className={styles.root}>
-      <QueryClientProvider client={queryClient}>
-        <SignedOutBanner />
-        <BrowserRouter basename={BASENAME}>
-          <Shell>
-            <Suspense fallback={<Spinner label="Loading…" />}>
-              <Routes>
-                <Route index element={<Navigate to="/time" replace />} />
-                <Route path="time" element={<TimePage />} />
-                <Route path="*" element={<Text>This page does not exist.</Text>} />
-              </Routes>
-            </Suspense>
-          </Shell>
-        </BrowserRouter>
-      </QueryClientProvider>
+    <FluentProvider theme={theme}>
+      <div className={styles.root} data-app-root="">
+        <QueryClientProvider client={queryClient}>
+          <SignedOutBanner />
+          <BrowserRouter basename={BASENAME}>
+            <Shell>
+              <Suspense fallback={<Spinner label="Loading…" />}>
+                <Routes>
+                  <Route index element={<Navigate to="/time" replace />} />
+                  <Route path="time" element={<TimePage />} />
+                  <Route path="*" element={<Text>This page does not exist.</Text>} />
+                </Routes>
+              </Suspense>
+            </Shell>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </div>
     </FluentProvider>
   );
 }

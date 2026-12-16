@@ -8,7 +8,7 @@ layer's frames to these.
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 
 class ApiError(BaseModel):
@@ -79,3 +79,56 @@ class TimeView(BaseModel):
     start: date = Field(description="The range's first day (inclusive), on the user's calendar")
     end: date = Field(description="The range's last day (inclusive), on the user's calendar")
     customers: list[TimeCustomer]
+
+
+# ── Running timers (GET /api/timers, POST /api/timers/start) ────────────────
+
+
+class TimerWarning(BaseModel):
+    """A warning about a running timer, which the front end shows once per
+    browser (spec B5)."""
+
+    id: str = Field(description="long:<entry id> or yesterday:<entry id>: what the browser "
+                                "remembers as shown")
+    message: str = Field(description="The text to show, as the NiceGUI shell words it")
+
+
+class RunningTimer(BaseModel):
+    """A running timer with its state from timers.check_running_timers, for
+    the user's limit and zone (spec B4, B5)."""
+
+    id: int = Field(description="The time entry's key")
+    customer_id: int
+    customer_name: str
+    project_id: int
+    project_name: str
+    start_epoch: float = Field(
+        description="The start in seconds since 1970-01-01 UTC: the front end ticks from it")
+    start_local: str = Field(
+        description="The start on the user's clock, YYYY-MM-DD HH:MM:SS")
+    long: bool = Field(description="Running longer than the user's limit (red)")
+    since_yesterday: bool = Field(
+        description="Started before today on the user's calendar")
+    warnings: list[TimerWarning] = Field(
+        description="Every warning due for it (long, since yesterday); the front end shows "
+                    "those it has not shown before")
+
+
+class RunningTimers(BaseModel):
+    """The user's running timers (GET /api/timers), by customer and project."""
+
+    timers: list[RunningTimer]
+
+
+class StartTimer(BaseModel):
+    """Start a project's timer (POST /api/timers/start)."""
+
+    project_id: int
+    device_time: AwareDatetime | None = Field(
+        None, description="When the start happened on the device, ISO 8601 with its offset: "
+                          "the timer starts then. Not more than 2 minutes ahead of the "
+                          "server. Without it, the timer starts now")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this start (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")

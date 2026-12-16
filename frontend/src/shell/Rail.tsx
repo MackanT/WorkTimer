@@ -1,7 +1,8 @@
 /**
  * The B rail (spec next-ui-build-1, decisions 9 and 24; the mockup's variant
  * B): the app's mark and name with a collapse button, the nav (nav.ts), and at
- * the bottom the owner's update badge above the running timers' place.
+ * the bottom the owner's update badge above the running timers
+ * (timers/RunningTimers.tsx; collapsed: a timer icon with their count).
  * Collapsed it shows icons only, each named by a tooltip. On a phone the same
  * rail is the menu drawer's content, with a close button instead, and the
  * running timers sit in the top bar.
@@ -24,6 +25,7 @@ import {
 import { useState, type ReactElement } from "react";
 import { NavLink } from "react-router";
 import { AMBER, slate } from "../theme";
+import { RunningTimers } from "../timers/RunningTimers";
 import { Icon } from "./icons";
 import { dataInputHref, NAV, type DataInputItem, type NavItem } from "./nav";
 import { UpdateBadge } from "./UpdateBadge";
@@ -148,11 +150,6 @@ const useStyles = makeStyles({
     borderTop: `${tokens.strokeWidthThin} solid ${slate[800]}`,
   },
   bottomCollapsed: { alignItems: "center", padding: "10px 0 12px" },
-  timers: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  },
 });
 
 export interface RailProps {
@@ -224,8 +221,8 @@ export function Rail({ collapsed, variant = "rail", onToggle, onClose }: RailPro
 
       <div className={mergeClasses(styles.bottom, iconsOnly && styles.bottomCollapsed)}>
         <UpdateBadge collapsed={iconsOnly} />
-        {/* The running timers' place: ticket 06 fills it (on a phone they sit in the top bar). */}
-        {!drawer && <div className={styles.timers} data-place="running-timers" />}
+        {/* On a phone the running timers sit in the top bar, not in the drawer. */}
+        {!drawer && <RunningTimers place={iconsOnly ? "collapsed" : "rail"} />}
       </div>
     </nav>
   );

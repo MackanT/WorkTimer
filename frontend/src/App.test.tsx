@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App, { SignedOutBanner } from "./App";
 import { markSignedOut } from "./api/session";
+import { notify } from "./shell/notify";
 import { theme } from "./theme";
 
 function me(userKey: number) {
@@ -127,5 +128,34 @@ describe("an ended session", () => {
     );
 
     expect(screen.queryByText("Signed out — reload")).not.toBeInTheDocument();
+  });
+});
+
+describe("a popup", () => {
+  /** The app's root: the window-high box with the page's background. */
+  function appRoot(): HTMLElement {
+    const root = document.querySelector<HTMLElement>("[data-app-root]");
+    if (!root) throw new Error("no app root");
+    return root;
+  }
+
+  it("leaves the page visible: its mount node does not get the app's root style", async () => {
+    renderAt("/next/time");
+    await screen.findByRole("heading", { level: 2, name: "Acme" });
+
+    notify("Timer Acme / Build has run for more than 9 h", "warning", { sticky: true });
+    await screen.findByText("Timer Acme / Build has run for more than 9 h");
+
+    // Fluent copies FluentProvider's className onto every popup's mount node,
+    // which covers the page: the root style must sit on the div inside it.
+    const mounts = [...document.querySelectorAll<HTMLElement>("[data-portal-node]")];
+    expect(mounts.length).toBeGreaterThan(0);
+    const rootClasses = [...appRoot().classList];
+    expect(rootClasses.length).toBeGreaterThan(0);
+    const provider = appRoot().parentElement!;
+    expect(provider).toHaveClass("fui-FluentProvider");
+    for (const element of [provider, ...mounts]) {
+      expect(rootClasses.filter((name) => element.classList.contains(name))).toEqual([]);
+    }
   });
 });

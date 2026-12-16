@@ -1,10 +1,11 @@
 /**
  * The phone's top bar (spec next-ui-build-1, decision 25): below 700 px the
  * rail gives way to a menu button that opens it as a drawer, the app's name,
- * and the running timers' place.
+ * and the running timers: a timer icon with their count that opens their list.
  */
 import { Button, makeStyles, tokens } from "@fluentui/react-components";
 import { slate } from "../theme";
+import { RunningTimers } from "../timers/RunningTimers";
 import { Icon } from "./icons";
 
 const useStyles = makeStyles({
@@ -49,8 +50,9 @@ export function TopBar({ menuOpen, onMenu }: { menuOpen: boolean; onMenu: () => 
         onClick={onMenu}
       />
       <span className={styles.name}>WorkTimer</span>
-      {/* The running timers' place: ticket 06 fills it. */}
-      <div className={styles.timers} data-place="running-timers" />
+      <div className={styles.timers}>
+        <RunningTimers place="phone" />
+      </div>
     </header>
   );
 }

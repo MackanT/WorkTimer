@@ -31,7 +31,7 @@ def _operation_id(route: APIRoute) -> str:
 def api_router() -> APIRouter:
     """Every /api route: each area's router under the one prefix. A request
     without a sign-in gets 401 and an ApiError body (deps.py)."""
-    from . import routes_me, routes_shell, routes_time
+    from . import routes_me, routes_shell, routes_time, routes_timers
     from .models import ApiError
 
     router = APIRouter(
@@ -42,6 +42,7 @@ def api_router() -> APIRouter:
     router.include_router(routes_me.router)
     router.include_router(routes_shell.router)
     router.include_router(routes_time.router)
+    router.include_router(routes_timers.router)
     return router
 
 

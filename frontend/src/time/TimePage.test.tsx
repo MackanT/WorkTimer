@@ -71,11 +71,11 @@ function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
   return fetchMock;
 }
 
-/** The /api/time requests made, in order. */
+/** The /api/time requests made, in order (not /api/timers, which the rail asks). */
 function timeRequests(fetchMock: ReturnType<typeof mockApi>): string[] {
   return fetchMock.mock.calls
     .map(([input]) => String(input))
-    .filter((url) => url.startsWith("/api/time"));
+    .filter((url) => new URL(url, "http://localhost").pathname === "/api/time");
 }
 
 async function renderPage() {

@@ -1,6 +1,8 @@
 import { FluentProvider } from "@fluentui/react-components";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient } from "../api/client";
 import { theme } from "../theme";
 import { CustomerCard, type TimeCustomer } from "./CustomerCard";
 
@@ -15,10 +17,26 @@ const ACME: TimeCustomer = {
   ],
 };
 
+// The rows ask /api/timers for their running timers' times: none here
+// (timers/start.test.tsx has rows with one).
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ timers: [] }), {
+          headers: { "content-type": "application/json" },
+        }),
+    ),
+  );
+});
+
 function renderCard(customer: TimeCustomer, showBonus = false) {
   render(
     <FluentProvider theme={theme}>
-      <CustomerCard customer={customer} showBonus={showBonus} />
+      <QueryClientProvider client={createQueryClient()}>
+        <CustomerCard customer={customer} showBonus={showBonus} />
+      </QueryClientProvider>
     </FluentProvider>,
   );
   return screen.getByRole("region", { name: customer.name });
@@ -63,19 +81,17 @@ describe("a customer's card", () => {
     );
   });
 
-  it("has an unticked box per project, not yet starting anything", () => {
+  it("has a box per project, ticked while its timer runs", () => {
     const card = renderCard(ACME);
 
     const boxes = within(card).getAllByRole("checkbox");
     expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual([
       "Start timer: Build",
-      "Start timer: Support",
+      "Timer running: Support",
       "Start timer: Idle",
     ]);
-    for (const box of boxes) {
-      expect(box).not.toBeChecked();
-      expect(box).toBeDisabled();
-    }
+    expect(boxes.map((box) => (box as HTMLInputElement).checked)).toEqual([false, true, false]);
+    for (const box of boxes) expect(box).toBeEnabled();
   });
 
   it("shows a customer without projects with no rows", () => {
