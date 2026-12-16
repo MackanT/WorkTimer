@@ -71,6 +71,9 @@ services:
       # The server's test copy only (scripts/test-copy.sh): 1 lets single-user
       # mode start on a copy of the hosted data, as user 1. Never set on live.
       - WORKTIMER_TEST_COPY=${WORKTIMER_TEST_COPY:-}
+      # The new front end (/next and its API, /api): 1 = on. On locally
+      # (.env.template) and on the test copy. Never set on live until 7.0.0.
+      - WORKTIMER_NEXT_UI=${WORKTIMER_NEXT_UI:-}
       # Monitoring (docs/staging.md): a Healthchecks.io ping URL. Unset = off.
       - HEALTHCHECK_APP_URL=${HEALTHCHECK_APP_URL:-}
     # Up while GET /healthz answers 200, i.e. the app reaches its database

@@ -1,0 +1,98 @@
+{
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "description": "An error answer, FastAPI's shape: {\"detail\": \"...\"}.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ApiError",
+        "type": "object"
+      },
+      "Me": {
+        "description": "Who the signed-in user is (GET /api/me).",
+        "properties": {
+          "is_owner": {
+            "description": "User 1, who sees the owner-only parts (the update badge)",
+            "title": "Is Owner",
+            "type": "boolean"
+          },
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once; 0 = off",
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "timezone": {
+            "description": "The user's IANA time zone: calendar time is theirs",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "user_key": {
+            "description": "The user's key: 1 is the owner",
+            "title": "User Key",
+            "type": "integer"
+          },
+          "version": {
+            "description": "WorkTimer's version (pyproject's project.version)",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_key",
+          "is_owner",
+          "timezone",
+          "long_timer_hours",
+          "version"
+        ],
+        "title": "Me",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "WorkTimer API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/me": {
+      "get": {
+        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Me",
+        "tags": [
+          "me"
+        ]
+      }
+    }
+  }
+}
