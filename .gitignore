@@ -29,3 +29,6 @@ config/description_templates.yml
 data-pg/
 backups-pg/
 staging-reports/
+
+# Claude Code build worktrees (build-in-slices)
+.claude/worktrees/
