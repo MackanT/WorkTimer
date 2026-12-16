@@ -63,6 +63,31 @@ def test_config_defaults_to_single_user(monkeypatch):
     assert not AuthConfig.from_env().multi_user
 
 
+@pytest.mark.parametrize("value, test_copy", [
+    (None, False), ("", False), ("1", True), (" 1 ", True), ("true", False), ("yes", False),
+    ("0", False),
+])
+def test_the_test_copy_switch_is_exactly_1(monkeypatch, value, test_copy):
+    """6.4.2: WORKTIMER_TEST_COPY=1 (the server's test copy) lets single-user
+    mode run on a copy of hosted data; anything else leaves the check on."""
+    monkeypatch.delenv("WORKTIMER_AUTH", raising=False)
+    if value is None:
+        monkeypatch.delenv("WORKTIMER_TEST_COPY", raising=False)
+    else:
+        monkeypatch.setenv("WORKTIMER_TEST_COPY", value)
+
+    assert AuthConfig.from_env().test_copy is test_copy
+
+
+def test_the_test_copy_switch_means_nothing_when_hosted(monkeypatch):
+    monkeypatch.setenv("WORKTIMER_AUTH", "cloudflare-access")
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "acme.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("WORKTIMER_TEST_COPY", "1")
+
+    assert AuthConfig.from_env().test_copy is False
+
+
 def test_cloudflare_access_needs_its_team_and_audience(monkeypatch):
     monkeypatch.delenv("WORKTIMER_OWNER_EMAIL", raising=False)
     monkeypatch.setenv("WORKTIMER_AUTH", "cloudflare-access")

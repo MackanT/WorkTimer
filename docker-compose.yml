@@ -68,6 +68,9 @@ services:
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       - WORKTIMER_OWNER_EMAIL=${WORKTIMER_OWNER_EMAIL:-}
+      # The server's test copy only (scripts/test-copy.sh): 1 lets single-user
+      # mode start on a copy of the hosted data, as user 1. Never set on live.
+      - WORKTIMER_TEST_COPY=${WORKTIMER_TEST_COPY:-}
       # Monitoring (docs/staging.md): a Healthchecks.io ping URL. Unset = off.
       - HEALTHCHECK_APP_URL=${HEALTHCHECK_APP_URL:-}
     # Up while GET /healthz answers 200, i.e. the app reaches its database

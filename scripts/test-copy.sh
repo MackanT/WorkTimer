@@ -87,6 +87,9 @@ WORKTIMER_READONLY_PASSWORD=$(secret)
 EOF
             )
         fi
+        # Single-user on a copy of the hosted data, which a single-user start
+        # otherwise refuses (src/globals.py). Added to copies made before 6.4.2.
+        grep -q '^WORKTIMER_TEST_COPY=1$' "$copy/.env" || echo 'WORKTIMER_TEST_COPY=1' >> "$copy/.env"
 
         # Never live's images: a branch whose docker-compose.yml predates
         # WORKTIMER_IMAGE_TAG would build over them.

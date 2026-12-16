@@ -60,3 +60,44 @@ def test_two_first_calls_at_once_build_one_set_of_pools():
     assert len(_Pools.opened) == 1
     assert got == [_Pools.opened[0]] * 2
     assert wt_globals._shared_pools == {URL: _Pools.opened[0]}
+
+
+# ── 6.4.2: the server's test copy runs single-user on a copy of hosted data ──
+
+
+class _SignedInPools(_Pools):
+    """A copy of the hosted database: people have signed in to it."""
+
+    closed = 0
+
+    def __init__(self, config):
+        _Pools.opened.append(self)
+
+    def signed_in_users(self) -> int:
+        return 6
+
+    def close(self):
+        _SignedInPools.closed += 1
+
+
+def test_single_user_refuses_a_database_people_signed_in_to(monkeypatch):
+    from src.pg_connection import ConfigError
+
+    monkeypatch.setattr(pg_connection, "Pools", _SignedInPools)
+    _SignedInPools.closed = 0
+
+    with pytest.raises(ConfigError, match="6 signed-in user"):
+        wt_globals._shared_pools_for(URL)
+    assert _SignedInPools.closed == 1 and wt_globals._shared_pools == {}
+
+
+def test_the_test_copy_runs_single_user_as_user_1_and_says_so(monkeypatch, caplog):
+    monkeypatch.setattr(pg_connection, "Pools", _SignedInPools)
+    monkeypatch.setattr(auth, "_config", auth.AuthConfig(test_copy=True))
+
+    with caplog.at_level("WARNING"):
+        assert wt_globals.user_key_for(None) == pg_connection.LOCAL_USER == 1
+
+    assert wt_globals._shared_pools == {URL: _Pools.opened[0]}
+    assert "Test copy (WORKTIMER_TEST_COPY=1)" in caplog.text
+    assert "6 signed-in user(s)" in caplog.text

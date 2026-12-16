@@ -97,21 +97,28 @@ class SaveData:
 def _shared_pools_for(url: str):
     """The connection pools for DATABASE_URL, opened once. A single-user
     process refuses a database people have signed in to: without a login it
-    would be open to anyone who reaches it (docs/v6_plan.md §2). Requests
-    resolve their user in worker threads, so the first ones can arrive at
-    once: a lock lets one of them build the pools."""
+    would be open to anyone who reaches it (docs/v6_plan.md §2). The one
+    exception is the server's test copy (WORKTIMER_TEST_COPY=1, 6.4.2): a copy
+    of the hosted data on 127.0.0.1, reached only through SSH, run as user 1
+    (the owner). Requests resolve their user in worker threads, so the first
+    ones can arrive at once: a lock lets one of them build the pools."""
     with _shared_pools_lock:
         if url not in _shared_pools:
             from .auth import auth_config
             from .pg_connection import ConfigError, PgConfig, Pools
 
+            config = auth_config()
             pools = Pools(PgConfig.from_env())
-            signed_in = 0 if auth_config().multi_user else pools.signed_in_users()
-            if signed_in:
+            signed_in = 0 if config.multi_user else pools.signed_in_users()
+            if signed_in and not config.test_copy:
                 pools.close()
                 raise ConfigError(
                     f"This database has {signed_in} signed-in user(s): run it with "
                     "WORKTIMER_AUTH=cloudflare-access. Single-user mode has no login.")
+            if signed_in:
+                logging.getLogger(__name__).warning(
+                    "Test copy (WORKTIMER_TEST_COPY=1): this database has %d signed-in "
+                    "user(s); running single-user, as user 1, without a login", signed_in)
             _shared_pools[url] = pools
         return _shared_pools[url]
 

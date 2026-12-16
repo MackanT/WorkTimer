@@ -106,6 +106,11 @@ live), on `127.0.0.1:8081` only. It has no backups, no monitoring pings, no
 tunnel and **no tracker tokens**: it never syncs with DevOps or Jira or
 writes to them. From live it only reads (a dump, the files).
 
+A single-user WorkTimer refuses a database people have signed in to — it has
+no login — so the copy's `.env` holds `WORKTIMER_TEST_COPY=1`, the one
+exception (6.4.2): the app starts anyway, as user 1, and says so in its log.
+`test-copy.sh` writes that line; never set it on live.
+
 **The routine**, from the live checkout (`ssh worktimer`, then
 `cd /opt/worktimer`):
 
