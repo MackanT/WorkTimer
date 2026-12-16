@@ -25,6 +25,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Update
+         * @description The newer version on main and what's new since the running one, for
+         *     the owner; {"available": false} for everyone else.
+         */
+        get: operations["update"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -68,6 +89,33 @@ export interface components {
              */
             version: string;
         };
+        /**
+         * UpdateInfo
+         * @description The owner's update badge (GET /api/update). Everyone else, and the owner
+         *     while nothing newer is on main, gets {"available": false} alone.
+         */
+        UpdateInfo: {
+            /**
+             * Available
+             * @description A newer version is on main: the badge shows
+             */
+            available: boolean;
+            /**
+             * Current
+             * @description The version running here
+             */
+            current?: string | null;
+            /**
+             * Latest
+             * @description The newer version on main
+             */
+            latest?: string | null;
+            /**
+             * Whats New
+             * @description Markdown: main's changelog sections newer than the running version; empty when main's changelog could not be read
+             */
+            whats_new?: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -93,6 +141,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateInfo"];
                 };
             };
             /** @description Not signed in */

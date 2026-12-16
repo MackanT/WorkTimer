@@ -53,6 +53,57 @@
         ],
         "title": "Me",
         "type": "object"
+      },
+      "UpdateInfo": {
+        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone.",
+        "properties": {
+          "available": {
+            "description": "A newer version is on main: the badge shows",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version running here",
+            "title": "Current"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newer version on main",
+            "title": "Latest"
+          },
+          "whats_new": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Markdown: main's changelog sections newer than the running version; empty when main's changelog could not be read",
+            "title": "Whats New"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "UpdateInfo",
+        "type": "object"
       }
     }
   },
@@ -91,6 +142,38 @@
         "summary": "Me",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/update": {
+      "get": {
+        "description": "The newer version on main and what's new since the running one, for\nthe owner; {\"available\": false} for everyone else.",
+        "operationId": "update",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Update",
+        "tags": [
+          "shell"
         ]
       }
     }

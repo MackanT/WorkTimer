@@ -1,0 +1,295 @@
+"""The B shell's API (spec next-ui-build-1, ticket 04): GET /api/update for the
+owner's update badge, the JSON 404 every unknown /api path gets, and the new
+shell's navigation, which follows config/config_ui.yml.
+
+The app is put together as main.py does it (main.install_routes) on a plain
+FastAPI app that, like NiceGUI's, answers a raised 404 with an HTML page. The
+update check's network fetches are faked, and its daily gate reads a dict, so
+nothing reaches GitHub or NiceGUI's storage. The users live on throwaway
+databases of the dev Postgres; a hosted one carries a simulated Access token
+(tests/_access.py).
+"""
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from starlette.testclient import TestClient
+
+import main
+from _access import ADA, CONFIG, token, verifier
+from src import api, auth
+from src import globals as wt_globals
+from src.api import next_static
+from src.auth import ACCESS_HEADER, AuthConfig
+from src.core import app as core_app
+from src.services import update_checker
+
+ROOT = Path(__file__).resolve().parents[1]
+NICEGUI_404 = "<html><body>404: NiceGUI's page</body></html>"
+SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
+
+CHANGELOG = """\
+## Changelog
+### 99.0.0 (2027-03-01)
+- **Features**
+  - ad the newest thing
+
+### 7.0.0 (2027-01-10)
+- ad the new front end for everyone
+
+### 6.5.0 (2026-12-16)
+- ad the new front end behind a switch
+
+### 6.4.3 (2026-12-16)
+- up older news
+"""
+
+
+class _App(FastAPI):
+    """The app as NiceGUI gives it: FastAPI plus on_startup (the heartbeat's),
+    and an HTML page for a raised 404 (NiceGUI's exception_handler(404))."""
+
+    def __init__(self):
+        super().__init__()
+
+        @self.exception_handler(404)
+        async def _html_404(request, exception):
+            return HTMLResponse(NICEGUI_404, status_code=404)
+
+    def on_startup(self, handler):
+        self.startup = handler
+
+
+def _client(monkeypatch, switch: str | None = "1") -> TestClient:
+    """The app as main.py sets it up, with WORKTIMER_NEXT_UI = `switch`."""
+    if switch is None:
+        monkeypatch.delenv(api.SWITCH, raising=False)
+    else:
+        monkeypatch.setenv(api.SWITCH, switch)
+    app = _App()
+    main.install_routes(app)
+    return TestClient(app)
+
+
+# ── An unknown /api path ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/nowhere", "/api/me/more",
+                                  "/api/update/x", "/api/nowhere?span=Day"])
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+def test_an_unknown_api_path_answers_a_json_404(monkeypatch, method, path):
+    client = _client(monkeypatch)
+
+    response = client.request(method, path, headers=SAME_ORIGIN)
+
+    assert response.status_code == 404
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"detail": "Not found"}
+
+
+def test_a_known_api_path_keeps_its_405(monkeypatch):
+    client = _client(monkeypatch)
+
+    response = client.post("/api/me", headers=SAME_ORIGIN)
+
+    assert response.status_code == 405
+    assert response.json() == {"detail": "Method Not Allowed"}
+    assert response.headers["allow"] == "GET"
+
+
+def test_the_catch_all_is_the_last_route(monkeypatch):
+    paths = [getattr(route, "path", None) for route in _client(monkeypatch).app.routes]
+
+    assert paths[-2:] == ["/api/{path:path}", "/api"]
+    assert paths.index("/api/me") < paths.index("/api/{path:path}")
+    assert paths.index("/api/update") < paths.index("/api/{path:path}")
+
+
+def test_the_catch_all_takes_nothing_outside_api(monkeypatch, tmp_path):
+    monkeypatch.setattr(next_static, "DIST", tmp_path / "dist")  # not built
+    client = _client(monkeypatch)
+
+    assert client.get("/apis").text == NICEGUI_404
+    assert client.get("/nowhere").text == NICEGUI_404
+    assert client.get("/next/time").text == next_static.NOT_BUILT
+
+
+def test_with_the_switch_off_an_api_path_is_niceguis_404(monkeypatch):
+    client = _client(monkeypatch, switch=None)
+
+    response = client.get("/api/nowhere")
+
+    assert response.status_code == 404
+    assert response.text == NICEGUI_404
+
+
+def test_the_catch_all_is_not_in_the_schema():
+    from src.api import openapi
+
+    assert set(openapi.schema()["paths"]) == {"/api/me", "/api/update"}
+
+
+# ── GET /api/update ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def app_db(pg_schema_db, pg_logins, tmp_path, monkeypatch):
+    """A fresh database as the app's DATABASE_URL, single-user; the data
+    folder and user 1's settings in tmp_path. Yields the admin conninfo."""
+    from psycopg.conninfo import make_conninfo
+
+    url = make_conninfo(pg_schema_db, user="worktimer_app", password=pg_logins["worktimer_app"])
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.delenv("DATABASE_URL_READONLY", raising=False)
+    monkeypatch.setenv("DB_NAME", str(tmp_path / "data" / "worktimer.db"))
+    monkeypatch.setenv("WORKTIMER_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.setattr(core_app, "_config_loaders", {})
+    monkeypatch.setattr(auth, "_config", AuthConfig())
+    monkeypatch.setattr(auth, "_verifier", None)
+    yield pg_schema_db
+    for key in [k for k in wt_globals._shared_databases if k[0] == url]:
+        wt_globals._shared_databases.pop(key)
+    if url in wt_globals._shared_pools:
+        wt_globals._shared_pools.pop(url).close()
+
+
+@pytest.fixture
+def github(monkeypatch) -> SimpleNamespace:
+    """main on GitHub, faked: its version (`latest`, None = the running one)
+    and its changelog (`changelog`, None = the fetch fails). This install runs
+    6.5.0. `fetches` lists what was fetched. The check's daily gate and
+    process cache start empty."""
+    main_branch = SimpleNamespace(latest="99.0.0", changelog=CHANGELOG, fetches=[])
+
+    def fetch_latest():
+        main_branch.fetches.append("pyproject.toml")
+        return main_branch.latest or update_checker._current_version()
+
+    def fetch_changelog():
+        main_branch.fetches.append("CHANGELOG.md")
+        if main_branch.changelog is None:
+            raise OSError("GitHub is unreachable")
+        return main_branch.changelog
+
+    monkeypatch.setattr(update_checker, "_current_version", lambda: "6.5.0")
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", fetch_latest)
+    monkeypatch.setattr(update_checker, "fetch_remote_changelog_blocking", fetch_changelog)
+    monkeypatch.setattr(update_checker, "_process_cache", None)
+    monkeypatch.setattr(update_checker, "app", SimpleNamespace(storage=SimpleNamespace(general={})))
+    return main_branch
+
+
+@pytest.mark.postgres
+def test_the_owner_gets_the_latest_version_and_whats_new_since_theirs(monkeypatch, app_db,
+                                                                      github):
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "available": True,
+        "latest": "99.0.0",
+        "current": "6.5.0",
+        "whats_new": ("### 99.0.0 (2027-03-01)\n- **Features**\n  - ad the newest thing\n\n"
+                      "### 7.0.0 (2027-01-10)\n- ad the new front end for everyone"),
+    }
+    assert github.fetches == ["pyproject.toml", "CHANGELOG.md"]
+
+
+@pytest.mark.postgres
+def test_the_owner_hears_of_nothing_while_main_is_not_newer(monkeypatch, app_db, github):
+    github.latest = None
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False}
+    assert github.fetches == ["pyproject.toml"]  # no changelog to read
+
+
+@pytest.mark.postgres
+def test_the_badge_still_shows_when_mains_changelog_cannot_be_read(monkeypatch, app_db, github):
+    github.changelog = None
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.json() == {"available": True, "latest": "99.0.0", "current": "6.5.0",
+                               "whats_new": ""}
+
+
+@pytest.mark.postgres
+def test_the_check_runs_once_a_day_not_once_a_request(monkeypatch, app_db, github):
+    client = _client(monkeypatch)
+
+    assert client.get("/api/update").json()["latest"] == "99.0.0"
+    assert client.get("/api/update").json()["latest"] == "99.0.0"
+
+    assert github.fetches.count("pyproject.toml") == 1
+
+
+@pytest.mark.postgres
+def test_another_user_gets_available_false_and_no_check(monkeypatch, app_db, github):
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    monkeypatch.setattr(auth, "_verifier", verifier())
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update", headers={ACCESS_HEADER: token(sub=ADA)})
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False}
+    assert github.fetches == []  # the update check never runs for them
+
+
+def test_update_needs_a_sign_in(monkeypatch):
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    monkeypatch.setattr(auth, "_verifier", verifier())
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Not signed in"}
+
+
+# ── The new shell's navigation (frontend/src/shell/nav.ts) ──────────────────
+
+
+def _config_ui() -> dict:
+    return yaml.safe_load((ROOT / "config" / "config_ui.yml").read_text(encoding="utf-8"))
+
+
+def _nav_ts() -> str:
+    return (ROOT / "frontend" / "src" / "shell" / "nav.ts").read_text(encoding="utf-8")
+
+
+def test_the_new_shells_nav_has_config_uis_entries_in_its_order():
+    navigation = {key: row for key, row in _config_ui()["navigation"].items()
+                  if row.get("enabled", True)}
+
+    entries = re.findall(r'key: "(\w+)",\s*label: "([^"]+)"', _nav_ts())
+
+    assert entries == [(key, row["label"]) for key, row in navigation.items()]
+    # Every page but the Time Tracker (/next/time) and Data Input (a flyout)
+    # is NiceGUI's, at its path.
+    pages = re.findall(r'page\("([^"]+)"\)', _nav_ts())
+    assert pages == [row["path"] for key, row in navigation.items()
+                     if key not in ("home", "data_input")]
+
+
+def test_the_data_input_flyout_opens_config_uis_entity_dialogs():
+    sections = {name: section["meta"] for name, section in _config_ui()["add_data_page"].items()
+                if section.get("meta", {}).get("build_function") == "render_entity_tabs"}
+
+    items = re.findall(r'entity: "(\w+)",\s*label: "([^"]+)"', _nav_ts())
+
+    assert sorted(items) == sorted((name, meta["friendly_name"])
+                                   for name, meta in sections.items())
+    assert [label for _, label in items] == ["Customers", "Projects", "Bonus", "Trackers"]

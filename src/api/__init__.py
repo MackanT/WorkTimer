@@ -31,7 +31,7 @@ def _operation_id(route: APIRoute) -> str:
 def api_router() -> APIRouter:
     """Every /api route: each area's router under the one prefix. A request
     without a sign-in gets 401 and an ApiError body (deps.py)."""
-    from . import routes_me
+    from . import routes_me, routes_shell
     from .models import ApiError
 
     router = APIRouter(
@@ -40,13 +40,16 @@ def api_router() -> APIRouter:
         generate_unique_id_function=_operation_id,
     )
     router.include_router(routes_me.router)
+    router.include_router(routes_shell.router)
     return router
 
 
 def install(app) -> None:
     """Add /api and /next to the app. main.py calls it before ui.run, and
     only when enabled()."""
-    from . import next_static
+    from . import next_static, routes_shell
 
     app.include_router(api_router())
     next_static.install(app)
+    # Last: any other /api path answers a JSON 404, not NiceGUI's HTML page.
+    app.include_router(routes_shell.unknown)

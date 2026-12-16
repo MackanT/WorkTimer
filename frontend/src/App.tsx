@@ -5,37 +5,36 @@ import {
   MessageBar,
   MessageBarActions,
   MessageBarBody,
-  Spinner,
   Text,
-  Title2,
   tokens,
 } from "@fluentui/react-components";
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { BrowserRouter, Route, Routes } from "react-router";
-import { api, createQueryClient, errorMessage } from "./api/client";
-import { SIGNED_OUT_TEXT, SignedOutError, useSignedOut } from "./api/session";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { createQueryClient } from "./api/client";
+import { SIGNED_OUT_TEXT, useSignedOut } from "./api/session";
+import { TimePage } from "./pages/TimePage";
+import { Shell } from "./shell/Shell";
 import { theme } from "./theme";
 
 /** The app is served at /next (spec next-ui-build-1 B2). */
 const BASENAME = "/next";
 
 const useStyles = makeStyles({
+  // The window's height: the shell scrolls its page, not the window.
   root: {
-    minHeight: "100vh",
+    display: "flex",
+    flexDirection: "column",
+    height: "100dvh",
     backgroundColor: tokens.colorNeutralBackground2,
   },
   banner: {
-    position: "sticky",
-    top: 0,
+    flexShrink: 0,
     zIndex: 1000,
-  },
-  page: {
-    padding: `${tokens.spacingVerticalXXL} ${tokens.spacingHorizontalXXL}`,
   },
 });
 
-/** The whole app: theme, queries, the signed-out banner and the pages. */
+/** The whole app: theme, queries, the signed-out banner and the shell with its pages. */
 export default function App() {
   const [queryClient] = useState(createQueryClient);
   const styles = useStyles();
@@ -44,13 +43,13 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <SignedOutBanner />
         <BrowserRouter basename={BASENAME}>
-          <main className={styles.page}>
+          <Shell>
             <Routes>
-              <Route index element={<Home />} />
-              <Route path="time" element={<Home />} />
+              <Route index element={<Navigate to="/time" replace />} />
+              <Route path="time" element={<TimePage />} />
               <Route path="*" element={<Text>This page does not exist.</Text>} />
             </Routes>
-          </main>
+          </Shell>
         </BrowserRouter>
       </QueryClientProvider>
     </FluentProvider>
@@ -76,17 +75,4 @@ export function SignedOutBanner({ onReload = reloadPage }: { onReload?: () => vo
 
 function reloadPage() {
   window.location.reload();
-}
-
-/** The placeholder home (/next/ and /next/time) until the Time Tracker moves in. */
-function Home() {
-  const me = useQuery({
-    queryKey: ["me"],
-    queryFn: ({ signal }) => api.get("/api/me", { signal }),
-  });
-  if (me.isPending) return <Spinner label="Loading…" />;
-  if (me.isError) {
-    return me.error instanceof SignedOutError ? null : <Text>{errorMessage(me.error)}</Text>;
-  }
-  return <Title2 as="h1">{`Hello, user ${me.data.user_key}`}</Title2>;
 }
