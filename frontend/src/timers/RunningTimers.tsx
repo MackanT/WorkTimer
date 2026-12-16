@@ -8,8 +8,8 @@
  * once per browser (warnings.ts).
  *
  * Nothing shows while no timer runs, and nothing when /api/timers fails: the
- * Time Tracker's own errors say what is wrong. Stop opens nothing until the
- * stop dialog comes (ticket 07): without `onStop` it is disabled.
+ * Time Tracker's own errors say what is wrong. Stop opens the stop dialog
+ * (StopDialog.tsx, ticket 07) for that timer, and closes the list's popover.
  */
 import {
   Button,
@@ -20,8 +20,10 @@ import {
   PopoverTrigger,
   tokens,
 } from "@fluentui/react-components";
+import { useState } from "react";
 import { AMBER, slate } from "../theme";
 import { Icon } from "../shell/icons";
+import { StopDialog } from "./StopDialog";
 import { elapsedSince, useNow, useRunningTimers, type RunningTimer } from "./useTimers";
 import { useTimerWarnings } from "./warnings";
 
@@ -139,16 +141,33 @@ export type RunningTimersPlace = "rail" | "collapsed" | "phone";
 
 export interface RunningTimersProps {
   place: RunningTimersPlace;
-  /** Stop a timer (ticket 07's dialog); Stop is disabled without it. */
-  onStop?: (timer: RunningTimer) => void;
 }
 
-export function RunningTimers({ place, onStop }: RunningTimersProps) {
+export function RunningTimers({ place }: RunningTimersProps) {
   const { data: timers } = useRunningTimers();
   useTimerWarnings(timers);
-  if (!timers?.length) return null;
-  if (place === "rail") return <TimerList timers={timers} onStop={onStop} />;
-  return <TimersButton timers={timers} place={place} onStop={onStop} />;
+  // The timer as Stop found it: the dialog stays open if it ends elsewhere meanwhile.
+  const [stopping, setStopping] = useState<RunningTimer | null>(null);
+  const dialog = stopping && (
+    <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />
+  );
+  let list = null;
+  if (timers?.length) {
+    list =
+      place === "rail" ? (
+        <TimerList timers={timers} onStop={setStopping} />
+      ) : (
+        <TimersButton timers={timers} place={place} onStop={setStopping} />
+      );
+  }
+  // One shape whether timers run or not, so the dialog is never mounted anew
+  // when its timer leaves the list.
+  return (
+    <>
+      {list}
+      {dialog}
+    </>
+  );
 }
 
 /** "Customer / Project". */
@@ -162,7 +181,7 @@ function TimerList({
   inPopover = false,
 }: {
   timers: readonly RunningTimer[];
-  onStop?: (timer: RunningTimer) => void;
+  onStop: (timer: RunningTimer) => void;
   inPopover?: boolean;
 }) {
   const styles = useStyles();
@@ -186,8 +205,7 @@ function TimerList({
               className={styles.stop}
               icon={<Icon name="stop" size={14} filled />}
               aria-label={`Stop ${label}`}
-              disabled={!onStop}
-              onClick={() => onStop?.(timer)}
+              onClick={() => onStop(timer)}
             >
               Stop
             </Button>
@@ -206,15 +224,18 @@ function TimersButton({
 }: {
   timers: readonly RunningTimer[];
   place: "collapsed" | "phone";
-  onStop?: (timer: RunningTimer) => void;
+  onStop: (timer: RunningTimer) => void;
 }) {
   const styles = useStyles();
+  const [open, setOpen] = useState(false);
   const long = timers.filter((timer) => timer.long).length;
   const label =
     `${timers.length} running ${timers.length === 1 ? "timer" : "timers"}` +
     (long ? `, ${long} ${TOO_LONG}` : "");
   return (
     <Popover
+      open={open}
+      onOpenChange={(_, data) => setOpen(data.open)}
       positioning={place === "phone" ? "below-end" : { position: "after", align: "bottom" }}
       withArrow
     >
@@ -238,7 +259,14 @@ function TimersButton({
       </span>
       <PopoverSurface className={styles.surface} aria-label="Running timers">
         <div className={styles.heading}>Running timers</div>
-        <TimerList timers={timers} onStop={onStop} inPopover />
+        <TimerList
+          timers={timers}
+          onStop={(timer) => {
+            setOpen(false);
+            onStop(timer);
+          }}
+          inPopover
+        />
       </PopoverSurface>
     </Popover>
   );

@@ -69,6 +69,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timers/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Timer
+         * @description Delete the project's running timer (the stop dialog's Delete) and
+         *     answer which entry went. With a request id, a repeat within 24 hours gets
+         *     the first answer and deletes nothing.
+         */
+        post: operations["discard_timer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timers/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stop Projects
+         * @description The projects a timer on the project can be logged under when it
+         *     stops: its customer's enabled projects in the user's order, and the
+         *     project itself.
+         */
+        get: operations["stop_projects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timers/start": {
         parameters: {
             query?: never;
@@ -86,6 +130,32 @@ export interface paths {
          *     within 24 hours gets the first answer and starts nothing.
          */
         post: operations["start_timer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timers/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Timer
+         * @description Stop the project's running timer at now, at end_time (the user's
+         *     clock) or at the device's time, with the comment, and logged under
+         *     new_project_id when given, and answer the entry. 422 {"detail": ...} when
+         *     the device's time is more than 2 minutes ahead, when the stop is before
+         *     the timer's start, and when new_project_id is not one of the same
+         *     customer's projects. With a request id, a repeat within 24 hours gets the
+         *     first answer and stops nothing.
+         */
+        post: operations["stop_timer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -125,6 +195,36 @@ export interface components {
             /** Detail */
             detail: string;
         };
+        /**
+         * DiscardTimer
+         * @description Discard a project's running timer (POST /api/timers/discard): the stop
+         *     dialog's Delete.
+         */
+        DiscardTimer: {
+            /**
+             * Project Id
+             * @description The project the timer runs on
+             */
+            project_id: number;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * DiscardedTimer
+         * @description The running timer a discard deleted.
+         */
+        DiscardedTimer: {
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /** Project Id */
+            project_id: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -160,6 +260,19 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * ProjectOption
+         * @description A project a running timer can be logged under when it stops.
+         */
+        ProjectOption: {
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * RunningTimer
@@ -231,6 +344,82 @@ export interface components {
              * @description An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+        };
+        /**
+         * StopProjects
+         * @description The stop dialog's project select (GET /api/timers/projects): the
+         *     customer's enabled projects in the user's order, the timer's own too.
+         */
+        StopProjects: {
+            /** Projects */
+            projects: components["schemas"]["ProjectOption"][];
+        };
+        /**
+         * StopTimer
+         * @description Stop a project's running timer (POST /api/timers/stop).
+         */
+        StopTimer: {
+            /**
+             * Comment
+             * @description What work was done: the entry's comment
+             */
+            comment?: string | null;
+            /**
+             * Device Time
+             * @description When the stop happened on the device, ISO 8601 with its offset. Not more than 2 minutes ahead of the server. Without it and end_time, the timer stops now
+             */
+            device_time?: string | null;
+            /**
+             * End Time
+             * @description The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says
+             */
+            end_time?: string | null;
+            /**
+             * New Project Id
+             * @description Log the entry under this project instead: another of the same customer's
+             */
+            new_project_id?: number | null;
+            /**
+             * Project Id
+             * @description The project the timer runs on
+             */
+            project_id: number;
+            /**
+             * Request Id
+             * @description An id the device made for this stop (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * StoppedEntry
+         * @description The time entry a stop ended.
+         */
+        StoppedEntry: {
+            /**
+             * End Local
+             * @description The stop on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            end_local: string;
+            /**
+             * Hours
+             * @description The exact duration in hours
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it is logged under (after a move)
+             */
+            project_id: number;
+            /**
+             * Start Local
+             * @description The start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
         };
         /**
          * TimeCustomer
@@ -473,6 +662,107 @@ export interface operations {
             };
         };
     };
+    discard_timer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscardTimer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscardedTimer"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No timer runs on the project */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_projects: {
+        parameters: {
+            query: {
+                /** @description The project the timer runs on */
+                project_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopProjects"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_timer: {
         parameters: {
             query?: never;
@@ -514,6 +804,66 @@ export interface operations {
                 };
             };
             /** @description A timer already runs on the project, or it is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_timer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopTimer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoppedEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No timer runs on the project */
             409: {
                 headers: {
                     [name: string]: unknown;

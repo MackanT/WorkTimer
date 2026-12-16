@@ -8,7 +8,7 @@ layer's frames to these.
 from datetime import date
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime
 
 
 class ApiError(BaseModel):
@@ -132,3 +132,70 @@ class StartTimer(BaseModel):
         None, min_length=1, max_length=100,
         description="An id the device made for this start (crypto.randomUUID()): a repeat "
                     "within 24 hours gets the first answer and changes nothing")
+
+
+# ── Stopping a timer (POST /api/timers/stop, /discard) ──────────────────────
+
+
+class ProjectOption(BaseModel):
+    """A project a running timer can be logged under when it stops."""
+
+    id: int = Field(description="The project's key")
+    name: str
+
+
+class StopProjects(BaseModel):
+    """The stop dialog's project select (GET /api/timers/projects): the
+    customer's enabled projects in the user's order, the timer's own too."""
+
+    projects: list[ProjectOption]
+
+
+class StopTimer(BaseModel):
+    """Stop a project's running timer (POST /api/timers/stop)."""
+
+    project_id: int = Field(description="The project the timer runs on")
+    comment: str | None = Field(None, description="What work was done: the entry's comment")
+    new_project_id: int | None = Field(
+        None, description="Log the entry under this project instead: another of the same "
+                          "customer's")
+    end_time: NaiveDatetime | None = Field(
+        None, description="The stop dialog's stop time on the user's clock, without an "
+                          "offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever "
+                          "device_time says")
+    device_time: AwareDatetime | None = Field(
+        None, description="When the stop happened on the device, ISO 8601 with its offset. "
+                          "Not more than 2 minutes ahead of the server. Without it and "
+                          "end_time, the timer stops now")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this stop (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class StoppedEntry(BaseModel):
+    """The time entry a stop ended."""
+
+    id: int = Field(description="The time entry's key")
+    project_id: int = Field(description="The project it is logged under (after a move)")
+    start_local: str = Field(description="The start on the user's clock, YYYY-MM-DD HH:MM:SS")
+    end_local: str = Field(description="The stop on the user's clock, YYYY-MM-DD HH:MM:SS")
+    hours: float = Field(description="The exact duration in hours")
+
+
+class DiscardTimer(BaseModel):
+    """Discard a project's running timer (POST /api/timers/discard): the stop
+    dialog's Delete."""
+
+    project_id: int = Field(description="The project the timer runs on")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DiscardedTimer(BaseModel):
+    """The running timer a discard deleted."""
+
+    id: int = Field(description="The time entry's key")
+    project_id: int

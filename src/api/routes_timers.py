@@ -12,29 +12,53 @@ start_timer, which starts only: a project whose timer runs gets 409. It
 starts now, or at the device's time when one is given (spec B6: not more than
 2 minutes in the future, else 422). A request id makes a repeat count once
 (src/api/requests.py).
+
+The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
+timer can be logged under when it stops (its customer's), POST
+/api/timers/stop stops it through the data layer's stop_timer, which stops
+only: 409 when no timer runs. It stops now, at the dialog's stop time on the
+user's clock, or at the device's time (spec B6: not ahead, not before the
+timer's start, else 422), with a comment and moved to another of the
+customer's projects if asked (any other project: 422). POST
+/api/timers/discard is the dialog's Delete: delete_time_row. Stops and
+discards take request ids as starts do, from the same store.
 """
 
 from dataclasses import asdict
 from datetime import timedelta
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 from .. import clock, timers
-from ..pg_database import RunningTimerRow, TimerConflict
+from ..pg_database import InvalidStop, RunningTimerRow, TimerConflict
 from .deps import ApiUser, CurrentUser
-from .models import ApiError, RunningTimer, RunningTimers, StartTimer, TimerWarning
+from .models import (
+    ApiError,
+    DiscardedTimer,
+    DiscardTimer,
+    ProjectOption,
+    RunningTimer,
+    RunningTimers,
+    StartTimer,
+    StopProjects,
+    StoppedEntry,
+    StopTimer,
+    TimerWarning,
+)
 from .requests import Answer, RequestIds
 
 NO_SUCH_PROJECT = "No such project"
+NOT_RUNNING = "No timer is running on this project"
 IN_THE_FUTURE = "device_time is in the future"
 DEVICE_CLOCK_AHEAD = timedelta(minutes=2)
 """How far ahead of the server a device's clock may be (spec B6)."""
 
 REQUESTS = RequestIds()
-"""The start requests' ids, each user's, kept for 24 hours."""
+"""The timer requests' ids (start, stop, discard), each user's, kept for 24 hours."""
 
 router = APIRouter(tags=["timers"])
 
@@ -79,6 +103,90 @@ async def start_timer(user: CurrentUser, body: StartTimer) -> JSONResponse:
 
     answer = await REQUESTS.answer(user.key, body.request_id, start)
     # Returned, not raised: NiceGUI turns a raised 404 into its HTML page (spec B1).
+    return JSONResponse(answer.body, status_code=answer.status)
+
+
+@router.get(
+    "/timers/projects",
+    response_model=StopProjects,
+    responses={404: {"model": ApiError, "description": "The user has no such project"}},
+)
+async def stop_projects(
+    user: CurrentUser,
+    project_id: Annotated[int, Query(description="The project the timer runs on")],
+) -> JSONResponse:
+    """The projects a timer on the project can be logged under when it
+    stops: its customer's enabled projects in the user's order, and the
+    project itself."""
+    try:
+        rows = await user.call("get_stop_projects", project_id)
+    except LookupError:
+        return JSONResponse({"detail": NO_SUCH_PROJECT}, status_code=404)
+    projects = StopProjects(projects=[ProjectOption(id=row.project_id, name=row.project_name)
+                                      for row in rows])
+    return JSONResponse(jsonable_encoder(projects))
+
+
+@router.post(
+    "/timers/stop",
+    response_model=StoppedEntry,
+    responses={
+        404: {"model": ApiError, "description": "The user has no such project"},
+        409: {"model": ApiError, "description": "No timer runs on the project"},
+    },
+)
+async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
+    """Stop the project's running timer at now, at end_time (the user's
+    clock) or at the device's time, with the comment, and logged under
+    new_project_id when given, and answer the entry. 422 {"detail": ...} when
+    the device's time is more than 2 minutes ahead, when the stop is before
+    the timer's start, and when new_project_id is not one of the same
+    customer's projects. With a request id, a repeat within 24 hours gets the
+    first answer and stops nothing."""
+
+    async def stop() -> Answer:
+        if body.device_time is not None and \
+                body.device_time - clock.now_utc() > DEVICE_CLOCK_AHEAD:
+            return Answer(422, {"detail": IN_THE_FUTURE})
+        ended_at = body.device_time
+        if body.end_time is not None:  # the dialog's time, on the user's clock
+            ended_at = body.end_time.replace(tzinfo=await user.timezone())
+        try:
+            row = await user.call("stop_timer", body.project_id, ended_at, body.comment,
+                                  body.new_project_id)
+        except LookupError:
+            return Answer(404, {"detail": NO_SUCH_PROJECT})
+        except TimerConflict as e:
+            return Answer(409, {"detail": str(e)})
+        except InvalidStop as e:
+            return Answer(422, {"detail": str(e)})
+        entry = StoppedEntry(id=row.time_id, project_id=row.project_id,
+                             start_local=row.start_time, end_local=row.end_time,
+                             hours=row.hours)
+        return Answer(200, jsonable_encoder(entry))
+
+    answer = await REQUESTS.answer(user.key, body.request_id, stop)
+    return JSONResponse(answer.body, status_code=answer.status)
+
+
+@router.post(
+    "/timers/discard",
+    response_model=DiscardedTimer,
+    responses={409: {"model": ApiError, "description": "No timer runs on the project"}},
+)
+async def discard_timer(user: CurrentUser, body: DiscardTimer) -> JSONResponse:
+    """Delete the project's running timer (the stop dialog's Delete) and
+    answer which entry went. With a request id, a repeat within 24 hours gets
+    the first answer and deletes nothing."""
+
+    async def discard() -> Answer:
+        # delete_time_row's customer is not read: the project names the timer.
+        key = await user.call("delete_time_row", None, body.project_id)
+        if key is None:
+            return Answer(409, {"detail": NOT_RUNNING})
+        return Answer(200, jsonable_encoder(DiscardedTimer(id=key, project_id=body.project_id)))
+
+    answer = await REQUESTS.answer(user.key, body.request_id, discard)
     return JSONResponse(answer.body, status_code=answer.status)
 
 

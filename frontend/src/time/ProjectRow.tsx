@@ -5,13 +5,21 @@
  * zero is dimmed.
  *
  * Ticking the box starts the timer, with a request id made for that click
- * (ticket 06); the box stays ticked while the timer runs. Unticking it stops
- * nothing yet: the stop dialog comes with ticket 07.
+ * (ticket 06); the box stays ticked while the timer runs. Unticking it opens
+ * the stop dialog (ticket 07): the box stays ticked until Save or Delete
+ * succeeds, and Cancel leaves the timer running.
  */
 import { Checkbox, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { useState } from "react";
 import type { components } from "../api/schema";
 import { ElapsedChip } from "../timers/RunningTimers";
-import { newRequestId, useProjectTimer, useStartTimer } from "../timers/useTimers";
+import { StopDialog } from "../timers/StopDialog";
+import {
+  newRequestId,
+  useProjectTimer,
+  useStartTimer,
+  type RunningTimer,
+} from "../timers/useTimers";
 import { formatValue } from "./format";
 
 export type TimeProject = components["schemas"]["TimeProject"];
@@ -52,14 +60,19 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
   const styles = useStyles();
   const timer = useProjectTimer(project.id);
   const start = useStartTimer();
+  // The timer as the box found it: the dialog stays open if it ends elsewhere meanwhile.
+  const [stopping, setStopping] = useState<RunningTimer | null>(null);
   const running = project.running || timer !== undefined;
   const zero = (showBonus ? project.bonus : project.hours) === 0;
 
   const onChange = (checked: boolean) => {
-    // One start per click; a click while it is on its way, or on a running
-    // timer's box, does nothing (yet: ticket 07 stops it).
-    if (!checked || running || start.isPending) return;
-    start.mutate({ projectId: project.id, requestId: newRequestId() });
+    if (start.isPending) return; // one start per click: a click while it is on its way
+    if (checked) {
+      if (!running) start.mutate({ projectId: project.id, requestId: newRequestId() });
+    } else if (timer) {
+      // The box stays ticked (it shows `running`) until the dialog stops the timer.
+      setStopping(timer);
+    }
   };
 
   return (
@@ -80,6 +93,9 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
       <span className={mergeClasses(styles.value, zero && styles.zero)}>
         {formatValue(project, showBonus, currency)}
       </span>
+      {stopping && (
+        <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />
+      )}
     </li>
   );
 }

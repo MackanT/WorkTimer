@@ -15,6 +15,55 @@
         "title": "ApiError",
         "type": "object"
       },
+      "DiscardTimer": {
+        "description": "Discard a project's running timer (POST /api/timers/discard): the stop\ndialog's Delete.",
+        "properties": {
+          "project_id": {
+            "description": "The project the timer runs on",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "DiscardTimer",
+        "type": "object"
+      },
+      "DiscardedTimer": {
+        "description": "The running timer a discard deleted.",
+        "properties": {
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id"
+        ],
+        "title": "DiscardedTimer",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -65,6 +114,26 @@
           "version"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "ProjectOption": {
+        "description": "A project a running timer can be logged under when it stops.",
+        "properties": {
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProjectOption",
         "type": "object"
       },
       "RunningTimer": {
@@ -191,6 +260,141 @@
           "project_id"
         ],
         "title": "StartTimer",
+        "type": "object"
+      },
+      "StopProjects": {
+        "description": "The stop dialog's project select (GET /api/timers/projects): the\ncustomer's enabled projects in the user's order, the timer's own too.",
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectOption"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "StopProjects",
+        "type": "object"
+      },
+      "StopTimer": {
+        "description": "Stop a project's running timer (POST /api/timers/stop).",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment",
+            "title": "Comment"
+          },
+          "device_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the stop happened on the device, ISO 8601 with its offset. Not more than 2 minutes ahead of the server. Without it and end_time, the timer stops now",
+            "title": "Device Time"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says",
+            "title": "End Time"
+          },
+          "new_project_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Log the entry under this project instead: another of the same customer's",
+            "title": "New Project Id"
+          },
+          "project_id": {
+            "description": "The project the timer runs on",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this stop (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "StopTimer",
+        "type": "object"
+      },
+      "StoppedEntry": {
+        "description": "The time entry a stop ended.",
+        "properties": {
+          "end_local": {
+            "description": "The stop on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under (after a move)",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "The start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours"
+        ],
+        "title": "StoppedEntry",
         "type": "object"
       },
       "TimeCustomer": {
@@ -594,6 +798,133 @@
         ]
       }
     },
+    "/api/timers/discard": {
+      "post": {
+        "description": "Delete the project's running timer (the stop dialog's Delete) and\nanswer which entry went. With a request id, a repeat within 24 hours gets\nthe first answer and deletes nothing.",
+        "operationId": "discard_timer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardTimer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardedTimer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No timer runs on the project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discard Timer",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/projects": {
+      "get": {
+        "description": "The projects a timer on the project can be logged under when it\nstops: its customer's enabled projects in the user's order, and the\nproject itself.",
+        "operationId": "stop_projects",
+        "parameters": [
+          {
+            "description": "The project the timer runs on",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project the timer runs on",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Projects",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
     "/api/timers/start": {
       "post": {
         "description": "Start the project's timer, now or at the device's time, and answer it\nwith its state. 422 {\"detail\": \"device_time is in the future\"} when the\ndevice's time is more than 2 minutes ahead. With a request id, a repeat\nwithin 24 hours gets the first answer and starts nothing.",
@@ -661,6 +992,78 @@
           }
         },
         "summary": "Start Timer",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/stop": {
+      "post": {
+        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. 422 {\"detail\": ...} when\nthe device's time is more than 2 minutes ahead, when the stop is before\nthe timer's start, and when new_project_id is not one of the same\ncustomer's projects. With a request id, a repeat within 24 hours gets the\nfirst answer and stops nothing.",
+        "operationId": "stop_timer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopTimer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoppedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No timer runs on the project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Timer",
         "tags": [
           "timers"
         ]
