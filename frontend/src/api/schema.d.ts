@@ -25,6 +25,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Time Tracker
+         * @description Every enabled customer in the user's order, each with its currency and
+         *     its enabled projects' hours and bonus in the range (running timers counted
+         *     up to now), and the range itself. 422 when only one of start and end is
+         *     given, when a span comes with them, or when start is after end.
+         */
+        get: operations["time_tracker"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update": {
         parameters: {
             query?: never;
@@ -58,6 +81,11 @@ export interface components {
             /** Detail */
             detail: string;
         };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /**
          * Me
          * @description Who the signed-in user is (GET /api/me).
@@ -90,6 +118,82 @@ export interface components {
             version: string;
         };
         /**
+         * TimeCustomer
+         * @description A customer's card: its enabled projects in the user's order (none for a
+         *     customer without projects).
+         */
+        TimeCustomer: {
+            /**
+             * Currency
+             * @description ISO 4217 code: the customer's bonus is in it
+             */
+            currency: string;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /** Projects */
+            projects: components["schemas"]["TimeProject"][];
+        };
+        /**
+         * TimeProject
+         * @description A project row on a customer's card.
+         */
+        TimeProject: {
+            /**
+             * Bonus
+             * @description The user's bonus in the range, in the customer's currency, to 2 decimals
+             */
+            bonus: number;
+            /**
+             * Hours
+             * @description Hours logged in the range, running timers counted up to now, to 2 decimals
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Running
+             * @description A timer is running on the project now
+             */
+            running: boolean;
+        };
+        /**
+         * TimeView
+         * @description The Time Tracker for a range: every enabled customer in the user's
+         *     order with its projects' hours and bonus.
+         */
+        TimeView: {
+            /** Customers */
+            customers: components["schemas"]["TimeCustomer"][];
+            /**
+             * End
+             * Format: date
+             * @description The range's last day (inclusive), on the user's calendar
+             */
+            end: string;
+            /**
+             * Span
+             * @description The span asked for, or Custom for dates of its own
+             * @enum {string}
+             */
+            span: "Day" | "Week" | "Month" | "Year" | "All-Time" | "Custom";
+            /**
+             * Start
+             * Format: date
+             * @description The range's first day (inclusive), on the user's calendar
+             */
+            start: string;
+        };
+        /**
          * UpdateInfo
          * @description The owner's update badge (GET /api/update). Everyone else, and the owner
          *     while nothing newer is on main, gets {"available": false} alone.
@@ -115,6 +219,15 @@ export interface components {
              * @description Markdown: main's changelog sections newer than the running version; empty when main's changelog could not be read
              */
             whats_new?: string | null;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
         };
     };
     responses: never;
@@ -150,6 +263,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    time_tracker: {
+        parameters: {
+            query?: {
+                /** @description Day, Week, Month, Year or All-Time on the user's calendar; Day without span and dates */
+                span?: ("Day" | "Week" | "Month" | "Year" | "All-Time") | null;
+                /** @description Custom: the range's first day, YYYY-MM-DD (with end, without span) */
+                start?: string | null;
+                /** @description Custom: the range's last day, YYYY-MM-DD (with start, without span) */
+                end?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeView"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

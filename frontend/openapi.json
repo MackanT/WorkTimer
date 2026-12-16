@@ -15,6 +15,19 @@
         "title": "ApiError",
         "type": "object"
       },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
       "Me": {
         "description": "Who the signed-in user is (GET /api/me).",
         "properties": {
@@ -52,6 +65,123 @@
           "version"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "TimeCustomer": {
+        "description": "A customer's card: its enabled projects in the user's order (none for a\ncustomer without projects).",
+        "properties": {
+          "currency": {
+            "description": "ISO 4217 code: the customer's bonus is in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/TimeProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "projects"
+        ],
+        "title": "TimeCustomer",
+        "type": "object"
+      },
+      "TimeProject": {
+        "description": "A project row on a customer's card.",
+        "properties": {
+          "bonus": {
+            "description": "The user's bonus in the range, in the customer's currency, to 2 decimals",
+            "title": "Bonus",
+            "type": "number"
+          },
+          "hours": {
+            "description": "Hours logged in the range, running timers counted up to now, to 2 decimals",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "running": {
+            "description": "A timer is running on the project now",
+            "title": "Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hours",
+          "bonus",
+          "running"
+        ],
+        "title": "TimeProject",
+        "type": "object"
+      },
+      "TimeView": {
+        "description": "The Time Tracker for a range: every enabled customer in the user's\norder with its projects' hours and bonus.",
+        "properties": {
+          "customers": {
+            "items": {
+              "$ref": "#/components/schemas/TimeCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "end": {
+            "description": "The range's last day (inclusive), on the user's calendar",
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "span": {
+            "description": "The span asked for, or Custom for dates of its own",
+            "enum": [
+              "Day",
+              "Week",
+              "Month",
+              "Year",
+              "All-Time",
+              "Custom"
+            ],
+            "title": "Span",
+            "type": "string"
+          },
+          "start": {
+            "description": "The range's first day (inclusive), on the user's calendar",
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "span",
+          "start",
+          "end",
+          "customers"
+        ],
+        "title": "TimeView",
         "type": "object"
       },
       "UpdateInfo": {
@@ -104,6 +234,39 @@
         ],
         "title": "UpdateInfo",
         "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
       }
     }
   },
@@ -142,6 +305,113 @@
         "summary": "Me",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/time": {
+      "get": {
+        "description": "Every enabled customer in the user's order, each with its currency and\nits enabled projects' hours and bonus in the range (running timers counted\nup to now), and the range itself. 422 when only one of start and end is\ngiven, when a span comes with them, or when start is after end.",
+        "operationId": "time_tracker",
+        "parameters": [
+          {
+            "description": "Day, Week, Month, Year or All-Time on the user's calendar; Day without span and dates",
+            "in": "query",
+            "name": "span",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "Day",
+                    "Week",
+                    "Month",
+                    "Year",
+                    "All-Time"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Day, Week, Month, Year or All-Time on the user's calendar; Day without span and dates",
+              "title": "Span"
+            }
+          },
+          {
+            "description": "Custom: the range's first day, YYYY-MM-DD (with end, without span)",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's first day, YYYY-MM-DD (with end, without span)",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Custom: the range's last day, YYYY-MM-DD (with start, without span)",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's last day, YYYY-MM-DD (with start, without span)",
+              "title": "End"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Time Tracker",
+        "tags": [
+          "time"
         ]
       }
     },

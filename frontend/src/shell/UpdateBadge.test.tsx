@@ -31,8 +31,27 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** The API, answering each path with its body (a fresh Response per call); others 404. */
-function mockApi(answers: Record<string, unknown>) {
+/** /api/time's answer: one customer, Acme, with one project. */
+const TIME_VIEW = {
+  span: "Day",
+  start: "2026-03-01",
+  end: "2026-03-01",
+  customers: [
+    {
+      id: 1,
+      name: "Acme",
+      currency: "SEK",
+      projects: [{ id: 2, name: "Build", hours: 2.25, bonus: 225, running: false }],
+    },
+  ],
+};
+
+/**
+ * The API, answering each path with its body (a fresh Response per call),
+ * /api/time with TIME_VIEW unless given; others 404.
+ */
+function mockApi(given: Record<string, unknown>) {
+  const answers: Record<string, unknown> = { "/api/time": TIME_VIEW, ...given };
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const path = String(input).split("?")[0];
     return path in answers ? json(answers[path]) : json({ detail: "Not found" }, 404);
@@ -109,7 +128,7 @@ describe("the update badge", () => {
     renderApp();
 
     await waitFor(() => expect(asked(fetchMock)).toContain("/api/update"));
-    await screen.findByRole("heading", { name: "Hello, user 1" });
+    await screen.findByRole("heading", { level: 1, name: "Time Tracker" });
 
     expect(screen.queryByRole("button", { name: /available/ })).not.toBeInTheDocument();
   });
@@ -118,7 +137,8 @@ describe("the update badge", () => {
     const fetchMock = mockApi({ "/api/me": me(3), "/api/update": AVAILABLE });
     renderApp();
 
-    await screen.findByRole("heading", { name: "Hello, user 3" });
+    // The page's own answer comes after /api/me's: the badge has decided by then.
+    await screen.findByRole("heading", { level: 2, name: "Acme" });
 
     expect(asked(fetchMock)).not.toContain("/api/update");
     expect(screen.queryByRole("button", { name: /available/ })).not.toBeInTheDocument();
@@ -129,7 +149,7 @@ describe("the update badge", () => {
     renderApp();
 
     await waitFor(() => expect(asked(fetchMock)).toContain("/api/update"));
-    await screen.findByRole("heading", { name: "Hello, user 1" });
+    await screen.findByRole("heading", { level: 1, name: "Time Tracker" });
 
     expect(screen.queryByRole("button", { name: /available/ })).not.toBeInTheDocument();
   });

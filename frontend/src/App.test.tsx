@@ -23,37 +23,65 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** The app at `path`, with /api/me answering `answer`. */
-function renderAt(path: string, answer: Response) {
-  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(answer);
+const TIME_VIEW = {
+  span: "Day",
+  start: "2026-03-01",
+  end: "2026-03-01",
+  customers: [
+    {
+      id: 1,
+      name: "Acme",
+      currency: "SEK",
+      projects: [{ id: 2, name: "Build", hours: 2.25, bonus: 225, running: false }],
+    },
+  ],
+};
+
+/**
+ * The app at `path`. The API answers each path with `answers`' answer (made
+ * fresh per call), /api/me as user 1 and /api/time with TIME_VIEW unless
+ * given; any other path 404.
+ */
+function renderAt(path: string, answers: Record<string, () => Response> = {}) {
+  const routes: Record<string, () => Response> = {
+    "/api/me": () => json(me(1)),
+    "/api/time": () => json(TIME_VIEW),
+    ...answers,
+  };
+  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const answer = routes[String(input).split("?")[0]];
+    return answer ? answer() : json({ detail: "Not found" }, 404);
+  });
   vi.stubGlobal("fetch", fetchMock);
   window.history.pushState({}, "", path);
   render(<App />);
   return fetchMock;
 }
 
-describe("the placeholder home", () => {
+describe("the Time Tracker home", () => {
   it.each([
     ["/next/", 1, "the owner"],
     ["/next", 1, "the owner"],
     ["/next/time", 3, "another user"],
-  ])("at %s greets user %i (%s) from /api/me", async (path, userKey) => {
-    const fetchMock = renderAt(path, json(me(userKey)));
+  ])("at %s shows user %i (%s) the Time Tracker for today", async (path, userKey) => {
+    const fetchMock = renderAt(path, { "/api/me": () => json(me(userKey)) });
 
     expect(
-      await screen.findByRole("heading", { name: `Hello, user ${userKey}` }),
+      await screen.findByRole("heading", { level: 1, name: "Time Tracker" }),
     ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Acme" })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/time?span=Day", expect.anything());
     expect(fetchMock).toHaveBeenCalledWith("/api/me", expect.anything());
   });
 
   it("shows the API's error", async () => {
-    renderAt("/next/time", json({ detail: "Not found" }, 404));
+    renderAt("/next/time", { "/api/time": () => json({ detail: "Not found" }, 404) });
 
     expect(await screen.findByText("Not found")).toBeInTheDocument();
   });
 
   it("says when a page does not exist", () => {
-    renderAt("/next/nowhere", json(me(1)));
+    renderAt("/next/nowhere");
 
     expect(screen.getByText("This page does not exist.")).toBeInTheDocument();
   });
@@ -66,13 +94,15 @@ describe("an ended session", () => {
       "Access's login page",
       () => new Response("<html>Sign in</html>", { headers: { "content-type": "text/html" } }),
     ],
-  ])("after %s shows one banner with Reload, no greeting", async (_, answer) => {
-    renderAt("/next/time", answer());
+  ])("after %s shows one banner with Reload, no cards", async (_, answer) => {
+    renderAt("/next/time", { "/api/me": answer, "/api/time": answer });
 
     expect(await screen.findByText("Signed out — reload")).toBeInTheDocument();
     expect(screen.getAllByText("Signed out — reload")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+    await screen.findByRole("heading", { level: 1, name: "Time Tracker" });
+    expect(screen.queryByRole("heading", { level: 2 })).not.toBeInTheDocument();
+    expect(screen.queryByText("Not signed in")).not.toBeInTheDocument(); // no error either
   });
 
   it("reloads the page from the banner", async () => {

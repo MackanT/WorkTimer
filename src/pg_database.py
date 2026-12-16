@@ -23,6 +23,7 @@ import os
 import re
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from textwrap import dedent
 from decimal import ROUND_HALF_UP, Decimal
@@ -89,6 +90,16 @@ def _currency(value) -> str | None:
 
 
 _CUSTOMER_ORDER = 'c.sort_order, c.customer_name collate "C"'  # the Time Tracker's order
+
+
+@dataclass(frozen=True)
+class TrackerCustomer:
+    """An enabled customer as the Time Tracker lists it: a typed row for the
+    new front end's API (spec next-ui-build-1 B1)."""
+
+    customer_id: int
+    customer_name: str
+    currency: str
 
 
 def _code_only(query: str) -> str:
@@ -829,6 +840,17 @@ class PgDatabase:
         )
 
     # ── the Time Tracker ────────────────────────────────────────────────────
+
+    def get_time_tracker_customers(self) -> list[TrackerCustomer]:
+        """Every enabled customer with its currency, those without projects
+        too, in the Time Tracker's order: the user's saved order, then by
+        name. get_customer_ui_list leaves out a customer without projects; the
+        API's cards take each customer's place and currency from here."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select c.key_customer, c.customer_name, c.currency from customers c "
+                f"where c.is_enabled order by {_CUSTOMER_ORDER}").fetchall()
+        return [TrackerCustomer(int(key), name, currency) for key, name, currency in rows]
 
     def save_sort_order(self, customer_order: list, project_orders: dict) -> bool:
         """customer_order: [(customer_id, name)]; project_orders: {customer_id:

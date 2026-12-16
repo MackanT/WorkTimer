@@ -4,6 +4,12 @@ import { defineConfig } from "vitest/config";
 // The app run from source (`uv run -m main`, WORKTIMER_NEXT_UI=1) listens here.
 const APP = "http://127.0.0.1:8080";
 
+// Every path but /next and what lies under it: the API, and the NiceGUI pages
+// with their files and their websocket (socket.io). The shell's links to the
+// NiceGUI pages then work from the dev server too. Vite's own files and its
+// reload socket sit under the base, /next/, so they stay here.
+const OUTSIDE_NEXT = "^/(?!next(?:[/?]|$))";
+
 export default defineConfig({
   // The app serves the build at /next (src/api/next_static.py), and react-router's
   // basename is /next: the dev server uses the same path, http://localhost:5173/next/.
@@ -12,9 +18,29 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    // The API on the app. The browser's Origin and Sec-Fetch-Site go along
-    // unchanged, so the app's cross-site guard sees a same-origin request.
-    proxy: { "/api": { target: APP } },
+    // The browser's Origin and Sec-Fetch-Site go along unchanged, so the
+    // app's cross-site guard sees a same-origin request.
+    proxy: { [OUTSIDE_NEXT]: { target: APP, ws: true } },
+  },
+  build: {
+    // Pages are loaded lazily (App.tsx); the libraries go into chunks of their
+    // own, which also stay cached across releases that change only our code.
+    // Vite 8 bundles with Rolldown: rolldownOptions and codeSplitting replace
+    // rollupOptions and manualChunks.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/,
+            },
+            { name: "fluent", test: /[\\/]node_modules[\\/]@fluentui[\\/]/ },
+            { name: "vendor", test: /[\\/]node_modules[\\/]/ },
+          ],
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

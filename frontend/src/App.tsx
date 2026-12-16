@@ -5,20 +5,24 @@ import {
   MessageBar,
   MessageBarActions,
   MessageBarBody,
+  Spinner,
   Text,
   tokens,
 } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { createQueryClient } from "./api/client";
 import { SIGNED_OUT_TEXT, useSignedOut } from "./api/session";
-import { TimePage } from "./pages/TimePage";
 import { Shell } from "./shell/Shell";
 import { theme } from "./theme";
 
 /** The app is served at /next (spec next-ui-build-1 B2). */
 const BASENAME = "/next";
+
+// Each page is its own chunk, loaded when it is first shown: the shell comes
+// up at once, and no chunk of the build grows past Vite's warning size.
+const TimePage = lazy(() => import("./pages/TimePage").then((m) => ({ default: m.TimePage })));
 
 const useStyles = makeStyles({
   // The window's height: the shell scrolls its page, not the window.
@@ -44,11 +48,13 @@ export default function App() {
         <SignedOutBanner />
         <BrowserRouter basename={BASENAME}>
           <Shell>
-            <Routes>
-              <Route index element={<Navigate to="/time" replace />} />
-              <Route path="time" element={<TimePage />} />
-              <Route path="*" element={<Text>This page does not exist.</Text>} />
-            </Routes>
+            <Suspense fallback={<Spinner label="Loading…" />}>
+              <Routes>
+                <Route index element={<Navigate to="/time" replace />} />
+                <Route path="time" element={<TimePage />} />
+                <Route path="*" element={<Text>This page does not exist.</Text>} />
+              </Routes>
+            </Suspense>
           </Shell>
         </BrowserRouter>
       </QueryClientProvider>

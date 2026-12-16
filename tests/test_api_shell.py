@@ -131,7 +131,10 @@ def test_with_the_switch_off_an_api_path_is_niceguis_404(monkeypatch):
 def test_the_catch_all_is_not_in_the_schema():
     from src.api import openapi
 
-    assert set(openapi.schema()["paths"]) == {"/api/me", "/api/update"}
+    paths = set(openapi.schema()["paths"])
+
+    assert not paths & {"/api", "/api/", "/api/{path}", "/api/{path:path}"}
+    assert {"/api/me", "/api/update"} <= paths  # later tickets add routes
 
 
 # ── GET /api/update ─────────────────────────────────────────────────────────
