@@ -20,6 +20,8 @@
 #
 # Single-user (no login: you are user 1), on 127.0.0.1:8081 only: reached
 # through SSH (LocalForward 18081 127.0.0.1:8081, then http://localhost:18081).
+# The new front end is on: the copy's .env gets WORKTIMER_NEXT_UI=1 (live's
+# never does), so http://localhost:18081/next/time shows its pages.
 # Its own compose project, images, database and ports. No backups, no
 # monitoring pings, no tunnel, and no tracker tokens but (with --my-tokens) the
 # owner's own; from live it only reads.
@@ -43,7 +45,7 @@ roles() {  # roles live_compose|copy_compose: the server's own roles, one per li
         "select rolname from pg_roles where rolname !~ '^pg_' and rolname <> 'postgres' order by 1"
 }
 secret() { head -c 24 /dev/urandom | base64 | tr -d '/+=\n'; }
-usage() { sed -n '2,25p' "$0"; exit 2; }
+usage() { sed -n '2,27p' "$0"; exit 2; }
 
 case "${1:-}" in
     up)
@@ -101,6 +103,9 @@ EOF
         # Single-user on a copy of the hosted data, which a single-user start
         # otherwise refuses (src/globals.py). Added to copies made before 6.4.2.
         grep -q '^WORKTIMER_TEST_COPY=1$' "$copy/.env" || echo 'WORKTIMER_TEST_COPY=1' >> "$copy/.env"
+        # The new front end (/next and /api; spec next-ui-build-1, decision 20):
+        # on in the copy, never on live. Added to copies made before 6.5.0.
+        grep -q '^WORKTIMER_NEXT_UI=1$' "$copy/.env" || echo 'WORKTIMER_NEXT_UI=1' >> "$copy/.env"
 
         # Never live's images: a branch whose docker-compose.yml predates
         # WORKTIMER_IMAGE_TAG would build over them.

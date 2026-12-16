@@ -15,6 +15,11 @@ backups/
 .env
 .nicegui/
 
+# The front end's installs and builds: the image's Node stage runs its own
+# npm ci and npm run build (Dockerfile).
+frontend/node_modules/
+frontend/dist/
+
 # Development-only
 .git/
 .pytest_cache/

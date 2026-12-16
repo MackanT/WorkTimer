@@ -1,3 +1,20 @@
+# The new front end (spec next-ui-build-1, decision 10): built here with Node 22
+# and npm from the committed package-lock.json. Only its build, frontend/dist,
+# goes into the app's image, which serves it at /next (src/api/next_static.py)
+# when WORKTIMER_NEXT_UI=1.
+FROM node:22-bookworm-slim AS frontend
+
+WORKDIR /frontend
+
+# The dependencies first: a change to the sources alone reuses this layer.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+RUN npm run build
+
+
 FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim
 
 WORKDIR /app
@@ -40,6 +57,10 @@ ADD --chown=worktimer:worktimer . /app
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked \
  && find /app \( ! -user worktimer -o ! -group worktimer \) -exec chown -h worktimer:worktimer {} +
+
+# The front end's build from the stage above, nothing else of it (no
+# node_modules): the build context leaves frontend/dist out (.dockerignore).
+COPY --from=frontend --chown=worktimer:worktimer /frontend/dist /app/frontend/dist
 
 USER worktimer
 
