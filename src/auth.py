@@ -37,6 +37,9 @@ class AuthConfig:
     team_domain: str | None = None  # https://<team>.cloudflareaccess.com
     audience: str | None = None  # the Access application's AUD tag
     owner_email: str | None = None  # whose first sign-in takes over user 1's data
+    # The server's test copy (scripts/test-copy.sh, WORKTIMER_TEST_COPY=1): single-user
+    # on a copy of the hosted data, which a single-user start otherwise refuses.
+    test_copy: bool = False
 
     def is_owner(self, identity: "Identity") -> bool:
         """The verified email is the owner's — plain ASCII only, so no Unicode
@@ -55,7 +58,8 @@ class AuthConfig:
         if mode not in MODES:
             raise AuthError(f"WORKTIMER_AUTH must be one of {', '.join(MODES)} — not {mode!r}")
         if mode == "local":
-            return cls()
+            # Exactly "1": a switch around a safety check takes no near-misses.
+            return cls(test_copy=(os.getenv("WORKTIMER_TEST_COPY") or "").strip() == "1")
         team = (os.getenv("CF_ACCESS_TEAM_DOMAIN") or "").strip().rstrip("/")
         audience = (os.getenv("CF_ACCESS_AUD") or "").strip()
         if not team or not audience:

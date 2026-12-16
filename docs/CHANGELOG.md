@@ -7,6 +7,12 @@ A modern web-based time tracking application with Azure DevOps and Jira integrat
 ---
 
 ## Changelog
+### 6.4.2 (2026-12-16)
+- **Bug Fixes** (for whoever runs the hosted WorkTimer; nothing changes in the app)
+  - fx **the test copy starts.** A copy of the live data has signed-in users, and a single-user WorkTimer refuses such a database — it has no login — so the copy's app never came up. `WORKTIMER_TEST_COPY=1`, which `scripts/test-copy.sh` now writes into the copy's `.env`, is the one exception: the app starts anyway, as user 1, and says so in its log. Live never sets it, and keeps the check.
+- **Upgrading**
+  - up **the hosted server**, once: live's `test-copy.sh` is still 6.4.1's, which doesn't write the line yet, so add it by hand — `echo WORKTIMER_TEST_COPY=1 >> /opt/worktimer-test/.env` — then `scripts/test-copy.sh up <this branch>`, check http://localhost:18081, merge and `scripts/staging.sh up`.
+
 ### 6.4.1 (2026-12-16)
 - **Minor improvements** (for whoever runs the hosted WorkTimer; nothing changes in the app)
   - ad **a test copy on the server.** `scripts/test-copy.sh up <branch>` runs a branch beside the live WorkTimer, on a fresh copy of the live data, at `127.0.0.1:8081` (through your SSH tunnel, http://localhost:18081): its own compose project, images and database, single-user, without backups, monitoring pings, the tunnel or any tracker token — it never syncs with or writes to DevOps or Jira. `scripts/staging.sh up` now deploys only code the test copy has run (the same file tree); `--untested` deploys anyway, for an emergency fix. The images get their tag from `WORKTIMER_IMAGE_TAG`: unset, they keep their names (`worktimer-app:pg`, `worktimer-backup:latest`); the test copy's are `:test`.

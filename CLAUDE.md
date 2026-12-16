@@ -18,7 +18,9 @@ The mode is a setting, never a fork, and **tenancy** is always on: both modes ru
 as one user under row-level security (docs/v6_plan.md §2).
 
 - **Single-user** (`WORKTIMER_AUTH` unset): no login, every request is **user 1** (`'local'`).
-  It refuses to start on a database people have signed in to (`globals._shared_pools_for`).
+  It refuses to start on a database people have signed in to (`globals._shared_pools_for`),
+  except the server's test copy: `WORKTIMER_TEST_COPY=1` (exactly 1; `AuthConfig.test_copy`, set
+  only by scripts/test-copy.sh) starts it anyway as user 1, with a warning in the log.
 - **Hosted** (`WORKTIMER_AUTH=cloudflare-access` with `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`):
   `cloudflared` (compose profile `hosted`) connects out to Cloudflare, Access logs people in, and
   the app verifies the Access JWT itself (src/auth.py); a request without a valid one gets "Not

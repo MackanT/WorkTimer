@@ -79,6 +79,22 @@ def test_the_copy_env_is_its_own(project_root):
                         "HEALTHCHECK_BACKUP_URL", "HOST"}
 
 
+def test_the_copy_runs_single_user_on_hosted_data(project_root):
+    """6.4.2: a copy of live has signed-in users, which a single-user start
+    refuses unless WORKTIMER_TEST_COPY=1 — written into every copy's .env,
+    also one made before the switch existed."""
+    script = _script(project_root)
+    services = _compose(project_root)["services"]
+
+    assert ("grep -q '^WORKTIMER_TEST_COPY=1$' \"$copy/.env\" || "
+            "echo 'WORKTIMER_TEST_COPY=1' >> \"$copy/.env\"") in script
+    # passed to the app only, and off unless the copy's .env sets it
+    passed = {name for name, s in services.items()
+              if any("WORKTIMER_TEST_COPY" in e for e in s.get("environment", []))}
+    assert passed == {"worktimer-pg"}
+    assert "WORKTIMER_TEST_COPY=${WORKTIMER_TEST_COPY:-}" in services["worktimer-pg"]["environment"]
+
+
 def test_the_copy_never_takes_the_token_key(project_root):
     script = _script(project_root)
     backup = (project_root / "scripts" / "pg_backup.sh").read_text(encoding="utf-8")
