@@ -7,6 +7,13 @@ A modern web-based time tracking application with Azure DevOps and Jira integrat
 ---
 
 ## Changelog
+### 6.4.3 (2026-12-16)
+- **Minor improvements** (for whoever runs the hosted WorkTimer; nothing changes in the app)
+  - ad **your own tracker tokens on the test copy.** `scripts/test-copy.sh up <branch> --my-tokens` keeps user 1's tokens — the owner's — and copies the token key that opens them, so the Board, the Hierarchy and the stop dialog can be tried there. Its tracker writes are then real. Everyone else's tokens are still cleared, and without the flag nothing changes.
+  - ad **swap for the server**: `docs/server_setup.md` has the steps for a 2 GB swap file, so a build beside the running app can't run the server out of memory.
+- **Upgrading**
+  - up **the hosted server**: the usual routine — `scripts/test-copy.sh up <this branch>`, merge, `scripts/staging.sh up`. Then, once, the swap steps in `docs/server_setup.md`.
+
 ### 6.4.2 (2026-12-16)
 - **Bug Fixes** (for whoever runs the hosted WorkTimer; nothing changes in the app)
   - fx **the test copy starts.** A copy of the live data has signed-in users, and a single-user WorkTimer refuses such a database — it has no login — so the copy's app never came up. `WORKTIMER_TEST_COPY=1`, which `scripts/test-copy.sh` now writes into the copy's `.env`, is the one exception: the app starts anyway, as user 1, and says so in its log. Live never sets it, and keeps the check.

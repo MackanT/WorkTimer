@@ -126,6 +126,56 @@ def test_the_copy_clears_every_tracker_token(project_root):
         assert f"update {table} set pat_token = null" in script, table
 
 
+def test_my_tokens_keeps_only_the_owners_tokens(project_root):
+    """6.4.3 (Phase B decision 6): --my-tokens keeps user 1's tokens, with the
+    key that opens them; everyone else's are cleared all the same."""
+    script = _script(project_root)
+
+    for table in _tables_with_tokens(project_root):
+        assert (f"update {table} set pat_token = null where pat_token is not null "
+                "and fk_user <> 1") in script, table
+    # the key: copied only under --my-tokens, readable by the app's user only
+    assert re.search(r'if \$my_tokens; then\n(\s+#[^\n]*\n)*\s+install -m 600 -o 1000 -g 1000 '
+                     r'"\$live/data-pg/\.pat_key" "\$copy/data-pg/\.pat_key"', script)
+    assert script.count('"$live/data-pg/.pat_key"') == 2  # the check that it exists, the copy
+
+
+@pytest.fixture
+def lone_script(tmp_path, project_root):
+    """test-copy.sh in a live checkout of its own, without a token key."""
+    (tmp_path / "live" / "scripts").mkdir(parents=True)
+    script = tmp_path / "live" / "scripts" / "test-copy.sh"
+    shutil.copy(project_root / "scripts" / "test-copy.sh", script)
+    return script
+
+
+def _copy_script(script, *args, tmp_path):
+    env = {**os.environ, "WORKTIMER_TEST_DIR": str(tmp_path / "copy")}
+    return subprocess.run(["bash", str(script), *args], env=env, capture_output=True, text=True)
+
+
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"),
+                                reason="needs bash")
+
+
+@needs_bash
+def test_keep_and_my_tokens_do_not_go_together(lone_script, tmp_path):
+    result = _copy_script(lone_script, "up", "main", "--keep", "--my-tokens", tmp_path=tmp_path)
+
+    assert result.returncode == 2
+    assert "--keep | --my-tokens" in result.stdout  # the usage
+    assert not (tmp_path / "copy").exists()  # nothing checked out or made
+
+
+@needs_bash
+def test_my_tokens_needs_a_token_key_on_live(lone_script, tmp_path):
+    result = _copy_script(lone_script, "up", "main", "--my-tokens", tmp_path=tmp_path)
+
+    assert result.returncode == 2
+    assert "live has no token key" in result.stderr
+    assert not (tmp_path / "copy").exists()
+
+
 def test_the_copy_starts_no_backups_and_no_tunnel(project_root):
     script = _script(project_root)
     started = re.findall(r"copy_compose up -d --wait ([\w -]+)", script)

@@ -104,7 +104,8 @@ the live data. It is its own compose project (`worktimer-test`) with its own
 images, database and ports, single-user (no login: you are user 1, as on
 live), on `127.0.0.1:8081` only. It has no backups, no monitoring pings, no
 tunnel and **no tracker tokens**: it never syncs with DevOps or Jira or
-writes to them. From live it only reads (a dump, the files).
+writes to them — unless you ask for your own (`--my-tokens`, below). From
+live it only reads (a dump, the files).
 
 A single-user WorkTimer refuses a database people have signed in to — it has
 no login — so the copy's `.env` holds `WORKTIMER_TEST_COPY=1`, the one
@@ -143,13 +144,19 @@ the test (another pull request merged), it refuses and names the commit:
 `scripts/test-copy.sh up main`, check, then `staging.sh up`. For an
 emergency fix, `scripts/staging.sh up --untested` deploys anyway.
 
-To try tracker features on the copy, enter your own token there (Settings):
-from then on its writes reach your real board, so use a throwaway work
-item. The next copy from live clears it again.
+**Tracker features** (the Board, the Hierarchy, the stop dialog's comment)
+need a token. `scripts/test-copy.sh up <branch> --my-tokens` (6.4.3) keeps
+**your own** — user 1's — and copies the token key that opens them;
+everyone else's are cleared as always. From then on the copy syncs with your
+real boards and **its writes are real**: a card dragged there moves on your
+board, a comment lands on the work item. Use throwaway work items, and
+`test-copy.sh down` (or a copy without `--my-tokens`, which replaces the key
+and the tokens) when you are done. `--keep` copies nothing, so it doesn't go
+with `--my-tokens`.
 
 | | |
 |---|---|
-| `scripts/test-copy.sh up <branch> [--keep]` | the branch on the test copy; `--keep` keeps its data |
+| `scripts/test-copy.sh up <branch> [--keep \| --my-tokens]` | the branch on the test copy; `--keep` keeps its data, `--my-tokens` keeps your own tracker tokens (above) |
 | `scripts/test-copy.sh status` | what runs, on which code, and the last copy from live |
 | `scripts/test-copy.sh down` | stop it (its data stays until the next copy) |
 | `docker compose -f /opt/worktimer-test/docker-compose.yml logs -f worktimer-pg` | its log |
