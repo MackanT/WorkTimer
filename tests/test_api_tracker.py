@@ -8,10 +8,6 @@ Solo on Webshop alone; Acme has no tracker. The app as main.py puts it
 together, on a throwaway database of the dev Postgres, run inside one
 TestClient session so the tracker engine the API starts keeps syncing in the
 background between requests, as it does in the app.
-
-The schema allows only Azure DevOps and Jira trackers (trackers'
-integration_type check, migration 0001), so the Demo board is stored as an
-Azure DevOps one and its connection read back as the Demo tracker's.
 """
 
 import logging
@@ -31,7 +27,6 @@ from src.api import routes_timers
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
-from src.pg_database import PgDatabase
 from src.trackers.demo import DATA_PLATFORM, WEBSHOP, DemoProvider
 
 SYNC_SECONDS = 15
@@ -101,27 +96,14 @@ def solo_on_webshop(monkeypatch):
 
 
 @pytest.fixture
-def demo_board(monkeypatch):
-    """The tracker at DEMO_ORG connects as the Demo tracker."""
-    connections = PgDatabase.get_tracker_connections
-
-    def as_demo(self):
-        df = connections(self)
-        df.loc[df["org_url"] == DEMO_ORG, "integration_type"] = "demo"
-        return df
-
-    monkeypatch.setattr(PgDatabase, "get_tracker_connections", as_demo)
-
-
-@pytest.fixture
-def db(app_db, tmp_path, demo_board, solo_on_webshop):
+def db(app_db, tmp_path, solo_on_webshop):
     """User 1's shared data layer: Shop (Checkout: story 103; Reports: issue
     202, in Data Platform; Misc: no default item) and Solo (Pages: feature 102)
     on the Demo board, Acme (Build) without a tracker."""
     (tmp_path / "data").mkdir()  # the token key goes there
     layer = wt_globals.QueryEngine(str(tmp_path / "data" / "worktimer.db"),
                                    logging.getLogger("worktimer.tests"), user_key=1).db
-    layer.insert_tracker("Demo board", org_url=DEMO_ORG, pat_token="no token needed")
+    layer.insert_tracker("Demo board", "demo", org_url=DEMO_ORG, pat_token="no token needed")
     for customer in ("Shop", "Solo"):
         layer.insert_customer(customer, "2025-01-01", 1000, tracker_name="Demo board",
                               tracker_project=WEBSHOP)

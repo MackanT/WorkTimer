@@ -24,7 +24,8 @@ customer's projects if asked (any other project: 422). POST
 discards take request ids as starts do, from the same store.
 
 The tracker section (ticket 08): a stop with a work_item_id logs the entry
-for that work item, and with store_to_tracker the comment is posted to it
+for that work item, stored by stop_timer in the stop's own transaction (spec
+B15, ticket 13), and with store_to_tracker the comment is posted to it
 (routes_tracker.store_comment) once the entry is saved; the tracker's message
 comes back in the answer, and a tracker that fails keeps the entry. A
 repeated stop gets the first answer and posts nothing again.
@@ -161,16 +162,15 @@ async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
         if body.end_time is not None:  # the dialog's time, on the user's clock
             ended_at = body.end_time.replace(tzinfo=await user.timezone())
         try:
+            # The work item is stored with the stop, in one transaction (spec B15).
             row = await user.call("stop_timer", body.project_id, ended_at, body.comment,
-                                  body.new_project_id)
+                                  body.new_project_id, body.work_item_id)
         except LookupError:
             return Answer(404, {"detail": NO_SUCH_PROJECT})
         except TimerConflict as e:
             return Answer(409, {"detail": str(e)})
         except InvalidStop as e:
             return Answer(422, {"detail": str(e)})
-        if body.work_item_id is not None:
-            await user.call("update_time_entry", row.time_id, git_id=body.work_item_id)
         tracker = None
         if body.store_to_tracker and body.work_item_id is not None:
             tracker = await store_comment(user, body.project_id, body.work_item_id,

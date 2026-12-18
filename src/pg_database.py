@@ -508,18 +508,20 @@ class PgDatabase:
             return self._running_timer_rows(conn, key)[0]
 
     def stop_timer(self, project_id: int, ended_at: datetime | None = None,
-                   comment: str | None = None, new_project_id: int | None = None
-                   ) -> StoppedEntryRow:
+                   comment: str | None = None, new_project_id: int | None = None,
+                   git_id: int | None = None) -> StoppedEntryRow:
         """Stop the project's running timer at now, or at `ended_at` (an
         aware instant: the stop dialog's time, or the device's time of a
         replayed stop), with `comment`, and logged under `new_project_id`
         when that is given: another project of the same customer, whose wage
-        is the customer's, so the entry's snapshots hold. Stops only, never
-        starts, unlike the toggling insert_time_row: LookupError when the user
-        has no such project, TimerConflict when no timer runs on it,
-        InvalidStop for a stop before the timer's start or a move to any other
-        project. The running entry is locked first, so two stops at once end
-        it once."""
+        is the customer's, so the entry's snapshots hold. With `git_id` (the
+        work item, as insert_time_row's) the entry is for that work item,
+        stored in the same transaction as the stop; without it the entry's
+        work item stays as it is. Stops only, never starts, unlike the
+        toggling insert_time_row: LookupError when the user has no such
+        project, TimerConflict when no timer runs on it, InvalidStop for a
+        stop before the timer's start or a move to any other project. The
+        running entry is locked first, so two stops at once end it once."""
         if ended_at is not None and ended_at.tzinfo is None:
             raise ValueError("ended_at must be timezone-aware")
         with self._tx() as conn:
@@ -546,6 +548,8 @@ class PgDatabase:
             if ended < started:
                 raise InvalidStop(STOP_BEFORE_START)
             changes = {"comment": comment}
+            if git_id is not None:
+                changes["bk_work_item"] = _work_item(git_id)
             moving = new_project_id is not None and int(new_project_id) != int(project_id)
             if moving:
                 target = self._one(conn, "select fk_customer from projects where key_project = %s",

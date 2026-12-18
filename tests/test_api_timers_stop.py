@@ -26,7 +26,7 @@ from src.api import routes_timers
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
-from src.pg_database import MOVE_TO_OTHER_CUSTOMER, STOP_BEFORE_START
+from src.pg_database import MOVE_TO_OTHER_CUSTOMER, STOP_BEFORE_START, PgDatabase
 
 INSTANT = datetime(2026, 3, 1, 11, 30, tzinfo=timezone.utc)  # a Sunday
 
@@ -272,6 +272,30 @@ def test_a_move_to_another_customers_project_or_none_is_refused(client, db, froz
             422, {"detail": MOVE_TO_OTHER_CUSTOMER})
     assert _entry(db, key)["ended"] is False
     assert _entry(db, key)["project"] == build
+
+
+@pytest.mark.postgres
+def test_a_stop_for_a_work_item_stores_it_with_the_stop(client, db, frozen, monkeypatch):
+    """One transaction (spec B15): stop_timer stores the work item, the
+    route edits nothing afterwards, and the answer is a plain stop's."""
+    key = _start_at(db, "Acme", "Build", "2026-03-01 09:00:00")
+    build = _project(db, "Acme", "Build")
+
+    def no_second_write(*args, **kwargs):
+        raise AssertionError("a stop edits the entry afterwards")
+
+    monkeypatch.setattr(PgDatabase, "update_time_entry", no_second_write)
+
+    response = client.post("/api/timers/stop", json={"project_id": build, "comment": "Done",
+                                                     "work_item_id": 4711})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": key, "project_id": build,
+                               "start_local": "2026-03-01 09:00:00",
+                               "end_local": "2026-03-01 12:30:00", "hours": 3.5}
+    assert db.fetch_query("select bk_work_item from time_entries where key_time_entry = %s",
+                          (key,)).iloc[0].bk_work_item == 4711
+    assert _entry(db, key)["ended"] is True
 
 
 @pytest.mark.postgres
