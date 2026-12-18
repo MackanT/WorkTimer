@@ -112,6 +112,12 @@ no login — so the copy's `.env` holds `WORKTIMER_TEST_COPY=1`, the one
 exception (6.4.2): the app starts anyway, as user 1, and says so in its log.
 `test-copy.sh` writes that line; never set it on live.
 
+The copy also runs the **new front end** (6.5.0, Phase B): its `.env` holds
+`WORKTIMER_NEXT_UI=1`, which `test-copy.sh` writes too, so the pages moved so
+far are at **http://localhost:18081/next/time** beside the old ones. Live's
+`.env` stays without the switch until 7.0.0: there neither `/next` nor `/api`
+exists, and users see no change.
+
 **The routine**, from the live checkout (`ssh worktimer`, then
 `cd /opt/worktimer`):
 
@@ -125,10 +131,13 @@ exception (6.4.2): the app starts anyway, as user 1, and says so in its log.
    in (a fresh dump of the database, and `data-pg/`'s files as a backup
    holds them: never the token key), clears every tracker token, builds,
    runs the branch's migrations on the copy and starts it. A running copy is
-   replaced; whatever you entered there is gone.
+   replaced; whatever you entered there is gone. From 6.5.0 the build takes
+   longer: the image first builds the front end in a Node stage (`npm ci`,
+   then `npm run build`). `staging.sh up` builds the same way.
 2. Try it at **http://localhost:18081** while `ssh worktimer` is open (the
    SSH entry's `LocalForward 18081 127.0.0.1:8081`,
-   [server_setup.md](server_setup.md)). A fix on the same branch: push, then
+   [server_setup.md](server_setup.md)), and the new front end at
+   http://localhost:18081/next/time. A fix on the same branch: push, then
    `scripts/test-copy.sh up feat/<name> --keep` keeps the copy's data.
 3. Merge the pull request, then deploy:
 
@@ -173,6 +182,19 @@ scripts/test-copy.sh up main
 and check it at http://localhost:18081 (add the `LocalForward 18081` line
 to your SSH entry first). The live images keep their names; the copy's are
 `worktimer-app:test` and `worktimer-backup:test`.
+
+**Once (6.5.0):** `test-copy.sh up` runs live's script, not the branch's, and
+until 6.5.0 is live that script doesn't write the switch. Add it by hand to
+the copy's `.env` (there since the copy's first start) before the first copy
+of 6.5.0; that file is written once, so the line stays for every later copy:
+
+```bash
+cd /opt/worktimer
+echo WORKTIMER_NEXT_UI=1 >> /opt/worktimer-test/.env
+scripts/test-copy.sh up <the 6.5.0 branch>
+```
+
+Without it the copy runs, but http://localhost:18081/next/time answers 404.
 
 ## Every week: import and compare
 

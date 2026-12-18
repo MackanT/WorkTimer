@@ -7,6 +7,15 @@ A modern web-based time tracking application with Azure DevOps and Jira integrat
 ---
 
 ## Changelog
+### 6.5.0 (2026-12-18)
+- **Minor improvements** (nothing changes for users: the hosted WorkTimer works exactly as in 6.4.3)
+  - ad **the first page of WorkTimer's new front end, behind a switch.** WorkTimer's pages are moving, one at a time, to a new front end. This release lays its foundations and brings the Time Tracker's core to `/next/time`: the spans, the customer cards with their totals, and starting and stopping a timer with the stop dialog. The switch, `WORKTIMER_NEXT_UI=1`, is off on the hosted WorkTimer, so nobody there sees any of it: without the switch neither `/next` nor the new `/api` exists, and every page is as before. On your own install it is off too unless your `.env` sets it (`.env.template` does, for development); with it on, the nav bar has one more entry, *Time Tracker (new)*.
+  - ad **the owner tries it on the test copy.** `scripts/test-copy.sh up <branch>` turns the switch on in the copy's `.env` (never in live's), so http://localhost:18081/next/time shows the new Time Tracker on the copy of the live data, beside the old one at http://localhost:18081/time.
+  - up **the image builds the new front end** in a Node 22 stage, so a build takes longer; the app's image holds only the finished front end.
+  - up **migration 0010** lets the trackers table store the *Demo* tracker, a made-up one for development and tests that the hosted WorkTimer never offers. It changes nothing for users.
+- **Upgrading**
+  - up **the hosted server** (`docs/staging.md`, Every release: the test copy first), once: live's `test-copy.sh` is still 6.4.3's, which doesn't turn the switch on yet, so add the line by hand — `echo WORKTIMER_NEXT_UI=1 >> /opt/worktimer-test/.env` — then `scripts/test-copy.sh up <this branch>`, and compare http://localhost:18081/next/time with http://localhost:18081/time. Merge, then `scripts/staging.sh up`: migration 0010 applies, and live's `.env` stays without the switch until 7.0.0.
+
 ### 6.4.3 (2026-12-16)
 - **Minor improvements** (for whoever runs the hosted WorkTimer; nothing changes in the app)
   - ad **your own tracker tokens on the test copy.** `scripts/test-copy.sh up <branch> --my-tokens` keeps user 1's tokens — the owner's — and copies the token key that opens them, so the Board, the Hierarchy and the stop dialog can be tried there. Its tracker writes are then real. Everyone else's tokens are still cleared, and without the flag nothing changes.

@@ -13,7 +13,9 @@ Postgres stack starts without a profile, and its services keep their names.
 
 6.5.0 (spec next-ui-build-1, decision 10): a Node 22 stage builds the front
 end with npm; the app's image takes only its build, frontend/dist, and the
-context leaves the local node_modules and dist out.
+context leaves the local node_modules and dist out. The context also leaves
+.claude/ out: built from the main checkout, it sent Claude Code's build
+worktrees, each with its own .venv and node_modules (ticket 09's finding).
 """
 
 import json
@@ -207,6 +209,21 @@ def _stages(project_root) -> list[tuple[str, list[tuple[str, str]]]]:
 
 @pytest.mark.parametrize("path", FRONT_END_KEPT_OUT)
 def test_the_front_ends_installs_and_builds_stay_out(project_root, path):
+    assert _excluded(path, _patterns(project_root)), path
+
+
+# Root-anchored patterns (.venv, frontend/node_modules) miss these copies.
+CLAUDE_CODE_KEPT_OUT = [
+    ".claude/worktrees/next-ui-build-1--12/.venv/bin/python",
+    ".claude/worktrees/next-ui-build-1--12/frontend/node_modules/react/package.json",
+    ".claude/worktrees/next-ui-build-1--12/data/.pat_key",
+    ".claude/worktrees/next-ui-build-1--12/main.py",
+    ".claude/settings.local.json",
+]
+
+
+@pytest.mark.parametrize("path", CLAUDE_CODE_KEPT_OUT)
+def test_claude_codes_worktrees_and_settings_stay_out(project_root, path):
     assert _excluded(path, _patterns(project_root)), path
 
 

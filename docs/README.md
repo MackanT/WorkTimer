@@ -48,6 +48,16 @@ uv run -m main
 
 From source, the app's files are in `data/` instead of `data-pg/`.
 
+**The new front end (development).** WorkTimer's pages are moving, one at a time, to a new front end at `/next/...`, which exists only with `WORKTIMER_NEXT_UI=1` in `.env` (`.env.template` has the line). With the app running from source as above, and Node 22:
+
+```powershell
+cd frontend
+npm ci
+npm run dev    # http://localhost:5173/next/time, passing the API on to the app on port 8080
+```
+
+[frontend/README.md](../frontend/README.md) has the rest: its checks and end-to-end tests, the API's types, and made-up data to try it on.
+
 ### First-time setup
 
 Entity management lives in **dialogs**: click **Data Input** in the nav bar and pick an entity (Customers / Trackers / Projects / Bonus) — the dialog opens over whatever page you're on. The command palette (**Ctrl + K**) opens the same dialogs directly ("Add customer", "Update tracker", …).

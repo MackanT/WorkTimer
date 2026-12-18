@@ -21,6 +21,10 @@ frontend/node_modules/
 frontend/dist/
 
 # Development-only
+# Claude Code's folder: its build worktrees (.claude/worktrees/), each with its
+# own .venv and frontend/node_modules, and its local settings. The patterns
+# above match only at the context's root, so they don't reach inside it.
+.claude/
 .git/
 .pytest_cache/
 .ruff_cache/
