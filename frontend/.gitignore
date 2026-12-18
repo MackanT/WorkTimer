@@ -7,3 +7,7 @@ dist/
 .vite/
 coverage/
 *.local
+# npm run e2e: Playwright's report and the traces of failed tests
+playwright-report/
+test-results/
+blob-report/

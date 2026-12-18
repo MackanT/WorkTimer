@@ -54,6 +54,43 @@ without a sign-in. `src/api/session.ts` takes any of these as the tab signed out
 — reload" banner with a Reload button, and no more requests. A query that polls uses
 `refetchInterval: pollWhileSignedIn(ms)`, so it stops too.
 
+## End-to-end tests
+
+Playwright drives the built front end in Chromium against the real app, on made-up data
+(`e2e/`). It needs the dev Postgres and, once per machine, Playwright's Chromium:
+
+```sh
+docker compose up -d postgres      # from the repo root
+cd frontend
+npx playwright install chromium    # once; on a bare Linux, --with-deps
+npm run e2e                        # builds dist/, then runs every spec
+```
+
+Each run starts afresh (`e2e/global-setup.ts`): under the lock pytest's Postgres sessions take,
+`flock /tmp/worktimer-pg.lock` (CLAUDE.md, Checks), it drops and seeds the database `wt_e2e`
+with `scripts/seed_demo.py --fresh`, then starts the app from source on it, with
+`WORKTIMER_NEXT_UI=1` and the Demo tracker (`WORKTIMER_DEMO=1`), on a free port, serving
+`dist/`. The lock is held until the run ends, so a run and a pytest session wait for each other.
+The server is pytest's, `WORKTIMER_TEST_PG_URL` (its admin role), else the dev Postgres. The
+app's data folder, settings and NiceGUI storage live in a temporary folder that goes with the
+run; a failed test leaves its trace in `test-results/` and the report in `playwright-report/`
+(`npx playwright show-report`).
+
+| Spec | What it covers |
+|---|---|
+| `shell.spec.ts` | The rail's collapse remembered, where each entry leads, Data Input's links, a 390 px phone: top bar, drawer, one column |
+| `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency |
+| `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
+| `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
+
+The same made-up data, for trying the app by hand on a database of its own (refused when the
+database has time entries, users who signed in or customers; it is created and migrated when
+missing):
+
+```sh
+uv run scripts/seed_demo.py --database-url postgresql://postgres:worktimer-dev@127.0.0.1:5432/wt_demo
+```
+
 ## Scripts
 
 | Script | What it does |
@@ -63,6 +100,7 @@ without a sign-in. `src/api/session.ts` takes any of these as the tab signed out
 | `npm run lint` | ESLint |
 | `npm run typecheck` | TypeScript, strict |
 | `npm test` | Vitest, once |
+| `npm run e2e` | The build, then Playwright's end-to-end tests (above) |
 | `npm run gen:api` | `openapi.json` → `src/api/schema.d.ts` |
 
 The front end's check, run before a commit:
