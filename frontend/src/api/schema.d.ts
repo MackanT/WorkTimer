@@ -4,6 +4,31 @@
  */
 
 export interface paths {
+    "/api/customers/{customer_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Customer
+         * @description Disable the customer, and answer it as it is then: it and its
+         *     projects leave the Time Tracker, the Data Input page can enable it again,
+         *     and the user's tracker connection restarts in the background. 409 "A
+         *     timer runs on <project>. Stop it first." while one runs on any of its
+         *     projects. With a request id, a repeat within 24 hours gets the first
+         *     answer and changes nothing.
+         */
+        post: operations["disable_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -68,6 +93,29 @@ export interface paths {
          */
         put: operations["update_project"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Project
+         * @description Disable the project, and answer it as it is then: it leaves the Time
+         *     Tracker, and the Data Input page can enable it again. 409 "A timer runs
+         *     on <project>. Stop it first." while one does. With a request id, a
+         *     repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["disable_project"];
         delete?: never;
         options?: never;
         head?: never;
@@ -325,6 +373,37 @@ export interface components {
         CustomerProjects: {
             /** Projects */
             projects: components["schemas"]["Project"][];
+        };
+        /**
+         * CustomerSummary
+         * @description A customer, enabled or not: its key and name.
+         */
+        CustomerSummary: {
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * Disable
+         * @description Disable a project or a customer: it leaves the Time Tracker, and the
+         *     Data Input page can enable it again. Refused while a timer runs on the
+         *     project, or on any of the customer's projects.
+         */
+        Disable: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
         };
         /**
          * DiscardTimer
@@ -831,6 +910,69 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    disable_customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Disable"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerSummary"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A timer runs on one of its projects */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -1014,6 +1156,69 @@ export interface operations {
                 };
             };
             /** @description Another project of the customer has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Disable"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A timer runs on the project */
             409: {
                 headers: {
                     [name: string]: unknown;

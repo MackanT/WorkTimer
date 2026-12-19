@@ -2,24 +2,29 @@
  * The ⋮ menus of the Time Tracker (spec next-ui-build-2 C10, decision 29): a
  * Fluent Menu behind a ⋮ MenuButton on each project row ("<project> menu")
  * and on each card's header ("<customer> menu"); no right-click. Their items
- * open forms through the page's FormHost.
+ * open forms through the page's FormHost, and Disable its confirmation, a
+ * small dialog of the menu's own (DisableDialog, decision 30), drawn in red.
  *
  * Decision 29's order, as each ticket adds its items — the project's: Add
  * time entry, Start from past time, Manage entries, a divider, Update
  * project, Disable project; the customer's: Update customer, Add project,
- * Disable customer. Ticket 02 has Update project and Add project.
+ * Disable customer. Ticket 02 has Update project and Add project, ticket 03
+ * Disable project and Disable customer.
  */
 import {
   makeStyles,
   Menu,
   MenuButton,
   MenuItem,
+  menuItemClassNames,
   MenuList,
   MenuPopover,
   MenuTrigger,
   tokens,
 } from "@fluentui/react-components";
+import { useState } from "react";
 import type { components } from "../api/schema";
+import { DisableDialog } from "../forms/DisableDialog";
 import type { OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 
@@ -28,12 +33,22 @@ type TimeProject = components["schemas"]["TimeProject"];
 
 export const UPDATE_PROJECT = "Update project";
 export const ADD_PROJECT = "Add project";
+export const DISABLE_PROJECT = "Disable project";
+export const DISABLE_CUSTOMER = "Disable customer";
+
+const DANGER = tokens.colorPaletteRedForeground1;
 
 const useStyles = makeStyles({
   button: {
     flexShrink: 0,
     minWidth: "28px",
     color: tokens.colorNeutralForeground2,
+  },
+  danger: {
+    color: DANGER,
+    ":hover": { color: DANGER, [`& .${menuItemClassNames.icon}`]: { color: DANGER } },
+    ":hover:active": { color: DANGER, [`& .${menuItemClassNames.icon}`]: { color: DANGER } },
+    [`& .${menuItemClassNames.icon}`]: { color: DANGER },
   },
 });
 
@@ -64,22 +79,38 @@ export interface ProjectMenuProps {
 /** A project row's ⋮ menu. */
 export function ProjectMenu({ customer, project, onOpenForm }: ProjectMenuProps) {
   const styles = useStyles();
+  const [disabling, setDisabling] = useState(false);
   return (
-    <Menu positioning={{ position: "below", align: "end" }}>
-      <MenuTrigger disableButtonEnhancement>
-        {moreButton(project.name, 16, styles.button)}
-      </MenuTrigger>
-      <MenuPopover>
-        <MenuList>
-          <MenuItem
-            icon={<Icon name="edit" size={18} />}
-            onClick={() => onOpenForm({ kind: "project", customer, project })}
-          >
-            {UPDATE_PROJECT}
-          </MenuItem>
-        </MenuList>
-      </MenuPopover>
-    </Menu>
+    <>
+      <Menu positioning={{ position: "below", align: "end" }}>
+        <MenuTrigger disableButtonEnhancement>
+          {moreButton(project.name, 16, styles.button)}
+        </MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem
+              icon={<Icon name="edit" size={18} />}
+              onClick={() => onOpenForm({ kind: "project", customer, project })}
+            >
+              {UPDATE_PROJECT}
+            </MenuItem>
+            <MenuItem
+              className={styles.danger}
+              icon={<Icon name="block" size={18} />}
+              onClick={() => setDisabling(true)}
+            >
+              {DISABLE_PROJECT}
+            </MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+      {disabling && (
+        <DisableDialog
+          target={{ kind: "project", customer, project }}
+          onClose={() => setDisabling(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -91,21 +122,37 @@ export interface CustomerMenuProps {
 /** A card header's ⋮ menu. */
 export function CustomerMenu({ customer, onOpenForm }: CustomerMenuProps) {
   const styles = useStyles();
+  const [disabling, setDisabling] = useState(false);
   return (
-    <Menu positioning={{ position: "below", align: "end" }}>
-      <MenuTrigger disableButtonEnhancement>
-        {moreButton(customer.name, 18, styles.button)}
-      </MenuTrigger>
-      <MenuPopover>
-        <MenuList>
-          <MenuItem
-            icon={<Icon name="plus" size={18} />}
-            onClick={() => onOpenForm({ kind: "project", customer })}
-          >
-            {ADD_PROJECT}
-          </MenuItem>
-        </MenuList>
-      </MenuPopover>
-    </Menu>
+    <>
+      <Menu positioning={{ position: "below", align: "end" }}>
+        <MenuTrigger disableButtonEnhancement>
+          {moreButton(customer.name, 18, styles.button)}
+        </MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem
+              icon={<Icon name="plus" size={18} />}
+              onClick={() => onOpenForm({ kind: "project", customer })}
+            >
+              {ADD_PROJECT}
+            </MenuItem>
+            <MenuItem
+              className={styles.danger}
+              icon={<Icon name="block" size={18} />}
+              onClick={() => setDisabling(true)}
+            >
+              {DISABLE_CUSTOMER}
+            </MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+      {disabling && (
+        <DisableDialog
+          target={{ kind: "customer", customer }}
+          onClose={() => setDisabling(false)}
+        />
+      )}
+    </>
   );
 }

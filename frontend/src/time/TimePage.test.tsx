@@ -25,34 +25,55 @@ function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 }
 
-/** /api/time's answer to `url`: its span's range, or the dates asked for. */
-function timeView(url: URL, running: boolean) {
+/** What the API disabled (POST /api/projects/{id}/disable, /api/customers/{id}/disable). */
+interface Disabled {
+  projects: Set<number>;
+  customers: Set<number>;
+}
+
+/**
+ * /api/time's answer to `url`: its span's range, or the dates asked for;
+ * without what was disabled.
+ */
+function timeView(url: URL, running: boolean, disabled: Disabled) {
   const span = url.searchParams.get("span");
   const [start, end] = span
     ? RANGES[span]
     : [url.searchParams.get("start"), url.searchParams.get("end")];
+  const customers = [
+    {
+      id: 1,
+      name: "Acme",
+      currency: "SEK",
+      projects: [
+        { id: 11, name: "Build", hours: 2.5, bonus: 1000, running },
+        { id: 12, name: "Support", hours: 1.25, bonus: 250, running: false },
+      ],
+    },
+    { id: 2, name: "Globex", currency: "EUR", projects: [] },
+  ];
   return {
     span: span ?? "Custom",
     start,
     end,
-    customers: [
-      {
-        id: 1,
-        name: "Acme",
-        currency: "SEK",
-        projects: [
-          { id: 11, name: "Build", hours: 2.5, bonus: 1000, running },
-          { id: 12, name: "Support", hours: 1.25, bonus: 250, running: false },
-        ],
-      },
-      { id: 2, name: "Globex", currency: "EUR", projects: [] },
-    ],
+    customers: customers
+      .filter((customer) => !disabled.customers.has(customer.id))
+      .map((customer) => ({
+        ...customer,
+        projects: customer.projects.filter((project) => !disabled.projects.has(project.id)),
+      })),
   };
 }
 
 function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
+  const disabled: Disabled = { projects: new Set(), customers: new Set() };
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
+    const disabling = url.pathname.match(/^\/api\/(projects|customers)\/(\d+)\/disable$/);
+    if (disabling && init?.method === "POST") {
+      disabled[disabling[1] as keyof Disabled].add(Number(disabling[2]));
+      return json({ id: Number(disabling[2]), name: "Disabled", enabled: false });
+    }
     if (url.pathname === "/api/me") {
       return json({
         user_key: 3,
@@ -62,7 +83,7 @@ function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
         version: "6.5.0",
       });
     }
-    if (url.pathname === "/api/time") return json(timeView(url, running));
+    if (url.pathname === "/api/time") return json(timeView(url, running, disabled));
     if (url.pathname === "/api/projects" && init?.method === "POST") {
       return new Response(JSON.stringify({ id: 99, enabled_again: false }), {
         status: 201,
@@ -266,5 +287,87 @@ describe("the forms", () => {
 
     await waitFor(() => expect(anyOverlay()).toBeNull());
     await waitFor(() => expect(timeRequests(fetchMock).length).toBeGreaterThan(before));
+  });
+});
+
+describe("disabling", () => {
+  /** The open confirmation (aria-hidden or not, see src/test/overlays.ts). */
+  async function confirmation(): Promise<HTMLElement> {
+    return waitFor(() => {
+      const [found] = screen.queryAllByRole("alertdialog", { hidden: true });
+      if (!found) throw new Error("No confirmation is open");
+      return found;
+    });
+  }
+
+  it("asks before disabling a project, then its row is gone and a notification says so", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Support menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable project" }));
+    const dialog = await confirmation();
+    expect(dialog).toHaveTextContent("Disable Support?");
+    await user.click(within(dialog).getByRole("button", { name: "Disable", hidden: true }));
+
+    expect(await screen.findByText("Support disabled")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(card("Acme")).queryByRole("button", { name: "Support menu" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(within(card("Acme")).getByRole("button", { name: "Build menu" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull());
+    const posted = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posted.map(([input]) => String(input))).toEqual(["/api/projects/12/disable"]);
+  });
+
+  it("asks before disabling a customer, then its card is gone", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Globex")).getByRole("button", { name: "Globex menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable customer" }));
+    const dialog = await confirmation();
+    expect(dialog).toHaveTextContent("Your tracker connection restarts.");
+    await user.click(within(dialog).getByRole("button", { name: "Disable", hidden: true }));
+
+    expect(
+      await screen.findByText("Globex disabled · your tracker connection restarts"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Globex" })).toBeNull());
+    expect(card("Acme")).toBeInTheDocument();
+  });
+
+  it("leaves everything as it was on Cancel", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Acme menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable customer" }));
+    await user.click(
+      within(await confirmation()).getByRole("button", { name: "Cancel", hidden: true }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull());
+    expect(card("Acme")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("offers only Close while a timer runs on the project", async () => {
+    mockApi({ running: true });
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Build menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable project" }));
+    const dialog = await confirmation();
+
+    expect(dialog).toHaveTextContent("Build's timer is running");
+    const buttons = within(dialog).getAllByRole("button", { hidden: true });
+    expect(buttons.map((button) => button.textContent)).toEqual(["Close"]);
   });
 });

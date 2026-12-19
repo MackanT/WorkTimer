@@ -166,6 +166,16 @@ class AddedProject:
     enabled_again: bool
 
 
+@dataclass(frozen=True)
+class CustomerInfo:
+    """A customer, enabled or not: a typed row for the new front end (spec
+    next-ui-build-2, ticket 03)."""
+
+    customer_id: int
+    customer_name: str
+    enabled: bool
+
+
 class TimerConflict(ValueError):
     """start_timer or stop_timer refused: start_timer when the project has a
     running timer or it (or its customer) is disabled, stop_timer when no
@@ -184,8 +194,18 @@ class ProjectConflict(ValueError):
     enabled again), or add_project's customer is disabled."""
 
 
+class DisableConflict(ValueError):
+    """disable_idle_project or disable_idle_customer refused: a timer runs on
+    the project, or on one of the customer's projects (decision 33)."""
+
+
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
+
+
+def _timer_runs_text(project_name: str) -> str:
+    """Why a disable was refused: the timer running on `project_name`."""
+    return f"A timer runs on {project_name}. Stop it first."
 
 
 def _code_only(query: str) -> str:
@@ -505,9 +525,17 @@ class PgDatabase:
         instant: the device's time of a replayed start), and return it. Starts
         only, never stops, unlike the toggling insert_time_row: TimerConflict
         when the project has a running timer or it or its customer is
-        disabled, LookupError when the user has no such project. The project's
-        row is locked first, so two starts at once cannot both find it idle."""
+        disabled, LookupError when the user has no such project. The
+        customer's row and then the project's are locked first (the order
+        add_project and change_project lock in): two starts at once cannot
+        both find the project idle, and a disable of the project or its
+        customer at the same time (disable_idle_project, disable_idle_customer)
+        either comes first, and the start finds it disabled, or waits for the
+        start and finds its timer."""
         with self._tx() as conn:
+            conn.execute("select key_customer from customers where key_customer = "
+                         "(select fk_customer from projects where key_project = %s) for update",
+                         (int(project_id),))
             found = conn.execute(
                 """
                 select p.project_name, p.is_enabled and c.is_enabled
@@ -1040,6 +1068,67 @@ class PgDatabase:
                 f"where key_project = %s returning {self._PROJECT_INFO}",
                 (project_name, _work_item(work_item_id), int(project_id))).fetchone()
             return self._project_info(row)
+
+    # The new front end's Disable (spec next-ui-build-2, ticket 03; decision
+    # 33): by key, and refused while a timer runs, the check and the disable
+    # in one transaction (C5), so NiceGUI keeps disable_project and
+    # disable_customer as they are. A start at the same time cannot slip in
+    # between: start_timer locks the customer's row and the project's, as
+    # these lock what they disable.
+
+    _RUNNING = "te.ended_at is null and te.deleted_at is null"
+
+    def disable_idle_project(self, project_id: int) -> ProjectInfo:
+        """The project disabled (off the Time Tracker; the Data Input page
+        enables it again), and as it is then. DisableConflict "A timer runs on
+        <name>. Stop it first." while one runs on it; LookupError when the
+        user has no such project. A disabled project stays disabled."""
+        with self._tx() as conn:
+            row = conn.execute(f"select {self._PROJECT_INFO} from projects "
+                               f"where key_project = %s for update",
+                               (int(project_id),)).fetchone()
+            if row is None:
+                raise LookupError(f"No project {project_id}")
+            project = self._project_info(row)
+            if self._one(conn, f"select exists (select from time_entries te "
+                               f"where te.fk_project = %s and {self._RUNNING})",
+                         (project.project_id,)):
+                raise DisableConflict(_timer_runs_text(project.project_name))
+            row = conn.execute(f"update projects set is_enabled = false where key_project = %s "
+                               f"returning {self._PROJECT_INFO}",
+                               (project.project_id,)).fetchone()
+            self.log_engine.info(f"Disabled project {project.project_name}")
+            return self._project_info(row)
+
+    def disable_idle_customer(self, customer_id: int) -> CustomerInfo:
+        """The customer disabled (it and its projects are off the Time
+        Tracker; the Data Input page enables it again), and as it is then.
+        DisableConflict "A timer runs on <project>. Stop it first." while one
+        runs on any of its projects, enabled or not (the first by name);
+        LookupError when the user has no such customer."""
+        with self._tx() as conn:
+            found = conn.execute("select customer_name from customers "
+                                 "where key_customer = %s for update",
+                                 (int(customer_id),)).fetchone()
+            if found is None:
+                raise LookupError(f"No customer {customer_id}")
+            customer_name = found[0]
+            running = self._one(
+                conn,
+                f"""
+                select p.project_name
+                from time_entries te join projects p on p.key_project = te.fk_project
+                where p.fk_customer = %s and {self._RUNNING}
+                order by p.project_name collate "C"
+                limit 1
+                """,
+                (int(customer_id),))
+            if running is not None:
+                raise DisableConflict(_timer_runs_text(running))
+            conn.execute("update customers set is_enabled = false where key_customer = %s",
+                         (int(customer_id),))
+            self.log_engine.info(f"Disabled customer {customer_name}")
+            return CustomerInfo(int(customer_id), customer_name, enabled=False)
 
     # ── bonuses ─────────────────────────────────────────────────────────────
 

@@ -1,8 +1,10 @@
 import { FluentProvider } from "@fluentui/react-components";
-import { render, screen, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { createQueryClient } from "../api/client";
 import type { OpenForm } from "../forms/FormHost";
 import { theme } from "../theme";
 import type { TimeCustomer } from "./CustomerCard";
@@ -18,7 +20,33 @@ const ACME: TimeCustomer = {
 };
 
 function inTheme(children: ReactNode) {
-  return render(<FluentProvider theme={theme}>{children}</FluentProvider>);
+  return render(
+    <FluentProvider theme={theme}>
+      <QueryClientProvider client={createQueryClient()}>{children}</QueryClientProvider>
+    </FluentProvider>,
+  );
+}
+
+/** No timer runs (GET /api/timers); the disables are counted, never answered. */
+function mockApi() {
+  const fetchMock = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify({ timers: [] }), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** The confirmation's title, once it is open (aria-hidden or not, see src/test/overlays.ts). */
+async function confirmationTitle(): Promise<string> {
+  const dialog = await waitFor(() => {
+    const [found] = screen.queryAllByRole("alertdialog", { hidden: true });
+    if (!found) throw new Error("No confirmation is open");
+    return found;
+  });
+  return within(dialog).getByRole("heading", { hidden: true }).textContent ?? "";
 }
 
 /** The open menu's items, by their text. */
@@ -44,7 +72,7 @@ describe("a project row's menu", () => {
     inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
 
     await user.click(screen.getByRole("button", { name: "Build menu" }));
-    expect(await items()).toEqual(["Update project"]);
+    expect(await items()).toEqual(["Update project", "Disable project"]);
     await user.click(screen.getByRole("menuitem", { name: "Update project" }));
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({
@@ -53,6 +81,21 @@ describe("a project row's menu", () => {
       project: BUILD,
     });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("has Disable project last, which asks first", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Build menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable project" }));
+
+    expect(await confirmationTitle()).toBe("Disable Build?");
+    expect(openForm).not.toHaveBeenCalled();
+    const asked = fetchMock.mock.calls.map(([, init]) => init?.method ?? "GET");
+    expect(asked).not.toContain("POST");
   });
 });
 
@@ -72,10 +115,23 @@ describe("a card's menu", () => {
     inTheme(<CustomerMenu customer={ACME} onOpenForm={openForm} />);
 
     await user.click(screen.getByRole("button", { name: "Acme menu" }));
-    expect(await items()).toEqual(["Add project"]);
+    expect(await items()).toEqual(["Add project", "Disable customer"]);
     await user.click(screen.getByRole("menuitem", { name: "Add project" }));
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({ kind: "project", customer: ACME });
+  });
+
+  it("has Disable customer last, which asks first", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<CustomerMenu customer={ACME} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Disable customer" }));
+
+    expect(await confirmationTitle()).toBe("Disable Acme?");
+    expect(openForm).not.toHaveBeenCalled();
   });
 
   it("opens from the keyboard", async () => {
@@ -85,7 +141,7 @@ describe("a card's menu", () => {
 
     screen.getByRole("button", { name: "Acme menu" }).focus();
     await user.keyboard("{Enter}");
-    expect(await items()).toEqual(["Add project"]);
+    expect(await items()).toEqual(["Add project", "Disable customer"]);
     screen.getByRole("menuitem", { name: "Add project" }).focus();
     await user.keyboard("{Enter}");
 

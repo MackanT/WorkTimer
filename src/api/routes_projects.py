@@ -12,6 +12,12 @@ change_project: spec C5), so NiceGUI keeps its insert_project and
 update_project as they are, and take request ids (C2): a repeat within 24
 hours gets the first answer and changes nothing.
 
+POST /api/projects/{project_id}/disable (ticket 03, decision 33) takes the
+project off the Time Tracker; the Data Input page enables it again. It is
+refused with 409 "A timer runs on <name>. Stop it first." while one runs on
+it, the check and the disable in one transaction (disable_idle_project, C5:
+NiceGUI keeps its disable_project), and takes a request id too.
+
 A customer or project the user does not have is a 404, returned as JSON (spec
 B1): row-level security hides another user's, so it is not found either.
 """
@@ -22,16 +28,24 @@ from fastapi import APIRouter, Path, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from ..pg_database import ProjectConflict, ProjectInfo
+from ..pg_database import DisableConflict, ProjectConflict, ProjectInfo
 from .deps import CurrentUser
-from .models import AddedProject, AddProject, ApiError, CustomerProjects, Project, UpdateProject
+from .models import (
+    AddedProject,
+    AddProject,
+    ApiError,
+    CustomerProjects,
+    Disable,
+    Project,
+    UpdateProject,
+)
 from .requests import Answer, RequestIds
 
 NO_SUCH_CUSTOMER = "No such customer"
 NO_SUCH_PROJECT = "No such project"
 
 REQUESTS = RequestIds()
-"""The project requests' ids (add, update), each user's, kept for 24 hours."""
+"""The project requests' ids (add, update, disable), each user's, kept for 24 hours."""
 
 router = APIRouter(tags=["projects"])
 
@@ -114,6 +128,37 @@ async def update_project(
         return Answer(200, jsonable_encoder(_project(row)))
 
     answer = await REQUESTS.answer(user.key, body.request_id, update)
+    return JSONResponse(answer.body, status_code=answer.status)
+
+
+@router.post(
+    "/projects/{project_id}/disable",
+    response_model=Project,
+    responses={
+        404: {"model": ApiError, "description": "The user has no such project"},
+        409: {"model": ApiError, "description": "A timer runs on the project"},
+    },
+)
+async def disable_project(
+    user: CurrentUser,
+    project_id: Annotated[int, Path(description="The project's key")],
+    body: Disable,
+) -> JSONResponse:
+    """Disable the project, and answer it as it is then: it leaves the Time
+    Tracker, and the Data Input page can enable it again. 409 "A timer runs
+    on <project>. Stop it first." while one does. With a request id, a
+    repeat within 24 hours gets the first answer and changes nothing."""
+
+    async def disable() -> Answer:
+        try:
+            row = await user.call("disable_idle_project", project_id)
+        except LookupError:
+            return Answer(404, {"detail": NO_SUCH_PROJECT})
+        except DisableConflict as e:
+            return Answer(409, {"detail": str(e)})
+        return Answer(200, jsonable_encoder(_project(row)))
+
+    answer = await REQUESTS.answer(user.key, body.request_id, disable)
     return JSONResponse(answer.body, status_code=answer.status)
 
 

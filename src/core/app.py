@@ -98,6 +98,35 @@ def start_tracker_engine_in_background(user_key: int, query_engine) -> bool:
     return True
 
 
+def reset_tracker_engine(user_key: int, *also) -> None:
+    """Drop the user's tracker engine, so the next start makes a new one:
+    force_tracker_reinit's resets, which the API shares (spec next-ui-build-2
+    C8). It counts a reset, so an engine still connecting is never adopted
+    (its start ends REPLACED); ends the user's pause after a start that did
+    not connect, so the next start runs at once; and drops their ready
+    engine, whose hourly and nightly syncs stop, a first sync still running
+    too, as do those of `also` (a tab's own engine)."""
+    _tracker_resets[user_key] = _tracker_resets.get(user_key, 0) + 1
+    _tracker_not_connected.pop(user_key, None)
+    old = [_tracker_engines.pop(user_key, None), *also]
+    for engine in {id(e): e for e in old if e is not None}.values():
+        engine.stop_scheduled_updates()
+
+
+def restart_tracker_engine_in_background(user_key: int, query_engine) -> None:
+    """The API's restart of the user's tracker connection, after a change to
+    their customers' trackers (spec next-ui-build-2 C8): reset_tracker_engine,
+    then a new start in the background (start_tracker_engine_in_background),
+    never waited for. A start still connecting (the API's or a tab's) ends
+    REPLACED, and the new one runs after it, under the user's tracker lock.
+    The user's NiceGUI tabs are not told (decision 22): a tab that adopted the
+    old engine keeps it until it is reloaded."""
+    reset_tracker_engine(user_key)
+    # The API's start under way, if any, is replaced: a new one is made.
+    _tracker_background_starts.pop(user_key, None)
+    start_tracker_engine_in_background(user_key, query_engine)
+
+
 async def _start_in_background(user_key: int, query_engine):
     """The API's background start: an error is logged and starts the pause,
     as a connect that failed."""
@@ -576,13 +605,10 @@ class AppCore:
         The old engine's hourly and nightly syncs, and a first sync still
         running, stop with it, and so does an engine still connecting (the
         API's too). The user's pause after a failed connect ends: the new
-        start runs at once."""
+        start runs at once. The resets are reset_tracker_engine's, which the
+        API's restart shares; this tab then starts the new engine itself."""
         self.logger.info("DevOps re-init forced — resetting state")
-        _tracker_resets[self.user_key] = _tracker_resets.get(self.user_key, 0) + 1
-        _tracker_not_connected.pop(self.user_key, None)
-        old = [_tracker_engines.pop(self.user_key, None), self.tracker_engine]
-        for engine in {id(e): e for e in old if e is not None}.values():
-            engine.stop_scheduled_updates()
+        reset_tracker_engine(self.user_key, self.tracker_engine)
         self._tracker_initialized = False
         self._tracker_no_customers = False
         self._tracker_last_attempt = 0

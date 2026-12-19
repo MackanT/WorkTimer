@@ -325,3 +325,25 @@ class UpdateProject(BaseModel):
         None, min_length=1, max_length=100,
         description="An id the device made for this request (crypto.randomUUID()): a repeat "
                     "within 24 hours gets the first answer and changes nothing")
+
+
+# ── Disable (POST /api/projects/{id}/disable, /api/customers/{id}/disable) ──
+
+
+class Disable(BaseModel):
+    """Disable a project or a customer: it leaves the Time Tracker, and the
+    Data Input page can enable it again. Refused while a timer runs on the
+    project, or on any of the customer's projects."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class CustomerSummary(BaseModel):
+    """A customer, enabled or not: its key and name."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    enabled: bool = Field(description="On the Time Tracker")
