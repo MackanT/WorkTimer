@@ -4,7 +4,9 @@
  * card's total and every project row's value are the numbers GET /api/time
  * answers for the same range, the hours or the bonus in the customer's own
  * currency, as the page formats them (src/time/format.ts, ticket 05). No timer
- * runs, so the numbers hold still while the test compares them.
+ * runs, so the numbers hold still while the test compares them. Each card's dot
+ * has its customer's colour, and a card without one has no dot (spec
+ * next-ui-build-2 decision 29).
  */
 import { expect, test, type Page } from "@playwright/test";
 import { customerTotal, formatValue, rangeLabel } from "../src/time/format";
@@ -42,6 +44,12 @@ async function expectView(page: Page, view: TimeView, showBonus: boolean) {
       );
     }
   }
+}
+
+/** #rrggbb as the browser's computed style gives it: rgb(r, g, b). */
+function rgb(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 /** A day `days` after an ISO day. */
@@ -91,4 +99,20 @@ test("Bonus shows each customer's bonus in its own currency", async ({ page, req
 
   await page.getByRole("switch", { name: "Bonus" }).uncheck();
   await expect(total("Acme Analytics")).toHaveText(/^\d+\.\d\d h$/);
+});
+
+test("each card's dot has its customer's colour, and one without a colour has none", async ({
+  page,
+  request,
+}) => {
+  const view = await timeView(request, { span: "Day" });
+  // The seed colours every customer but one (scripts/seed_demo.py).
+  expect(view.customers.filter((c) => !c.color).map((c) => c.name)).toEqual(["Tallbacka Bygg"]);
+
+  for (const customer of view.customers) {
+    const card = page.getByRole("region", { name: customer.name, exact: true });
+    const dot = card.locator("[data-dot]");
+    if (customer.color) await expect(dot).toHaveCSS("background-color", rgb(customer.color));
+    else await expect(dot).toHaveCount(0);
+  }
 });

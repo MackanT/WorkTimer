@@ -7,9 +7,12 @@ user's zone, All-Time from the date of the first entry. Custom sends dates of
 its own. The hours and bonus are get_customer_ui_list's, the numbers the page
 shows. Every enabled customer gets a card, in the user's saved order and in
 its own currency (get_time_tracker_customers), so a customer without projects
-has one too.
+has one too. A card's colour is the customer's when it is #rrggbb, the Data
+Input dialog's picker's format; anything else stored (blank, a name typed into
+the field) gives no colour, so no dot (spec next-ui-build-2 decision 29).
 """
 
+import re
 from datetime import date
 from typing import Annotated
 
@@ -23,6 +26,8 @@ from .models import Span, TimeCustomer, TimeProject, TimeView, ViewSpan
 BOTH_DATES = "Give both start and end"
 SPAN_OR_DATES = "Give a span or start and end, not both"
 START_AFTER_END = "start is after end"
+
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 router = APIRouter(tags=["time"])
 
@@ -78,6 +83,12 @@ async def _span_range(user: ApiUser, span: Span) -> tuple[date, date]:
     return first, last
 
 
+def _color(stored: str | None) -> str | None:
+    """A stored colour as a card's: #rrggbb in lower case, else None."""
+    value = (stored or "").strip()
+    return value.lower() if _HEX_COLOR.fullmatch(value) else None
+
+
 def _key(day: date) -> str:
     """A date as get_customer_ui_list takes it: YYYYMMDD."""
     return day.strftime("%Y%m%d")
@@ -92,7 +103,7 @@ def _cards(customers, projects: pd.DataFrame, running: set[int]) -> list[TimeCus
     """One card per customer of get_time_tracker_customers (its order, names
     and currencies), each with its rows of get_customer_ui_list (their order:
     the user's). A customer the second read missed, enabled in between, comes
-    last, from the first read's row."""
+    last, from the first read's row, without its colour until the next read."""
     rows: dict[int, list[TimeProject]] = {}
     seen: dict[int, tuple[str, str]] = {}
     for row in projects.itertuples(index=False):
@@ -104,7 +115,7 @@ def _cards(customers, projects: pd.DataFrame, running: set[int]) -> list[TimeCus
         seen.setdefault(customer, (str(row.customer_name), str(row.currency)))
 
     cards = [TimeCustomer(id=c.customer_id, name=c.customer_name, currency=c.currency,
-                          projects=rows.pop(c.customer_id, []))
+                          color=_color(c.color), projects=rows.pop(c.customer_id, []))
              for c in customers]
     cards += [TimeCustomer(id=customer, name=seen[customer][0], currency=seen[customer][1],
                            projects=left)

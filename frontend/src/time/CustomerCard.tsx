@@ -1,9 +1,10 @@
 /**
  * A customer's card (the mockup's variant B): a dot, the name and its total,
- * then its project rows. The total is its projects' hours, or with Bonus their
- * bonus in the customer's own currency: one currency per card, never a total
- * across currencies. A customer without projects shows its card with no rows.
- * The dot has no colour yet; the ⋮ menus and the add buttons come in build 2.
+ * then its project rows. The dot is filled with the customer's colour, and a
+ * customer without one has no dot and no gap for it (decision 29). The total
+ * is its projects' hours, or with Bonus their bonus in the customer's own
+ * currency: one currency per card, never a total across currencies. A customer
+ * without projects shows its card with no rows.
  */
 import { makeStyles, tokens } from "@fluentui/react-components";
 import { useId } from "react";
@@ -30,11 +31,9 @@ const useStyles = makeStyles({
   },
   dot: {
     flexShrink: 0,
-    boxSizing: "border-box",
     width: "10px",
     height: "10px",
     borderRadius: "50%",
-    border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralForeground3}`,
   },
   name: {
     flexGrow: 1,
@@ -72,7 +71,14 @@ export function CustomerCard({ customer, showBonus }: CustomerCardProps) {
   return (
     <section className={styles.card} aria-labelledby={nameId}>
       <div className={styles.header}>
-        <span className={styles.dot} aria-hidden="true" />
+        {customer.color && (
+          <span
+            className={styles.dot}
+            style={{ backgroundColor: customer.color }}
+            aria-hidden="true"
+            data-dot=""
+          />
+        )}
         <h2 id={nameId} className={styles.name} title={customer.name}>
           {customer.name}
         </h2>

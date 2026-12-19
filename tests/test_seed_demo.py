@@ -1,7 +1,8 @@
 """scripts/seed_demo.py (spec next-ui-build-1 B9): made-up data for local work
 and the end-to-end tests, written through the data layer as user 1 into an
-empty database, which it creates and migrates; and its refusal of any
-database that has time entries, users who signed in or customers.
+empty database, which it creates and migrates; what build 2's forms need of
+it (spec next-ui-build-2 C12); and its refusal of any database that has time
+entries, users who signed in or customers.
 
 On throwaway databases of the dev Postgres, as the admin role the script
 takes; what it wrote is read back as the app reads it (PgDatabase on
@@ -9,7 +10,8 @@ worktimer_app, user 1).
 """
 
 import importlib.util
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
@@ -18,7 +20,7 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 from psycopg.conninfo import make_conninfo  # noqa: E402
 
-from src import clock  # noqa: E402
+from src import clock, helpers  # noqa: E402
 from src.pat_crypto import decrypt_pat  # noqa: E402
 
 pytestmark = pytest.mark.postgres
@@ -45,6 +47,22 @@ def _count(conninfo, table: str) -> int:
         return conn.execute(f"select count(*) from {table}").fetchone()[0]
 
 
+def _rows(conninfo, query: str) -> list[tuple]:
+    """A query's rows, as the admin role (every user's rows)."""
+    with psycopg.connect(conninfo) as conn:
+        return conn.execute(query).fetchall()
+
+
+def _project_ids(layer, customer: str, project: str) -> tuple[int, int]:
+    df = layer.get_data_input_list()
+    row = df[(df.customer_name == customer) & (df.project_name == project)].iloc[0]
+    return int(row.customer_id), int(row.project_id)
+
+
+def _day_key(day: str) -> int:
+    return int(day.replace("-", ""))
+
+
 @pytest.fixture
 def seeded(pg_db, pg_logins, tmp_path, null_logger):
     """An empty database (not even the schema) seeded; the app's data layer on it."""
@@ -58,16 +76,17 @@ def test_the_seed_fills_an_empty_database(seeded, pg_db):
     result, layer = seeded
 
     customers = layer.get_time_tracker_customers()
-    assert [c.customer_name for c in customers] == sorted(c.name for c in seed_demo.CUSTOMERS)
+    assert [c.customer_name for c in customers] == sorted(
+        c.name for c in seed_demo.CUSTOMERS if c.enabled)
     assert {c.customer_name: c.currency for c in customers if c.currency != "SEK"} == {
         "Acme Analytics": "EUR"}
     projects = layer.get_data_input_list()
     per_customer = projects.groupby("customer_name")["project_id"].count()
-    assert per_customer.between(2, 4).all() and len(per_customer) == 5
-    assert len(projects) == result.projects == 14
-    assert result.customers == 5
-    # A wage history (two raises) and a bonus that went up.
-    assert _count(pg_db, "customer_wages") == 7
+    assert per_customer.between(2, 4).all() and len(per_customer) == 6
+    assert len(projects) == result.projects == 17
+    assert result.customers == 6
+    # A wage history (three raises) and a bonus that went up.
+    assert _count(pg_db, "customer_wages") == 9
     assert _count(pg_db, "bonuses") == 2
 
 
@@ -90,6 +109,8 @@ def test_about_three_months_of_entries_and_no_timer_running(seeded, pg_db):
 
 
 def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp_path):
+    """Data Platform is its more tracker projects: the Demo tracker has no
+    third project."""
     _, layer = seeded
 
     [tracker] = layer.get_trackers().to_dict("records")
@@ -103,6 +124,113 @@ def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp
     assert connection["org_url"]
     assert decrypt_pat(connection["pat_token"], str(tmp_path / "data" / "postgres"),
                        layer.log_engine) == seed_demo.DEMO_TOKEN
+
+
+# ── What build 2's forms show (spec next-ui-build-2 C12) ────────────────────
+
+
+def test_a_disabled_customer_and_a_disabled_project_on_an_enabled_one(seeded):
+    _, layer = seeded
+
+    assert layer.get_disabled_customer_names()["customer_name"].tolist() == ["Norrby Media"]
+    disabled = layer.get_disabled_projects_with_customer()
+    assert list(zip(disabled["customer_name"], disabled["project_name"])) == [
+        ("Acme Analytics", "Training")]
+    assert "Acme Analytics" in [c.customer_name for c in layer.get_time_tracker_customers()]
+    # The disabled customer keeps its projects, as Enable brings it back.
+    projects = layer.get_data_input_list()
+    norrby = projects[projects.customer_name == "Norrby Media"]
+    assert sorted(norrby.project_name) == ["Campaign site", "Video edits"]
+    assert (norrby.p_current == 1).all() and (norrby.c_current == 0).all()
+
+
+def test_every_customer_but_one_has_a_colour(seeded, pg_db):
+    _, layer = seeded
+
+    colours = dict(_rows(pg_db, "select customer_name, color from customers"))
+    assert len(colours) == 6
+    assert [name for name, colour in colours.items() if colour is None] == ["Tallbacka Bygg"]
+    assert all(re.fullmatch(r"#[0-9a-f]{6}", c) for c in colours.values() if c is not None)
+    # The one without is on the Time Tracker, so a card without a dot shows.
+    shown = {c.customer_name: c.color for c in layer.get_time_tracker_customers()}
+    assert shown["Tallbacka Bygg"] is None
+    assert shown["Granvik Logistik"] == colours["Granvik Logistik"]
+
+
+def test_a_customer_with_three_rate_periods(seeded, pg_db):
+    periods = _rows(pg_db, """
+        select c.customer_name, count(*) from customer_wages w
+        join customers c on c.key_customer = w.fk_customer
+        group by c.customer_name having count(*) > 1 order by c.customer_name""")
+
+    assert periods == [("Granvik Logistik", 3), ("Solberga Energi", 2)]
+
+
+def test_an_entry_crosses_midnight(seeded, pg_db):
+    _, layer = seeded
+
+    crossing = _rows(pg_db, """
+        select c.customer_name, p.project_name, te.fk_date,
+               to_char(te.started_at at time zone 'Europe/Stockholm', 'YYYYMMDD')::int,
+               te.ended_at < now()
+        from time_entries te join projects p on p.key_project = te.fk_project
+        join customers c on c.key_customer = p.fk_customer
+        where (te.ended_at at time zone 'Europe/Stockholm')::date
+              > (te.started_at at time zone 'Europe/Stockholm')::date""")
+
+    [(customer, project, dated, started, over)] = crossing
+    assert (customer, project) == seed_demo.WEEK_PROJECT
+    assert dated == started and over  # dated by its start, and finished
+
+
+def _week_on_the_project(layer, zone) -> list[dict]:
+    """WEEK_PROJECT's finished entries in this week on the user's calendar,
+    as the Week span's range has it."""
+    first, last = helpers.parse_date_range(
+        helpers.get_range_for("Week", clock.today_local(zone)))
+    customer_id, project_id = _project_ids(layer, *seed_demo.WEEK_PROJECT)
+    return layer.get_completed_entries(customer_id, project_id, _day_key(first),
+                                       _day_key(last)).to_dict("records")
+
+
+def test_three_finished_entries_this_week_on_one_project(seeded):
+    _, layer = seeded
+
+    week = _week_on_the_project(layer, ZoneInfo(layer.get_user_timezone()))
+
+    assert len(week) >= 3
+
+
+@pytest.mark.parametrize("local", [
+    datetime(2026, 3, 2, 0, 30),   # a Monday just after midnight: no weekday morning yet
+    datetime(2026, 3, 2, 6, 30),   # Monday's morning not over yet
+    datetime(2026, 3, 3, 9, 0),    # Tuesday: two mornings
+    datetime(2026, 3, 4, 7, 0),    # Wednesday: three
+    datetime(2026, 3, 8, 23, 0),   # Sunday night: the week's last mornings
+])
+def test_the_weeks_entries_and_the_midnight_one_whatever_the_day(
+        pg_db, pg_logins, tmp_path, null_logger, monkeypatch, local):
+    """Seeded at that time on the user's clock (Stockholm), the week has
+    three finished entries on WEEK_PROJECT, and the entry across midnight is
+    over too."""
+    zone = ZoneInfo(clock.DEFAULT_ZONE)
+    monkeypatch.setattr(
+        clock, "now_in",
+        lambda tz: local.replace(tzinfo=zone).astimezone(tz).replace(tzinfo=None))
+    seed_demo.seed(pg_db, tmp_path / "data")
+    layer = _layer(pg_db, pg_logins, tmp_path / "data", null_logger)
+    try:
+        week = _week_on_the_project(layer, zone)
+        customer_id, project_id = _project_ids(layer, *seed_demo.WEEK_PROJECT)
+        every = layer.get_completed_entries(customer_id, project_id, 0,
+                                            99991231).to_dict("records")
+    finally:
+        layer.close()
+
+    now = f"{local:%Y-%m-%d %H:%M:%S}"
+    assert len(week) >= 3 and all(e["end_time"] <= now for e in week)
+    [crossing] = [e for e in every if e["end_time"][:10] != e["start_time"][:10]]
+    assert crossing["end_time"] <= now
 
 
 def test_a_few_notes(seeded, tmp_path):

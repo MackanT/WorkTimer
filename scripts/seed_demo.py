@@ -4,12 +4,17 @@ end-to-end tests (spec next-ui-build-1 B9; decision 6: made-up data only).
     uv run scripts/seed_demo.py [--database-url URL] [--data-dir DIR] [--fresh]
 
 What it writes, through the data layer (src/pg_database.py) as user 1, the
-single-user install's user, dated around today on that user's calendar: five
+single-user install's user, dated around today on that user's calendar: six
 customers (Acme Analytics in EUR; Demo Webshop on the Demo tracker, with both
-of its projects), 2-4 projects each, their hourly rates (two with a raise), a
-bonus that went up two months ago, and about three months of time entries on
-weekdays, some with a comment and the Demo customer's with work items. No
-timer runs. A few notes go into user 1's notes folder under --data-dir.
+of its projects, Data Platform as its more tracker projects; Norrby Media
+disabled), each with a colour but Tallbacka Bygg, 2-4 projects each (Acme
+Analytics' Training disabled), their hourly rates (Granvik Logistik in three
+periods, Solberga Energi in two), a bonus that went up two months ago, and
+about three months of time entries on weekdays, some with a comment and the
+Demo customer's with work items. Besides those, whatever the day: three
+entries this week on WEEK_PROJECT, and one on it that crosses midnight (spec
+next-ui-build-2 C12: what its forms show). No timer runs. A few notes go into
+user 1's notes folder under --data-dir.
 
 --database-url names the database as the server's admin role, as
 DATABASE_URL_ADMIN does (default: the dev stack's wt_e2e). The database is
@@ -76,24 +81,49 @@ class DemoCustomer:
     share: int
     """How much of the logged time goes to it, relative to the others."""
     on_demo_tracker: bool = False
+    color: str | None = None
+    """Its colour, #rrggbb: its card's dot. None: no dot."""
+    disabled_projects: tuple[str, ...] = ()
+    """Projects disabled once added: off the Time Tracker, without entries."""
+    enabled: bool = True
+    """False: disabled once its projects are added, so off the Time Tracker
+    (its share 0: no entries)."""
 
 
 CUSTOMERS = (
-    DemoCustomer("Granvik Logistik", "SEK", ((182, 950), (40, 1050)),
-                 (("Route planning", None), ("Warehouse reports", None), ("Support", None)), 5),
+    DemoCustomer("Granvik Logistik", "SEK", ((182, 950), (100, 1000), (40, 1050)),
+                 (("Route planning", None), ("Warehouse reports", None), ("Support", None)), 5,
+                 color="#38bdf8"),
     DemoCustomer("Acme Analytics", "EUR", ((182, 95),),
-                 (("Data pipeline", None), ("Workshops", None)), 3),
+                 (("Data pipeline", None), ("Workshops", None)), 3,
+                 color="#f97316", disabled_projects=("Training",)),
     # Its projects' default items are Demo tracker items (src/trackers/demo.py):
     # story 103 in Webshop, issue 202 in Data Platform.
     DemoCustomer("Demo Webshop", "SEK", ((182, 1100),),
                  (("Checkout", 103), ("Sales reports", 202), ("Misc", None)), 4,
-                 on_demo_tracker=True),
+                 on_demo_tracker=True, color="#a3e635"),
     DemoCustomer("Solberga Energi", "SEK", ((182, 900), (75, 980)),
                  (("Meter data", None), ("Dashboards", None), ("Meetings", None),
-                  ("Admin", None)), 3),
+                  ("Admin", None)), 3, color="#22c55e"),
     DemoCustomer("Tallbacka Bygg", "SEK", ((182, 850),),
                  (("Website", None), ("Intranet", None)), 2),
+    DemoCustomer("Norrby Media", "SEK", ((182, 800),),
+                 (("Campaign site", None), ("Video edits", None)), 0,
+                 color="#e879f9", enabled=False),
 )
+
+WEEK_PROJECT = ("Solberga Energi", "Dashboards")
+"""(customer, project) with three finished entries this week, whatever the
+day, for Manage entries; the entry that crosses midnight is on it too."""
+
+WEEK_SLOT = (time(6, 0), time(7, 0))
+"""This week's entries on WEEK_PROJECT: before WORKDAY, so no other entry
+overlaps them."""
+
+WEEK_COMMENTS = ("Sketched the dashboard", "Built the load chart", "Demo of the dashboard")
+
+MIDNIGHT = (time(22, 30), time(0, 45))
+"""The entry that crosses midnight: from 22:30 on a weekday to 00:45 the next day."""
 
 BONUSES = ((182, 8), (60, 10))
 """(days before today, percent): the bonus, and its raise."""
@@ -202,10 +232,12 @@ def seed(admin_url: str, data_dir: Path, fresh: bool = False) -> Seeded:
         now = clock.now_in(zone).replace(second=0, microsecond=0)
         projects = _customers(db, now.date())
         entries = _entries(db, projects, now)
+        entries += _week_entries(db, projects, now) + _midnight_entry(db, projects, now)
     finally:
         db.close()
     notes = _notes(data_dir)
-    return Seeded(len(CUSTOMERS), len(projects), entries, notes)
+    written = sum(len(c.projects) + len(c.disabled_projects) for c in CUSTOMERS)
+    return Seeded(len(CUSTOMERS), written, entries, notes)
 
 
 def _day(today: date, days_back: int) -> str:
@@ -213,8 +245,9 @@ def _day(today: date, days_back: int) -> str:
 
 
 def _customers(db: PgDatabase, today: date) -> dict:
-    """The bonus, the Demo tracker, the customers with their rates and their
-    projects; {(customer, project): (customer id, project id, work item)}."""
+    """The bonus, the Demo tracker, the customers with their colours, rates
+    and projects, then what is disabled; {(customer, project): (customer id,
+    project id, work item)} of the projects entries go to."""
     for days_back, percent in BONUSES:
         db.insert_bonus(_day(today, days_back), percent)
     db.insert_tracker(DEMO_TRACKER, "demo", org_url=DEMO_ORG_URL, pat_token=DEMO_TOKEN)
@@ -223,7 +256,7 @@ def _customers(db: PgDatabase, today: date) -> dict:
         tracker = {"tracker_name": DEMO_TRACKER, "tracker_project": WEBSHOP} \
             if customer.on_demo_tracker else {}
         db.insert_customer(customer.name, _day(today, first_back), first_rate,
-                           currency=customer.currency, **tracker)
+                           currency=customer.currency, color=customer.color, **tracker)
         for days_back, rate in raises:  # a wage change from that day on
             db.insert_customer(customer.name, _day(today, days_back), rate)
         if customer.on_demo_tracker:  # both of the Demo tracker's projects
@@ -231,6 +264,11 @@ def _customers(db: PgDatabase, today: date) -> dict:
                                extra_tracker_projects=[DATA_PLATFORM])
         for project, work_item in customer.projects:
             db.insert_project(customer.name, project, git_id=work_item)
+        for project in customer.disabled_projects:
+            db.insert_project(customer.name, project)
+            db.disable_project(customer.name, project)
+        if not customer.enabled:
+            db.disable_customer(customer.name)
     rows = db.get_data_input_list()
     items = {(c.name, p): w for c in CUSTOMERS for p, w in c.projects}
     return {(r.customer_name, r.project_name):
@@ -263,6 +301,50 @@ def _entries(db: PgDatabase, projects: dict, now: datetime) -> int:
             count += 1
             start = end + timedelta(minutes=rng.choice((0, 0, 15, 30)))
     return count
+
+
+def _write(db: PgDatabase, project: tuple, start: datetime, end: datetime,
+           comment: str) -> None:
+    customer_id, project_id, work_item = project
+    db.insert_manual_time_row(customer_id, project_id, f"{start:%Y-%m-%d %H:%M}",
+                              f"{end:%Y-%m-%d %H:%M}", git_id=work_item, comment=comment)
+
+
+def _week_entries(db: PgDatabase, projects: dict, now: datetime) -> int:
+    """Three entries on WEEK_PROJECT this week (from Monday 00:00 on the
+    user's calendar), over by now, which the weekday entries alone may not
+    give (on a Monday morning none has ended): in WEEK_SLOT on the week's
+    last three weekdays whose slot is over; when fewer are, the rest from
+    Monday 00:00 on, an hour each, or less when the week is younger. Only in a
+    week's first three minutes is there no room for them."""
+    monday = now.date() - timedelta(days=now.weekday())
+    days = [monday + timedelta(days=d) for d in range(5)]
+    slots = [(datetime.combine(day, WEEK_SLOT[0]), datetime.combine(day, WEEK_SLOT[1]))
+             for day in days if datetime.combine(day, WEEK_SLOT[1]) <= now][-3:]
+    missing = 3 - len(slots)
+    if missing:
+        week_start = datetime.combine(monday, time(0))
+        room = min(now, datetime.combine(monday, WEEK_SLOT[0])) - week_start
+        minutes = min(60, int(room.total_seconds()) // 60 // missing)
+        if minutes:
+            length = timedelta(minutes=minutes)
+            slots = [(week_start + i * length, week_start + (i + 1) * length)
+                     for i in range(missing)] + slots
+    for (start, end), comment in zip(slots, WEEK_COMMENTS):
+        _write(db, projects[WEEK_PROJECT], start, end, comment)
+    return len(slots)
+
+
+def _midnight_entry(db: PgDatabase, projects: dict, now: datetime) -> int:
+    """An entry on WEEK_PROJECT across midnight, MIDNIGHT's times, from the
+    latest weekday at least two days before today: over by now, and dated by
+    its start, as every entry is."""
+    day = now.date() - timedelta(days=2)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    _write(db, projects[WEEK_PROJECT], datetime.combine(day, MIDNIGHT[0]),
+           datetime.combine(day + timedelta(days=1), MIDNIGHT[1]), "Evening release")
+    return 1
 
 
 def _notes(data_dir: Path) -> int:

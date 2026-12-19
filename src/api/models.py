@@ -6,7 +6,7 @@ layer's frames to these.
 """
 
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime
 
@@ -68,6 +68,9 @@ class TimeCustomer(BaseModel):
     id: int = Field(description="The customer's key")
     name: str
     currency: str = Field(description="ISO 4217 code: the customer's bonus is in it")
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        None, description="The customer's colour, #rrggbb in lower case: its card's dot; "
+                          "null without one (no dot)")
     projects: list[TimeProject]
 
 

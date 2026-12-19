@@ -94,6 +94,26 @@ describe("a customer's card", () => {
     for (const box of boxes) expect(box).toBeEnabled();
   });
 
+  it("fills the dot before its name with the customer's colour", () => {
+    const card = renderCard({ ...ACME, color: "#e11d48" });
+
+    const dot = card.querySelector("[data-dot]");
+    expect(dot).not.toBeNull();
+    expect(dot).toHaveStyle({ backgroundColor: "#e11d48" });
+    expect(within(card).getByRole("heading", { level: 2 }).previousElementSibling).toBe(dot);
+  });
+
+  it.each([undefined, null])(
+    "has no dot, and nothing before its name, without a colour (%s)",
+    (color) => {
+      const card = renderCard({ ...ACME, color });
+
+      expect(card.querySelector("[data-dot]")).toBeNull();
+      // Nothing before the name in the header's row, so no gap either.
+      expect(within(card).getByRole("heading", { level: 2 }).previousElementSibling).toBeNull();
+    },
+  );
+
   it("shows a customer without projects with no rows", () => {
     const card = renderCard({ id: 2, name: "Umbrella", currency: "USD", projects: [] }, true);
 

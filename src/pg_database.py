@@ -100,6 +100,8 @@ class TrackerCustomer:
     customer_id: int
     customer_name: str
     currency: str
+    color: str | None
+    """The colour as stored (the Data Input dialog's picker: #rrggbb), or None."""
 
 
 @dataclass(frozen=True)
@@ -862,7 +864,13 @@ class PgDatabase:
 
     # ── projects ────────────────────────────────────────────────────────────
 
-    def insert_project(self, customer_name: str, project_name: str, git_id: int = None):
+    def insert_project(self, customer_name: str, project_name: str, git_id: int = None) -> bool:
+        """A new project of an enabled customer, or its disabled project of
+        that name enabled again (its default work item kept). True when it
+        enabled one again, False when it added one. ValueError when the
+        customer already has an enabled project of that name (spec
+        next-ui-build-2 decision 36; it used to log a warning, and the form
+        said "added!"), or when no enabled customer has the name."""
         with self._tx() as conn:
             customer = self._one(conn, "select key_customer from customers "
                                        "where customer_name = %s and is_enabled", (customer_name,))
@@ -874,12 +882,12 @@ class PgDatabase:
             if existing is None:
                 conn.execute("insert into projects (fk_customer, project_name, bk_work_item) "
                              "values (%s, %s, %s)", (customer, project_name, _work_item(git_id)))
-            elif existing[1]:
-                self.log_engine.warning(
-                    f"Project '{project_name}' for customer '{customer_name}' already exists")
-            else:
-                conn.execute("update projects set is_enabled = true where key_project = %s",
-                             (existing[0],))
+                return False
+            if existing[1]:
+                raise ValueError(f"{project_name} already exists")
+            conn.execute("update projects set is_enabled = true where key_project = %s",
+                         (existing[0],))
+            return True
 
     def update_project(self, customer_name: str, project_name: str, new_project_name: str,
                        new_git_id: int = None):
@@ -1003,32 +1011,32 @@ class PgDatabase:
     # ── the Time Tracker ────────────────────────────────────────────────────
 
     def get_time_tracker_customers(self) -> list[TrackerCustomer]:
-        """Every enabled customer with its currency, those without projects
-        too, in the Time Tracker's order: the user's saved order, then by
-        name. get_customer_ui_list leaves out a customer without projects; the
-        API's cards take each customer's place and currency from here."""
+        """Every enabled customer with its currency and colour, those without
+        projects too, in the Time Tracker's order: the user's saved order, then
+        by name. get_customer_ui_list leaves out a customer without projects;
+        the API's cards take each customer's place, currency and colour from
+        here."""
         with self._tx() as conn:
             rows = conn.execute(
-                "select c.key_customer, c.customer_name, c.currency from customers c "
+                "select c.key_customer, c.customer_name, c.currency, c.color from customers c "
                 f"where c.is_enabled order by {_CUSTOMER_ORDER}").fetchall()
-        return [TrackerCustomer(int(key), name, currency) for key, name, currency in rows]
+        return [TrackerCustomer(int(key), name, currency, color)
+                for key, name, currency, color in rows]
 
-    def save_sort_order(self, customer_order: list, project_orders: dict) -> bool:
+    def save_sort_order(self, customer_order: list, project_orders: dict) -> None:
         """customer_order: [(customer_id, name)]; project_orders: {customer_id:
-        [(project_id, name)]} — each list in display order."""
-        try:
-            with self._tx() as conn:
-                for position, (customer_id, _) in enumerate(customer_order):
-                    conn.execute("update customers set sort_order = %s where key_customer = %s",
-                                 (position, customer_id))
-                for projects in project_orders.values():
-                    for position, (project_id, _) in enumerate(projects):
-                        conn.execute("update projects set sort_order = %s where key_project = %s",
-                                     (position, project_id))
-            return True
-        except Exception as e:
-            self.log_engine.error(f"Error saving sort order: {e}")
-            return False
+        [(project_id, name)]} — each list in display order. One transaction:
+        when saving fails it raises and nothing is saved (spec next-ui-build-2
+        decision 36; it used to log and return False, which the page took as
+        saved)."""
+        with self._tx() as conn:
+            for position, (customer_id, _) in enumerate(customer_order):
+                conn.execute("update customers set sort_order = %s where key_customer = %s",
+                             (position, customer_id))
+            for projects in project_orders.values():
+                for position, (project_id, _) in enumerate(projects):
+                    conn.execute("update projects set sort_order = %s where key_project = %s",
+                                 (position, project_id))
 
     def get_current_customers(self) -> pd.DataFrame:
         """Enabled customers — id, name, colour, expected work % — by name."""

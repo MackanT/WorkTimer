@@ -430,6 +430,19 @@
       "TimeCustomer": {
         "description": "A customer's card: its enabled projects in the user's order (none for a\ncustomer without projects).",
         "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer's colour, #rrggbb in lower case: its card's dot; null without one (no dot)",
+            "title": "Color"
+          },
           "currency": {
             "description": "ISO 4217 code: the customer's bonus is in it",
             "title": "Currency",

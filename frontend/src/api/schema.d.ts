@@ -472,6 +472,11 @@ export interface components {
          */
         TimeCustomer: {
             /**
+             * Color
+             * @description The customer's colour, #rrggbb in lower case: its card's dot; null without one (no dot)
+             */
+            color?: string | null;
+            /**
              * Currency
              * @description ISO 4217 code: the customer's bonus is in it
              */
