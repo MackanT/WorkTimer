@@ -54,6 +54,8 @@ export default defineConfig({
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
+    // Room for a few 5 s waits (src/test/setup.ts) on a busy CI runner.
+    testTimeout: 20000,
     unstubGlobals: true,
   },
 });

@@ -37,6 +37,33 @@ function rail(page: Page) {
   return page.getByRole("navigation", { name: "Main" });
 }
 
+test("the owner's update badge opens what's new, a dialog by its role and name", async ({
+  page,
+}) => {
+  // Registered after beforeEach's "none": the later route answers. In a browser
+  // the dialog is accessible at once; the Vitest tests find it another way
+  // (src/test/overlays.ts says why).
+  await page.route("**/api/update", (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        latest: "6.6.0",
+        current: "6.5.0",
+        whats_new: "### 6.6.0 (2027-01-10)\n- ad a made-up change",
+      },
+    }),
+  );
+  await page.goto("/next/time");
+
+  await rail(page).getByRole("button", { name: "v6.6.0 available" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "What's new in v6.6.0" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 3 })).toHaveText("6.6.0 (2027-01-10)");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test("the rail collapses to icons, and the browser remembers it", async ({ page }) => {
   await page.goto("/next/time");
   const nav = rail(page);

@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { anyOverlay, findOverlay } from "../test/overlays";
 import { RAIL_COLLAPSED_KEY } from "./nav";
 
 function me(userKey: number) {
@@ -88,26 +89,27 @@ describe("the update badge", () => {
     const badge = await within(rail()).findByRole("button", { name: "v6.6.0 available" });
     await user.click(badge);
 
-    const dialog = await screen.findByRole("dialog", { name: "What's new in v6.6.0" });
+    // findOverlay, not findByRole: see src/test/overlays.ts.
+    const dialog = await findOverlay("What's new in v6.6.0");
     expect(
       within(dialog)
-        .getAllByRole("heading", { level: 3 })
+        .getAllByRole("heading", { level: 3, hidden: true })
         .map((heading) => heading.textContent),
     ).toEqual(["6.6.0 (2027-01-10)", "6.5.1 (2027-01-02)"]);
     expect(within(dialog).getByText("Features").tagName).toBe("STRONG");
     expect(within(dialog).getByText("Store to tracker").tagName).toBe("CODE");
     expect(within(dialog).getByText("faster").tagName).toBe("EM");
-    expect(within(dialog).getByRole("link", { name: "the guide" })).toHaveAttribute(
+    expect(within(dialog).getByRole("link", { name: "the guide", hidden: true })).toHaveAttribute(
       "href",
       "https://example.com/guide",
     );
     // The sub-items sit in a list inside their item.
-    const [features] = within(dialog).getAllByRole("listitem");
-    expect(within(features).getAllByRole("listitem")).toHaveLength(2);
+    const [features] = within(dialog).getAllByRole("listitem", { hidden: true });
+    expect(within(features).getAllByRole("listitem", { hidden: true })).toHaveLength(2);
     expect(dialog).not.toHaveTextContent("**");
 
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(within(dialog).getByRole("button", { name: "Close", hidden: true }));
+    await waitFor(() => expect(anyOverlay()).not.toBeInTheDocument());
   });
 
   it("sits in the collapsed rail as an icon named by its tooltip", async () => {
@@ -120,7 +122,7 @@ describe("the update badge", () => {
     expect(badge).not.toHaveTextContent("available");
     await user.click(badge);
 
-    expect(await screen.findByRole("dialog", { name: "What's new in v6.6.0" })).toBeInTheDocument();
+    expect(await findOverlay("What's new in v6.6.0")).toBeInTheDocument();
   });
 
   it("is not shown while the API says nothing newer is available", async () => {
@@ -161,7 +163,7 @@ describe("the update badge", () => {
 
     await user.click(await screen.findByRole("button", { name: "v6.6.0 available" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "What's new in v6.6.0" });
+    const dialog = await findOverlay("What's new in v6.6.0");
     expect(within(dialog).getByText("Could not load the changelog.")).toBeInTheDocument();
   });
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { anyOverlay, findOverlay } from "../test/overlays";
 import { DATA_INPUT, NAV, PHONE_QUERY, RAIL_COLLAPSED_KEY } from "./nav";
 import { notify } from "./notify";
 
@@ -153,7 +154,11 @@ describe("the rail", () => {
     expect(within(rail()).queryByText("WorkTimer")).not.toBeInTheDocument();
     const board = within(rail()).getByRole("link", { name: "Board" }); // named by its tooltip
     await user.hover(board);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Board");
+    // Board's tooltip among any others: on a slow worker the Collapse button's
+    // own tooltip ("Expand menu" by then) was still showing.
+    await waitFor(() =>
+      expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toContain("Board"),
+    );
 
     first.unmount();
     renderAt("/next/time"); // a reload: still collapsed
@@ -254,12 +259,15 @@ describe("the phone layout", () => {
     );
 
     await user.click(within(banner).getByRole("button", { name: "Open menu" }));
-    const drawer = await screen.findByRole("dialog", { name: "Menu" });
-    expect(within(drawer).getByRole("link", { name: "Board" })).toHaveAttribute("href", "/board");
+    const drawer = await findOverlay("Menu"); // not findByRole: see src/test/overlays.ts
+    expect(within(drawer).getByRole("link", { name: "Board", hidden: true })).toHaveAttribute(
+      "href",
+      "/board",
+    );
     expect(within(drawer).getByText("Time Tracker")).toBeInTheDocument(); // labels, never collapsed
 
-    await user.click(within(drawer).getByRole("link", { name: "Time Tracker" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(within(drawer).getByRole("link", { name: "Time Tracker", hidden: true }));
+    await waitFor(() => expect(anyOverlay()).not.toBeInTheDocument());
 
     window_.resize(false);
 
@@ -284,10 +292,10 @@ describe("the phone layout", () => {
     renderAt("/next/time");
 
     await user.click(screen.getByRole("button", { name: "Open menu" }));
-    const drawer = await screen.findByRole("dialog", { name: "Menu" });
-    await user.click(within(drawer).getByRole("button", { name: "Close menu" }));
+    const drawer = await findOverlay("Menu");
+    await user.click(within(drawer).getByRole("button", { name: "Close menu", hidden: true }));
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(anyOverlay()).not.toBeInTheDocument());
   });
 });
 
