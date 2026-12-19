@@ -7,6 +7,13 @@ counts as fetched in full only once its merge is saved, and only when its own
 fetch succeeded: a failed fetch used to be remembered as done, so the items
 the watermark skips never came.
 
+NiceGUI's tracker start as it is (spec next-ui-build-1 B22): a tab's 60 s
+cooldown, its internet check, its no-customers flag, force_tracker_reinit
+(an engine still connecting is dropped, and the new start runs at once), an
+engine the API started adopted. And the pause B18 adds, shared by the API and
+the user's tabs: a start that times out or fails holds the user's next
+starts back for 60 s, whoever started it, until force_tracker_reinit.
+
 Fakes only: no network, no database.
 """
 
@@ -18,6 +25,7 @@ import time
 import pandas as pd
 import pytest
 
+from src import globals as wt_globals
 from src.core import app as core_app
 from src.globals import TrackerEngine
 from src.tracker_manager import TrackerManager
@@ -105,11 +113,15 @@ def _engine(store, projects, fetch, log=None):
 
 
 def _connecting(engine, delay=0.0):
-    """Make `engine` connect (to its fakes) only when setup_manager() runs."""
+    """Make `engine` connect (to its fakes) only when setup_manager() runs,
+    after `engine.connect_delay` seconds; `engine.attempts` counts its
+    connects."""
     manager, engine.manager = engine.manager, None
+    engine.connect_delay, engine.attempts = delay, 0
 
     async def setup_manager():
-        await asyncio.sleep(delay)
+        engine.attempts += 1
+        await asyncio.sleep(engine.connect_delay)
         engine.manager = manager
 
     engine.setup_manager = setup_manager
@@ -136,6 +148,10 @@ def _core(engine, user_key=USER):
 @pytest.fixture(autouse=True)
 def fresh_app(monkeypatch):
     monkeypatch.setattr(core_app, "_tracker_engines", {})
+    monkeypatch.setattr(core_app, "_tracker_init_locks", {})
+    monkeypatch.setattr(core_app, "_tracker_resets", {})
+    monkeypatch.setattr(core_app, "_tracker_not_connected", {})
+    monkeypatch.setattr(core_app, "_tracker_background_starts", {})
     monkeypatch.setattr(core_app, "_app_cores", {})
     monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 0.05)
 
@@ -298,6 +314,288 @@ async def test_a_failed_full_fetch_is_retried_on_the_next_sync_a_saved_one_is_no
     await engine.refresh_tracker_data(incremental=True)  # from its watermark again
 
     assert asked == [{"Beta": 2}, {"Beta": 2}, {"Acme": 1, "Beta": 2}]
+
+
+# ── NiceGUI's start (B22) and the pause shared with the API (B18) ──────────
+
+
+def _quick(max_ids, changed_dates):
+    return True, _items()
+
+
+def _connects(delay=0.0):
+    """An engine that connects to Acme after `delay` seconds; its first sync
+    finds nothing new."""
+    return _connecting(_engine(_Store(), {"Acme": ["Platform"]}, _quick), delay=delay)
+
+
+@pytest.fixture
+def new_engines(monkeypatch):
+    """The engines the starts make, in turn: a tab's own start and the API's
+    (core.app's TrackerEngine(...) comes from src.globals at call time)."""
+    queue = []
+    monkeypatch.setattr(wt_globals, "TrackerEngine",
+                        lambda query_engine, log_engine: queue.pop(0))
+    return queue
+
+
+def _tab(user_key=USER, online=True):
+    """A tab of the user's with its local engines ready and no tracker engine
+    yet; tab.internet_checks counts its internet checks, tab.online answers
+    them."""
+    tab = _core(None, user_key)
+    tab._initialized, tab.query_engine = True, _Store()
+    tab._setup_logger = lambda name: _logger()
+    tab.online, tab.internet_checks = online, 0
+
+    async def check_internet():
+        tab.internet_checks += 1
+        return tab.online
+
+    tab._check_internet = check_internet
+    return tab
+
+
+async def _until(condition, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        await asyncio.sleep(0.01)
+
+
+def _pause_over(user_key=USER):
+    """The user's pause, as if it had ended: its 60 s are up."""
+    ended, outcome = core_app._tracker_not_connected[user_key]
+    core_app._tracker_not_connected[user_key] = (
+        ended - core_app.TRACKER_RETRY_PAUSE - 1, outcome)
+
+
+async def _stop(*engines):
+    """Stop the engines' syncs once their start-up tasks have run."""
+    await asyncio.sleep(0.05)
+    for engine in engines:
+        engine.stop_scheduled_updates()
+
+
+async def test_a_tab_offline_starts_nothing_and_tries_again_after_its_minute(new_engines):
+    """The internet check, then the tab's own 60 s cooldown. Being offline is
+    the tab's alone: the user's pause does not start."""
+    engine = _connects()
+    new_engines.append(engine)
+    tab = _tab(online=False)
+
+    await tab.initialize_trackers()
+
+    assert tab.internet_checks == 1 and new_engines == [engine]  # no engine made
+    assert not tab._tracker_initialized and core_app.get_tracker_engine(USER) is None
+    assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+
+    tab.online = True
+    await tab.initialize_trackers()  # within its minute: not even the check
+    assert tab.internet_checks == 1 and engine.attempts == 0
+
+    tab._tracker_last_attempt -= 61
+    try:
+        await tab.initialize_trackers()
+
+        assert tab.internet_checks == 2 and engine.attempts == 1
+        assert tab._tracker_initialized and core_app.get_tracker_engine(USER) is engine
+    finally:
+        await _stop(engine)
+
+
+async def test_a_tabs_own_minute_holds_it_back_apart_from_the_users_pause(new_engines):
+    engine = _connects(delay=1.0)  # slower than the connect timeout
+    new_engines.append(engine)
+    tab = _tab()
+
+    await tab.initialize_trackers()
+    assert engine.attempts == 1 and not tab._tracker_initialized
+    engine.connect_delay = 0.0
+    core_app._tracker_not_connected.clear()  # the user's pause aside
+
+    await tab.initialize_trackers()
+    assert engine.attempts == 1  # the tab's own minute
+
+    tab._tracker_last_attempt -= 61
+    try:
+        await tab.initialize_trackers()
+
+        assert engine.attempts == 2 and tab._tracker_initialized
+        assert core_app.get_tracker_engine(USER) is engine
+    finally:
+        await _stop(engine)
+
+
+async def test_a_tab_that_found_no_customers_tries_again_only_after_a_reinit(new_engines):
+    nobody, acme = _connecting(_engine(_Store(), {}, _quick)), _connects()
+    new_engines.extend([nobody, acme])
+    tab = _tab()
+
+    await tab.initialize_trackers()
+    assert nobody.attempts == 1 and tab._tracker_no_customers and not tab._tracker_initialized
+
+    tab._tracker_last_attempt -= 61  # past its minute: the flag holds it back
+    await tab.initialize_trackers()
+    assert nobody.attempts == 1 and tab.internet_checks == 1
+    # The user's other tabs are not held back by it, as before (B22); the
+    # API is, for a minute: it would find no customer either (B18).
+    assert not core_app.tracker_paused(USER)
+    assert not core_app.start_tracker_engine_in_background(USER, None)
+
+    tab.force_tracker_reinit()  # a customer was added
+    try:
+        # the reinit's start has ended: the tab marks itself once its start returns
+        await _until(lambda: tab._tracker_initialized)
+
+        assert core_app.get_tracker_engine(USER) is acme and acme.attempts == 1
+        assert tab._tracker_initialized and not tab._tracker_no_customers
+    finally:
+        await _stop(acme)
+
+
+@pytest.mark.parametrize("old_ends", ["connected", "timed out"])
+@pytest.mark.parametrize("starter", ["api", "tab"])
+async def test_a_reinit_drops_an_engine_still_connecting_and_starts_again_at_once(
+        new_engines, monkeypatch, starter, old_ends):
+    """Ticket 08's change on live: a customer added while the user's engine
+    connects. The old engine is never adopted, and whether its connect ends
+    or times out, the new start runs right after it: the reinit lifted the
+    tab's minute, and a connect that ends after a reinit starts no pause."""
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT",
+                        5.0 if old_ends == "connected" else 0.3)
+    old, new = _connects(delay=0.2 if old_ends == "connected" else 1.0), _connects()
+    new_engines.extend([old, new])
+    tab = _tab()
+    first = None
+    if starter == "api":
+        assert core_app.start_tracker_engine_in_background(USER, None)
+    else:
+        first = asyncio.create_task(tab.initialize_trackers())
+    await _until(lambda: old.attempts == 1)  # connecting
+
+    tab.force_tracker_reinit()
+    try:
+        # the reinit's start has ended: the tab marks itself once its start returns
+        await _until(lambda: tab._tracker_initialized)
+
+        assert core_app.get_tracker_engine(USER) is new and tab.tracker_engine is new
+        assert new.attempts == 1 and tab._tracker_initialized
+        assert not old.syncing and old._first_sync_task is None  # dropped, never synced
+        assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+    finally:
+        if first is not None:
+            await first
+        await _stop(old, new)
+
+
+async def test_a_tab_adopts_the_engine_the_api_is_starting(new_engines, monkeypatch):
+    """A tab that loads while the API connects the user's engine waits for
+    that start and uses its engine: no start of its own."""
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 5.0)
+    engine = _connects(delay=0.1)
+    new_engines.append(engine)
+    tab = _tab()
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await _until(lambda: engine.attempts == 1)
+
+    try:
+        await tab.initialize_trackers()
+
+        assert tab._tracker_initialized and tab.tracker_engine is engine
+        assert tab.internet_checks == 0 and new_engines == []
+        assert core_app.start_tracker_engine_in_background(USER, None)  # ready: nothing new
+        assert new_engines == [] and engine.attempts == 1
+    finally:
+        await _stop(engine)
+
+
+async def test_an_api_connect_that_times_out_holds_the_users_tabs_back_for_a_minute(new_engines):
+    api_engine, tab_engine = _connects(delay=1.0), _connects()
+    new_engines.extend([api_engine, tab_engine])
+
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await core_app._tracker_background_starts[USER]
+
+    assert api_engine.attempts == 1 and core_app.get_tracker_engine(USER) is None
+    assert 59 < core_app.tracker_paused(USER) <= 60
+    assert not core_app.start_tracker_engine_in_background(USER, None)  # the API waits too
+    assert not core_app.tracker_paused(USER + 1)  # the user's own pause
+
+    tab = _tab()
+    await tab.initialize_trackers()
+    assert tab.internet_checks == 0 and tab_engine.attempts == 0
+    assert tab._tracker_last_attempt == 0  # it did not try: its own minute has not started
+
+    _pause_over()
+    try:
+        await tab.initialize_trackers()
+
+        assert tab_engine.attempts == 1 and core_app.get_tracker_engine(USER) is tab_engine
+        assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+    finally:
+        await _stop(tab_engine)
+
+
+async def test_a_tabs_connect_that_times_out_holds_the_api_and_the_users_other_tabs_back(
+        new_engines):
+    failing = _connects(delay=1.0)
+    new_engines.append(failing)
+    tab, other_tab = _tab(), _tab()
+
+    await tab.initialize_trackers()
+    assert failing.attempts == 1 and core_app.tracker_paused(USER)
+
+    assert not core_app.start_tracker_engine_in_background(USER, None)
+    assert core_app._tracker_background_starts == {}  # nothing started
+    await other_tab.initialize_trackers()
+    assert other_tab.internet_checks == 0 and new_engines == []
+
+    connecting = _connects()
+    new_engines.append(connecting)
+    _pause_over()
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    try:
+        await core_app._tracker_background_starts[USER]
+
+        assert core_app.get_tracker_engine(USER) is connecting
+    finally:
+        await _stop(connecting)
+
+
+async def test_a_reinit_ends_the_pause_so_an_added_customer_connects_at_once(new_engines):
+    failing, connecting = _connects(delay=1.0), _connects()
+    new_engines.extend([failing, connecting])
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await core_app._tracker_background_starts[USER]
+    assert core_app.tracker_paused(USER)
+    tab = _tab()
+
+    tab.force_tracker_reinit()  # a customer was added
+    try:
+        assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+        # the reinit's start has ended: the tab marks itself once its start returns
+        await _until(lambda: tab._tracker_initialized)
+
+        assert core_app.get_tracker_engine(USER) is connecting and tab._tracker_initialized
+    finally:
+        await _stop(connecting)
+
+
+async def test_an_api_start_that_raises_starts_the_pause(monkeypatch):
+    """An error outside the connect (making the engine) is a connect that
+    failed too: the API does not try again on the dialog's next reload."""
+
+    def broken(query_engine, log_engine):
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(wt_globals, "TrackerEngine", broken)
+
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await core_app._tracker_background_starts[USER]
+
+    assert core_app.tracker_paused(USER)
+    assert not core_app.start_tracker_engine_in_background(USER, None)
 
 
 # ── one customer's fetch fails: the real TrackerManager ─────────────────────

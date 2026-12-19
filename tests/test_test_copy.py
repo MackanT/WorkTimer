@@ -4,7 +4,8 @@ scripts/test-copy.sh runs a branch beside the live WorkTimer, on a copy of
 the live data, and records the file tree it ran; `staging.sh up` deploys
 only a recorded tree (or anything with --untested). The copy must never
 touch what live runs: its own images, no token key, no tracker tokens, no
-backups, pings or tunnel.
+backups, pings or tunnel. 6.5.0: it runs the new front end — its own .env
+gets WORKTIMER_NEXT_UI=1, live's is never touched.
 """
 
 import os
@@ -95,6 +96,26 @@ def test_the_copy_runs_single_user_on_hosted_data(project_root):
     assert "WORKTIMER_TEST_COPY=${WORKTIMER_TEST_COPY:-}" in services["worktimer-pg"]["environment"]
 
 
+def test_the_copy_runs_the_new_front_end(project_root):
+    """6.5.0 (spec next-ui-build-1, decision 20): the copy's .env turns the
+    new front end on, as it does WORKTIMER_TEST_COPY — also in a copy made
+    before the switch existed."""
+    script = _script(project_root)
+
+    assert ("grep -q '^WORKTIMER_NEXT_UI=1$' \"$copy/.env\" || "
+            "echo 'WORKTIMER_NEXT_UI=1' >> \"$copy/.env\"") in script
+    assert "WORKTIMER_NEXT_UI=${WORKTIMER_NEXT_UI:-}" in (
+        _compose(project_root)["services"]["worktimer-pg"]["environment"])
+
+
+def test_only_the_copys_env_is_ever_written(project_root):
+    script = _script(project_root)
+
+    written = re.findall(r'>>?\s*"([^"]*\.env)"', script)
+    assert written and set(written) == {"$copy/.env"}
+    assert "$live/.env" not in script
+
+
 def test_the_copy_never_takes_the_token_key(project_root):
     script = _script(project_root)
     backup = (project_root / "scripts" / "pg_backup.sh").read_text(encoding="utf-8")
@@ -165,6 +186,17 @@ def test_keep_and_my_tokens_do_not_go_together(lone_script, tmp_path):
     assert result.returncode == 2
     assert "--keep | --my-tokens" in result.stdout  # the usage
     assert not (tmp_path / "copy").exists()  # nothing checked out or made
+
+
+@needs_bash
+def test_the_usage_says_the_new_front_end_is_on(lone_script, tmp_path):
+    result = _copy_script(lone_script, tmp_path=tmp_path)
+
+    assert result.returncode == 2
+    assert "WORKTIMER_NEXT_UI=1" in result.stdout
+    assert "/next/time" in result.stdout
+    # the whole comment block, and nothing of the code after it
+    assert result.stdout.rstrip().endswith("from live it only reads.")
 
 
 @needs_bash
@@ -327,3 +359,66 @@ def test_up_rejects_an_unknown_option(server):
 
     assert result.returncode == 2
     assert _deployed(server) == ""
+
+
+# ── test-copy.sh up: the copy's .env, never live's ──────────────────────────
+
+
+@pytest.fixture
+def copy_server(server, project_root):
+    """The server with test-copy.sh in live's checkout, live's data-pg/, a
+    pushed branch feat/x, and a chown that only succeeds (the files are the
+    test's own)."""
+    (server.live / "scripts").mkdir(exist_ok=True)
+    shutil.copy(project_root / "scripts" / "test-copy.sh", server.live / "scripts" / "test-copy.sh")
+    (server.live / "data-pg").mkdir()
+    (server.live / "data-pg" / "notes.md").write_text("a note\n")
+    bin_dir = Path(server.env["PATH"].split(os.pathsep)[0])
+    (bin_dir / "chown").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "chown").chmod(0o755)
+    _run(["git", "checkout", "-q", "-b", "feat/x"], server.dev, server.env)
+    _commit(server, "v2", branch="feat/x")
+    return server
+
+
+def _copy_up(server, *args):
+    return _run(["bash", server.live / "scripts" / "test-copy.sh", "up", "feat/x", *args],
+                server.live, server.env, check=False)
+
+
+def _settings(env_file: Path) -> list[str]:
+    return [line for line in env_file.read_text().splitlines() if line and not line.startswith("#")]
+
+
+@needs_shell
+def test_up_turns_the_new_front_end_on_in_the_copy_only(copy_server):
+    live_env = copy_server.live / ".env"
+    before = (live_env.read_bytes(), live_env.stat().st_mtime_ns)
+
+    result = _copy_up(copy_server)
+
+    assert result.returncode == 0, result.stderr
+    settings = _settings(copy_server.copy / ".env")
+    assert settings.count("WORKTIMER_NEXT_UI=1") == 1
+    assert settings.count("WORKTIMER_TEST_COPY=1") == 1
+    assert (live_env.read_bytes(), live_env.stat().st_mtime_ns) == before
+
+
+@needs_shell
+def test_up_turns_it_on_in_a_copy_made_before_the_switch(copy_server):
+    """A copy whose .env predates 6.5.0 gets the line added, once; the rest
+    of its .env (its passwords) stays as it was."""
+    assert _copy_up(copy_server).returncode == 0
+    env_file = copy_server.copy / ".env"
+    older = [line for line in env_file.read_text().splitlines()
+             if line != "WORKTIMER_NEXT_UI=1"]
+    env_file.write_text("\n".join(older) + "\n")
+    live_env = copy_server.live / ".env"
+    before = (live_env.read_bytes(), live_env.stat().st_mtime_ns)
+
+    for _ in range(2):  # again: still once
+        result = _copy_up(copy_server, "--keep")
+        assert result.returncode == 0, result.stderr
+
+    assert env_file.read_text().splitlines() == [*older, "WORKTIMER_NEXT_UI=1"]
+    assert (live_env.read_bytes(), live_env.stat().st_mtime_ns) == before

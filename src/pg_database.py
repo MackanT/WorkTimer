@@ -23,6 +23,7 @@ import os
 import re
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from textwrap import dedent
 from decimal import ROUND_HALF_UP, Decimal
@@ -89,6 +90,73 @@ def _currency(value) -> str | None:
 
 
 _CUSTOMER_ORDER = 'c.sort_order, c.customer_name collate "C"'  # the Time Tracker's order
+
+
+@dataclass(frozen=True)
+class TrackerCustomer:
+    """An enabled customer as the Time Tracker lists it: a typed row for the
+    new front end's API (spec next-ui-build-1 B1)."""
+
+    customer_id: int
+    customer_name: str
+    currency: str
+
+
+@dataclass(frozen=True)
+class RunningTimerRow:
+    """A running timer: a typed row for the new front end's API (spec
+    next-ui-build-1, ticket 06). The keys check_running_timers reads
+    (time_id, customer_name, project_name, start_epoch) are fields of the
+    same names: it takes `dataclasses.asdict(row)`."""
+
+    time_id: int
+    customer_id: int
+    customer_name: str
+    project_id: int
+    project_name: str
+    start_time: str
+    """The start on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    start_epoch: float
+    """The start in seconds since 1970-01-01 UTC."""
+
+
+@dataclass(frozen=True)
+class StoppedEntryRow:
+    """A time entry stop_timer ended: a typed row for the new front end's API
+    (spec next-ui-build-1, ticket 07)."""
+
+    time_id: int
+    project_id: int
+    """The project it is logged under: another one when the stop moved it."""
+    start_time: str
+    """The start on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    end_time: str
+    """The stop on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    hours: float
+
+
+@dataclass(frozen=True)
+class ProjectChoice:
+    """A project a running timer can be logged under when it stops."""
+
+    project_id: int
+    project_name: str
+
+
+class TimerConflict(ValueError):
+    """start_timer or stop_timer refused: start_timer when the project has a
+    running timer or it (or its customer) is disabled, stop_timer when no
+    timer runs on it. start_timer starts only, never stops; stop_timer stops
+    only, never starts."""
+
+
+class InvalidStop(ValueError):
+    """stop_timer refused the stop's values: a stop before the timer's start,
+    or a move to a project that is not another of the same customer's."""
+
+
+STOP_BEFORE_START = "Stop time can't be before the timer's start"
+MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 
 
 def _code_only(query: str) -> str:
@@ -402,6 +470,107 @@ class PgDatabase:
         with self._tx() as conn:
             self._start(conn, project_id, _parse_local(start_time), self._timezone(conn))
 
+    def start_timer(self, project_id: int, started_at: datetime | None = None
+                    ) -> RunningTimerRow:
+        """Start the project's timer at now, or at `started_at` (an aware
+        instant: the device's time of a replayed start), and return it. Starts
+        only, never stops, unlike the toggling insert_time_row: TimerConflict
+        when the project has a running timer or it or its customer is
+        disabled, LookupError when the user has no such project. The project's
+        row is locked first, so two starts at once cannot both find it idle."""
+        with self._tx() as conn:
+            found = conn.execute(
+                """
+                select p.project_name, p.is_enabled and c.is_enabled
+                from projects p join customers c on c.key_customer = p.fk_customer
+                where p.key_project = %s
+                for update of p
+                """,
+                (int(project_id),),
+            ).fetchone()
+            if found is None:
+                raise LookupError(f"No project {project_id}")
+            name, enabled = found
+            if not enabled:
+                raise TimerConflict(f"{name} is disabled")
+            if self._one(conn, "select exists (select from time_entries where fk_project = %s "
+                               "and ended_at is null and deleted_at is null)", (int(project_id),)):
+                raise TimerConflict(f"A timer is already running on {name}")
+            tz = self._timezone(conn)
+            if started_at is None:
+                start = clock.now_in(tz)
+            else:
+                if started_at.tzinfo is None:  # a naive time would be read on the server's clock
+                    raise ValueError("started_at must be timezone-aware")
+                start = started_at.astimezone(tz).replace(tzinfo=None)
+            key = self._start(conn, int(project_id), start.replace(microsecond=0), tz)
+            self.log_engine.info(f"Starting timer for project {project_id}")
+            return self._running_timer_rows(conn, key)[0]
+
+    def stop_timer(self, project_id: int, ended_at: datetime | None = None,
+                   comment: str | None = None, new_project_id: int | None = None,
+                   git_id: int | None = None) -> StoppedEntryRow:
+        """Stop the project's running timer at now, or at `ended_at` (an
+        aware instant: the stop dialog's time, or the device's time of a
+        replayed stop), with `comment`, and logged under `new_project_id`
+        when that is given: another project of the same customer, whose wage
+        is the customer's, so the entry's snapshots hold. With `git_id` (the
+        work item, as insert_time_row's) the entry is for that work item,
+        stored in the same transaction as the stop; without it the entry's
+        work item stays as it is. Stops only, never starts, unlike the
+        toggling insert_time_row: LookupError when the user has no such
+        project, TimerConflict when no timer runs on it, InvalidStop for a
+        stop before the timer's start or a move to any other project. The
+        running entry is locked first, so two stops at once end it once."""
+        if ended_at is not None and ended_at.tzinfo is None:
+            raise ValueError("ended_at must be timezone-aware")
+        with self._tx() as conn:
+            found = conn.execute(
+                "select project_name, fk_customer from projects where key_project = %s",
+                (int(project_id),)).fetchone()
+            if found is None:
+                raise LookupError(f"No project {project_id}")
+            name, customer = found
+            running = conn.execute(
+                """
+                select key_time_entry, started_at from time_entries
+                where fk_project = %s and ended_at is null and deleted_at is null
+                order by key_time_entry desc limit 1
+                for update
+                """,
+                (int(project_id),),
+            ).fetchone()
+            if running is None:
+                raise TimerConflict(f"No timer is running on {name}")
+            key, started = running
+            tz = self._timezone(conn)
+            ended = (ended_at or clock.now_utc()).astimezone(tz).replace(microsecond=0)
+            if ended < started:
+                raise InvalidStop(STOP_BEFORE_START)
+            changes = {"comment": comment}
+            if git_id is not None:
+                changes["bk_work_item"] = _work_item(git_id)
+            moving = new_project_id is not None and int(new_project_id) != int(project_id)
+            if moving:
+                target = self._one(conn, "select fk_customer from projects where key_project = %s",
+                                   (int(new_project_id),))
+                if target != customer:
+                    raise InvalidStop(MOVE_TO_OTHER_CUSTOMER)
+                changes["fk_project"] = int(new_project_id)
+            self._stop(conn, key, ended, **changes)
+            self.log_engine.info(
+                f"Ending timer for project {project_id}"
+                + (f" (re-assigned to {new_project_id})" if moving else ""))
+            time_id, project, start_time, end_time, hours = conn.execute(
+                f"""
+                select key_time_entry, fk_project, {_local('started_at')},
+                       {_local('ended_at')}, duration_hours::float8
+                from time_entries where key_time_entry = %s
+                """,
+                (key,),
+            ).fetchone()
+            return StoppedEntryRow(int(time_id), int(project), start_time, end_time, float(hours))
+
     def insert_manual_time_row(
         self, customer_id: int, project_id: int, start_time: str, end_time: str,
         git_id: int = None, comment: str = None,
@@ -412,10 +581,12 @@ class PgDatabase:
             key = self._start(conn, project_id, _parse_local(start_time), tz, git_id, comment)
             self._stop(conn, key, _parse_local(end_time).replace(tzinfo=tz))
 
-    def delete_time_row(self, customer_id: int, project_id: int) -> None:
-        """Discard the project's running timer."""
+    def delete_time_row(self, customer_id: int, project_id: int) -> int | None:
+        """Discard the project's running timer; returns its entry's key, or
+        None when no timer ran on the project."""
         with self._tx() as conn:
-            conn.execute(
+            return self._one(
+                conn,
                 """
                 update time_entries set deleted_at = now()
                 where key_time_entry = (
@@ -423,6 +594,7 @@ class PgDatabase:
                     where fk_project = %s and ended_at is null and deleted_at is null
                     order by key_time_entry desc limit 1
                 )
+                returning key_time_entry
                 """,
                 (project_id,),
             )
@@ -830,6 +1002,17 @@ class PgDatabase:
 
     # ── the Time Tracker ────────────────────────────────────────────────────
 
+    def get_time_tracker_customers(self) -> list[TrackerCustomer]:
+        """Every enabled customer with its currency, those without projects
+        too, in the Time Tracker's order: the user's saved order, then by
+        name. get_customer_ui_list leaves out a customer without projects; the
+        API's cards take each customer's place and currency from here."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select c.key_customer, c.customer_name, c.currency from customers c "
+                f"where c.is_enabled order by {_CUSTOMER_ORDER}").fetchall()
+        return [TrackerCustomer(int(key), name, currency) for key, name, currency in rows]
+
     def save_sort_order(self, customer_order: list, project_orders: dict) -> bool:
         """customer_order: [(customer_id, name)]; project_orders: {customer_id:
         [(project_id, name)]} — each list in display order."""
@@ -866,6 +1049,27 @@ class PgDatabase:
             'select key_project as project_id, project_name from projects '
             'where fk_customer = %s and is_enabled order by project_name collate "C"',
             (customer_id,))
+
+    def get_stop_projects(self, project_id: int) -> list[ProjectChoice]:
+        """The projects a timer running on `project_id` can be logged under
+        when it stops: its customer's enabled projects in the Time Tracker's
+        order, and the project itself, enabled or not (the stop dialog's
+        project select, spec next-ui-build-1 ticket 07). LookupError when the
+        user has no such project."""
+        with self._tx() as conn:
+            customer = self._one(conn, "select fk_customer from projects where key_project = %s",
+                                 (int(project_id),))
+            if customer is None:
+                raise LookupError(f"No project {project_id}")
+            rows = conn.execute(
+                """
+                select key_project, project_name from projects
+                where fk_customer = %s and (is_enabled or key_project = %s)
+                order by sort_order, project_name collate "C"
+                """,
+                (customer, int(project_id)),
+            ).fetchall()
+            return [ProjectChoice(int(key), name) for key, name in rows]
 
     def get_customer_project_info(self, customer_id: int, project_id: int) -> pd.DataFrame:
         """customer_name, project_name and default work item (git_id) of a
@@ -932,6 +1136,38 @@ class PgDatabase:
             order by c.customer_name collate "C", p.project_name collate "C",
                      te.key_time_entry
             """)
+
+    def get_running_timer_rows(self) -> list[RunningTimerRow]:
+        """Every running timer as a typed row, in get_running_timer_details'
+        order, with the customer's and the project's keys too: the API's
+        running timers (spec next-ui-build-1, ticket 06)."""
+        with self._tx() as conn:
+            return self._running_timer_rows(conn)
+
+    @staticmethod
+    def _running_timer_rows(conn, key: int | None = None) -> list[RunningTimerRow]:
+        """The running timers, or the one entry `key` (running or not)."""
+        where = ("te.key_time_entry = %(key)s" if key is not None
+                 else "te.ended_at is null")
+        rows = conn.execute(
+            f"""
+            select te.key_time_entry, c.key_customer, c.customer_name,
+                   p.key_project, p.project_name,
+                   {_local('te.started_at')},
+                   extract(epoch from te.started_at)::float8
+            from time_entries te
+            join projects p on p.key_project = te.fk_project
+            join customers c on c.key_customer = p.fk_customer
+            where {where} and te.deleted_at is null
+            order by c.customer_name collate "C", p.project_name collate "C",
+                     te.key_time_entry
+            """,
+            {"key": key},
+        ).fetchall()
+        return [RunningTimerRow(int(time_id), int(customer), customer_name, int(project),
+                                project_name, start_time, float(epoch))
+                for time_id, customer, customer_name, project, project_name, start_time, epoch
+                in rows]
 
     def get_running_timer_start(self, customer_id: int, project_id: int) -> pd.DataFrame:
         """start_time (local) of the project's latest running timer; empty if none."""

@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from src.pages.time_tracking import recommended_first
+from src.tracker_options import recommended_first
 
 
 def _cust_df():

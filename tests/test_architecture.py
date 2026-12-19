@@ -192,12 +192,13 @@ def test_the_users_zone_is_passed_explicitly():
         "Pass the user's zone down explicitly, not in a context variable:\n" + "\n".join(offenders))
 
 
-# The app's pages, UI and core — and the helpers they share — read the clock
-# with the user's zone every time: clock.now_local(core.timezone), never the
-# zone-less form that falls back to the server's date (spec D22, D23). A
-# helper takes the date or the zone from its caller.
+# The app's pages, UI and core, the helpers they share, and the new front
+# end's API read the clock with the user's zone every time:
+# clock.now_local(core.timezone), never the zone-less form that falls back to
+# the server's date (spec D22, D23; next-ui-build-1 B4). A helper takes the
+# date or the zone from its caller.
 
-ZONED_CODE = [SRC / "pages", SRC / "ui", SRC / "core", SRC / "helpers.py"]
+ZONED_CODE = [SRC / "pages", SRC / "ui", SRC / "core", SRC / "helpers.py", SRC / "api"]
 _ZONED_READS = {"now_local", "today_local"}
 
 

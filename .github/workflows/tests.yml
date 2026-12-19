@@ -1,6 +1,8 @@
-# The test suite on every pull request and push to main, against Postgres 18
-# like the app (tests/README.md). WORKTIMER_REQUIRE_PG=1 makes an unreachable
-# Postgres fail the run: locally those tests are skipped instead.
+# The checks on every pull request and push to main: the test suite against
+# Postgres 18 like the app (tests/README.md), the front end's check, and its
+# end-to-end tests (frontend/README.md). WORKTIMER_REQUIRE_PG=1 makes an
+# unreachable Postgres fail the pytest run: locally those tests are skipped
+# instead.
 name: Tests
 
 on:
@@ -36,3 +38,71 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked
       - run: uv run --frozen pytest -q -rs
+
+  # The front end's check (frontend/README.md): ESLint, TypeScript (src, the
+  # Vite config, e2e/ and the Playwright config), Vitest and the build.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # Playwright in Chromium (frontend/README.md, "End-to-end tests"): the global
+  # setup (frontend/e2e/global-setup.ts) takes `flock /tmp/worktimer-pg.lock`,
+  # seeds the database wt_e2e on this Postgres with scripts/seed_demo.py and
+  # starts the app from source on it, with the new front end and the Demo
+  # tracker. A failed run keeps Playwright's HTML report, with the traces and
+  # screenshots of the failed tests, as an artifact.
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: worktimer-dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # The server's admin role, the URL pytest's tests take by default
+      # (tests/conftest.py): the seed and the app reach Postgres through it.
+      WORKTIMER_TEST_PG_URL: postgresql://postgres:worktimer-dev@127.0.0.1:5432/postgres
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major tags since v8: its full release tag is the pin.
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+        working-directory: .
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - id: e2e
+        run: npm run e2e
+      - if: failure() && steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/

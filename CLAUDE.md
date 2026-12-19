@@ -69,8 +69,9 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   (30 s, connecting only); the first sync then runs as a background task (`engine.syncing`: the
   Board shows "Syncing…"). Each user syncs hourly at their own minute and in full nightly in their
   own slot between 02:00 and 04:00. At most `SYNC_SLOTS` syncs (`TRACKER_SYNC_CONCURRENCY`,
-  default 2) run at once across all users. Adding a tracker customer calls
-  `core.force_tracker_reinit()`.
+  default 2) run at once across all users. A start that times out or fails pauses that user's
+  starts for 60 s (`tracker_paused`), the API's and their tabs' alike, besides each tab's own 60 s
+  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause.
 - **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
   `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
   Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, …) are per user,
@@ -111,6 +112,40 @@ with a bare `datetime.now()` fails there.
   front end then moves only its UI.
 - Layout CSS is `_LAYOUT_CSS` in root.py (`--wt-nav-h`, `--wt-toolbar-h`); page bodies carry the
   `wt-page-content` class.
+
+## The new front end: `/api` and `/next`
+
+- **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
+  installs neither `/api` nor `/next` and the app is exactly 6.4.3's: everything new hangs on the
+  switch. On, NiceGUI's nav gains "Time Tracker (new)", and `/time?open=<entity>` opens that Data
+  Input dialog (the new shell's Data Input links). `.env.template` ships it commented out (own
+  installs copy that file): developers uncomment it in their `.env`. The test copy (`test-copy.sh`
+  writes it) and the e2e tests set it themselves, and it is unset on live until 7.0.0.
+- **`src/api/`** is a typed JSON API in the same FastAPI app, one `APIRouter` per area
+  (`routes_*.py`). A route takes `CurrentUser` (deps.py): the user from
+  `globals.signed_in_user(request)`, 401 without one, with their shared `PgDatabase` (`await
+  user.call("method", ...)`); owner = user 1. The pages' cross-site guard covers it. Pandas stays
+  inside `src/api`: routes map the data layer's frames to Pydantic models (models.py), and data-layer
+  methods written for the API return typed rows. Return a 404 as a `JSONResponse`; a raised one
+  becomes NiceGUI's HTML page. Calendar time is decided here, in the user's zone
+  (`helpers.get_range_for`, `clock.today_local`): the browser gets dates, and a running timer's
+  start as epoch seconds to tick from. Logic both front ends need lives in plain modules
+  (`src/tracker_options.py`; `core.app.tracker_engine_for` gives a user's tracker engine without a
+  tab). The API never waits for a tracker to connect: `start_tracker_engine_in_background` starts
+  it and `/api/tracker/options` answers `syncing` meanwhile; a stop's "Store to tracker" uses only a
+  ready engine.
+- **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
+  `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
+  `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
+  `openapi.json`).
+- **`frontend/`:** React 19, TypeScript, Vite, Fluent UI v9, TanStack Query and react-router, on
+  Node 22 with npm. The app serves its build, `frontend/dist` (base `/next/`), at `/next`:
+  `index.html` for any other `/next/...` path, 503 without a build (src/api/next_static.py); the
+  image builds it in a Node 22 stage. Locally Vite's dev server serves it at
+  http://localhost:5173/next/ and proxies every path outside `/next` (the API, NiceGUI's pages) to
+  the app on 8080. Dark slate + amber, dark only (theme.ts); the app's root style sits on a `div`
+  inside `FluentProvider`, because the provider copies its className onto the popup layer.
+  frontend/README.md covers its scripts, the signed-out banner and the e2e tests.
 
 ## Trackers
 
@@ -168,26 +203,41 @@ source: `docker compose stop worktimer-pg`, copy `DATABASE_URL` and `DATABASE_UR
 .env.template into `.env`, then `uv run -m main` (its files go to `data/`). Local testing uses
 made-up data only.
 
+- **The new front end:** the app from source with `WORKTIMER_NEXT_UI=1` in `.env` (uncomment the
+  line copied from `.env.template`), then `cd frontend && npm ci && npm run dev`, and open
+  http://localhost:5173/next/time.
+- **Made-up data:** `uv run scripts/seed_demo.py --database-url
+  postgresql://postgres:worktimer-dev@127.0.0.1:5432/wt_demo` creates, migrates and fills a database
+  of its own, and refuses one with time entries, signed-in users or customers. Run the app on it
+  with `.env`'s two URLs ending in `/wt_demo`, plus `WORKTIMER_DEMO=1`: the **Demo tracker**
+  (src/trackers/demo.py), made-up work items in memory for the seeded Demo customer, exists only
+  with that variable, which no server sets.
+- **Playwright's browser**, once per machine before the first e2e run: `cd frontend && npx
+  playwright install chromium`.
+
 ## Checks
 
 | Check | Command | Run when you change |
 |---|---|---|
 | tests | `flock /tmp/worktimer-pg.lock uv run --frozen pytest -q -rs` | anything |
 | compose | `docker compose config -q` | docker-compose.yml, .env.template |
-| image | `docker build -q -t worktimer-check .` and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, docker/, dependencies |
+| image | `docker build -q -t worktimer-check .`, then `docker run --rm --entrypoint test worktimer-check -f /app/frontend/dist/index.html` (the built front end is in the image), and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, .dockerignore, docker/, dependencies |
 | shell | `sh -n scripts/pg_backup.sh && bash -n scripts/staging.sh && bash -n scripts/test-copy.sh` | scripts/ |
 | workflow | `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest` | .github/workflows/ |
+| frontend | `cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build` | frontend/, src/api/ |
+| e2e | `cd frontend && npm run e2e` | frontend/, src/api/, scripts/seed_demo.py |
 
-- **The tests need the dev Postgres:** `docker compose up -d postgres` in the main checkout
-  (127.0.0.1:5432; compose in a worktree is another project and collides on the port). They pass
-  when pytest exits 0 **and** `-rs` lists no "Postgres not reachable" skip. CI
-  (.github/workflows/tests.yml) runs them on every pull request against a `postgres:18` service
-  with `WORKTIMER_REQUIRE_PG=1`, which turns those skips into failures. Fixtures and layout:
-  tests/README.md.
+- **The tests and e2e need the dev Postgres:** `docker compose up -d postgres` in the main checkout
+  (127.0.0.1:5432; compose in a worktree is another project and collides on the port). The tests
+  pass when pytest exits 0 **and** `-rs` lists no "Postgres not reachable" skip. CI
+  (.github/workflows/tests.yml) runs tests, frontend and e2e on every pull request, against a
+  `postgres:18` service with `WORKTIMER_REQUIRE_PG=1`, which turns those skips into failures.
+  Fixtures and layout: tests/README.md.
 - **One test session per Postgres at a time:** a session drops other sessions' `wt_test_*`
   databases and resets the app roles' passwords. Parallel sessions and worktrees therefore
   serialise on one shared lock file, the `flock /tmp/worktimer-pg.lock` above: the same path for
-  every session.
+  every session. e2e takes that lock itself, around seeding `wt_e2e` and the app it starts on it,
+  so run `npm run e2e` bare: under an outer `flock` it would wait on its own lock.
 
 ## Releases
 
@@ -197,10 +247,17 @@ made-up data only.
 - The Info page shows docs/guide.md, excel_import.md, shortcuts.md, CHANGELOG.md and
   DEVOPS_CONTACTS.md (config/config_ui.yml), so those are written for users.
 
-## Next: the new front end (Phase B, 7.0.0)
+## Phase B: the new front end (7.0.0)
 
-Every page moves, one at a time, to a React front end over a typed API at `/api` in the same
-FastAPI app, behind the same Access check. It is merged into `main` behind a switch in `.env`: on
-locally, off on the VPS until 7.0.0; new pages are tried at `/next/...`. Read its decisions,
-`new-frontend/decisions.md` in the owner's specs, before work that adds a page, an endpoint or
-front-end code.
+Every page moves, one at a time, from NiceGUI to the new front end (`/api` and `/next`, above);
+7.0.0 turns it on for users and retires NiceGUI. Read its decisions, `new-frontend/decisions.md`
+in the owner's specs, and the build's own spec (`next-ui-build-<n>/spec.md`) before work that adds
+a page, an endpoint or front-end code.
+
+- **Build 1 (6.5.0), done:** the API and the switch, the B shell (the rail with the running timers
+  and the owner's update badge, a phone layout), and the Time Tracker's core at `/next/time`: the
+  spans and Bonus, the customer cards with totals, starting a timer, stopping it through the dialog
+  with its tracker parts, live values, the midnight refresh and the long-timer warnings. The
+  shell's other entries still lead to the NiceGUI pages.
+- **Build 2 (6.6.0) is next:** the rest of the Time Tracker (the ⋮ menus, the add buttons, Edit
+  order, manual entries).

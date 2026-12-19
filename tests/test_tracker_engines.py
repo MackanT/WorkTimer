@@ -3,6 +3,7 @@ it replaces — before, every re-init left the old engine's hourly and nightly
 syncs running beside the new one's."""
 
 import logging
+import time
 
 from src.core import app as core_app
 
@@ -48,3 +49,20 @@ async def test_a_reinit_stops_the_old_engines_syncs_and_only_that_users(monkeypa
     assert ada.stopped == 1 and bob.stopped == 0
     assert core_app._tracker_engines == {3: bob}
     assert core.tracker_engine is None and not core._tracker_initialized
+
+
+async def test_a_reinit_ends_only_that_users_pause(monkeypatch):
+    """The pause after a failed connect (spec next-ui-build-1 B18) is each
+    user's own, and a reinit ends it: an added customer connects at once."""
+    monkeypatch.setattr(core_app, "_tracker_engines", {})
+    monkeypatch.setattr(core_app, "_tracker_resets", {})
+    monkeypatch.setattr(core_app, "_tracker_not_connected", {})
+    now = time.monotonic()
+    core_app._tracker_not_connected.update({2: (now, core_app.NOT_CONNECTED),
+                                            3: (now, core_app.NOT_CONNECTED)})
+    assert core_app.tracker_paused(2) and core_app.tracker_paused(3)
+
+    _core(2, None).force_tracker_reinit()
+
+    assert not core_app.tracker_paused(2, core_app.API_PAUSE)
+    assert core_app.tracker_paused(3)

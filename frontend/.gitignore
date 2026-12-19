@@ -1,0 +1,13 @@
+# Installed by npm ci / npm install
+node_modules/
+# npm run build: the app serves it at /next (the image builds its own)
+dist/
+# Vite and tsc caches
+*.tsbuildinfo
+.vite/
+coverage/
+*.local
+# npm run e2e: Playwright's report and the traces of failed tests
+playwright-report/
+test-results/
+blob-report/

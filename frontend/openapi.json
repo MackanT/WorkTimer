@@ -1,0 +1,1343 @@
+{
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "description": "An error answer, FastAPI's shape: {\"detail\": \"...\"}.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ApiError",
+        "type": "object"
+      },
+      "DiscardTimer": {
+        "description": "Discard a project's running timer (POST /api/timers/discard): the stop\ndialog's Delete.",
+        "properties": {
+          "project_id": {
+            "description": "The project the timer runs on",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "DiscardTimer",
+        "type": "object"
+      },
+      "DiscardedTimer": {
+        "description": "The running timer a discard deleted.",
+        "properties": {
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id"
+        ],
+        "title": "DiscardedTimer",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "Me": {
+        "description": "Who the signed-in user is (GET /api/me).",
+        "properties": {
+          "is_owner": {
+            "description": "User 1, who sees the owner-only parts (the update badge)",
+            "title": "Is Owner",
+            "type": "boolean"
+          },
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once; 0 = off",
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "timezone": {
+            "description": "The user's IANA time zone: calendar time is theirs",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "user_key": {
+            "description": "The user's key: 1 is the owner",
+            "title": "User Key",
+            "type": "integer"
+          },
+          "version": {
+            "description": "WorkTimer's version (pyproject's project.version)",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_key",
+          "is_owner",
+          "timezone",
+          "long_timer_hours",
+          "version"
+        ],
+        "title": "Me",
+        "type": "object"
+      },
+      "ProjectOption": {
+        "description": "A project a running timer can be logged under when it stops.",
+        "properties": {
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProjectOption",
+        "type": "object"
+      },
+      "RunningTimer": {
+        "description": "A running timer with its state from timers.check_running_timers, for\nthe user's limit and zone (spec B4, B5).",
+        "properties": {
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "customer_name": {
+            "title": "Customer Name",
+            "type": "string"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "long": {
+            "description": "Running longer than the user's limit (red)",
+            "title": "Long",
+            "type": "boolean"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "project_name": {
+            "title": "Project Name",
+            "type": "string"
+          },
+          "since_yesterday": {
+            "description": "Started before today on the user's calendar",
+            "title": "Since Yesterday",
+            "type": "boolean"
+          },
+          "start_epoch": {
+            "description": "The start in seconds since 1970-01-01 UTC: the front end ticks from it",
+            "title": "Start Epoch",
+            "type": "number"
+          },
+          "start_local": {
+            "description": "The start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Every warning due for it (long, since yesterday); the front end shows those it has not shown before",
+            "items": {
+              "$ref": "#/components/schemas/TimerWarning"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "customer_name",
+          "project_id",
+          "project_name",
+          "start_epoch",
+          "start_local",
+          "long",
+          "since_yesterday",
+          "warnings"
+        ],
+        "title": "RunningTimer",
+        "type": "object"
+      },
+      "RunningTimers": {
+        "description": "The user's running timers (GET /api/timers), by customer and project.",
+        "properties": {
+          "timers": {
+            "items": {
+              "$ref": "#/components/schemas/RunningTimer"
+            },
+            "title": "Timers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "timers"
+        ],
+        "title": "RunningTimers",
+        "type": "object"
+      },
+      "StartTimer": {
+        "description": "Start a project's timer (POST /api/timers/start).",
+        "properties": {
+          "device_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it, the timer starts now",
+            "title": "Device Time"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "StartTimer",
+        "type": "object"
+      },
+      "StopProjects": {
+        "description": "The stop dialog's project select (GET /api/timers/projects): the\ncustomer's enabled projects in the user's order, the timer's own too.",
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectOption"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "StopProjects",
+        "type": "object"
+      },
+      "StopTimer": {
+        "description": "Stop a project's running timer (POST /api/timers/stop).",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment",
+            "title": "Comment"
+          },
+          "device_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the stop happened on the device, ISO 8601 with its offset. Not more than 2 minutes ahead of the server. Without it and end_time, the timer stops now",
+            "title": "Device Time"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says. It may lie in the future; not before the timer's start",
+            "title": "End Time"
+          },
+          "new_project_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Log the entry under this project instead: another of the same customer's",
+            "title": "New Project Id"
+          },
+          "project_id": {
+            "description": "The project the timer runs on",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this stop (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "store_to_tracker": {
+            "default": false,
+            "description": "Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry",
+            "title": "Store To Tracker",
+            "type": "boolean"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item the entry is for (the dialog's Tracker-ID)",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "StopTimer",
+        "type": "object"
+      },
+      "StoppedEntry": {
+        "description": "The time entry a stop ended.",
+        "properties": {
+          "end_local": {
+            "description": "The stop on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under (after a move)",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "The start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackerStored"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Storing the comment to the tracker, only when the stop asked for it: the entry is saved whatever it answered"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours"
+        ],
+        "title": "StoppedEntry",
+        "type": "object"
+      },
+      "TimeCustomer": {
+        "description": "A customer's card: its enabled projects in the user's order (none for a\ncustomer without projects).",
+        "properties": {
+          "currency": {
+            "description": "ISO 4217 code: the customer's bonus is in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/TimeProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "projects"
+        ],
+        "title": "TimeCustomer",
+        "type": "object"
+      },
+      "TimeProject": {
+        "description": "A project row on a customer's card.",
+        "properties": {
+          "bonus": {
+            "description": "The user's bonus in the range, in the customer's currency, to 2 decimals",
+            "title": "Bonus",
+            "type": "number"
+          },
+          "hours": {
+            "description": "Hours logged in the range, running timers counted up to now, to 2 decimals",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "running": {
+            "description": "A timer is running on the project now",
+            "title": "Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hours",
+          "bonus",
+          "running"
+        ],
+        "title": "TimeProject",
+        "type": "object"
+      },
+      "TimeView": {
+        "description": "The Time Tracker for a range: every enabled customer in the user's\norder with its projects' hours and bonus.",
+        "properties": {
+          "customers": {
+            "items": {
+              "$ref": "#/components/schemas/TimeCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "end": {
+            "description": "The range's last day (inclusive), on the user's calendar",
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "span": {
+            "description": "The span asked for, or Custom for dates of its own",
+            "enum": [
+              "Day",
+              "Week",
+              "Month",
+              "Year",
+              "All-Time",
+              "Custom"
+            ],
+            "title": "Span",
+            "type": "string"
+          },
+          "start": {
+            "description": "The range's first day (inclusive), on the user's calendar",
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "span",
+          "start",
+          "end",
+          "customers"
+        ],
+        "title": "TimeView",
+        "type": "object"
+      },
+      "TimerWarning": {
+        "description": "A warning about a running timer, which the front end shows once per\nbrowser (spec B5).",
+        "properties": {
+          "id": {
+            "description": "long:<entry id> or yesterday:<entry id>: what the browser remembers as shown",
+            "title": "Id",
+            "type": "string"
+          },
+          "message": {
+            "description": "The text to show, as the NiceGUI shell words it",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message"
+        ],
+        "title": "TimerWarning",
+        "type": "object"
+      },
+      "TrackerItem": {
+        "description": "A work item the Tracker-ID list offers.",
+        "properties": {
+          "id": {
+            "description": "The work item's id on the tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "description": "Its type, id and title: \"User Story: 103 - Title\"",
+            "title": "Label",
+            "type": "string"
+          },
+          "recommended": {
+            "description": "The project's default work item or in its subtree: listed first",
+            "title": "Recommended",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "recommended"
+        ],
+        "title": "TrackerItem",
+        "type": "object"
+      },
+      "TrackerOptions": {
+        "description": "The stop dialog's tracker section for a timer on a project: the\ncustomer's open work items, the project's default work item and its\nsubtree first, then newest first.",
+        "properties": {
+          "available": {
+            "description": "The customer's tracker is connected, or connecting: the dialog shows the section. False for a customer without a tracker, and within 60 s of a connect that failed; the rest empty",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "default_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project's default work item, listed or not: the dialog's \"Store to tracker\" starts on when there is one",
+            "title": "Default Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TrackerItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker project the items are of, when the customer has several (the select's value); null for one, whose items are all listed",
+            "title": "Project"
+          },
+          "projects": {
+            "description": "The customer's tracker projects, main first",
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "selected_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project's default work item when it is listed: preselected",
+            "title": "Selected Id"
+          },
+          "syncing": {
+            "description": "The tracker is still connecting (no items yet), or the user's first sync since it connected still runs (the list holds what was cached before it): load the options again",
+            "title": "Syncing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available",
+          "syncing",
+          "projects",
+          "project",
+          "items",
+          "selected_id",
+          "default_id"
+        ],
+        "title": "TrackerOptions",
+        "type": "object"
+      },
+      "TrackerStored": {
+        "description": "What the tracker answered when the comment was posted to it.",
+        "properties": {
+          "message": {
+            "description": "The tracker's message, shown as a notification",
+            "title": "Message",
+            "type": "string"
+          },
+          "stored": {
+            "description": "The comment is on the work item: a success notification",
+            "title": "Stored",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stored",
+          "message"
+        ],
+        "title": "TrackerStored",
+        "type": "object"
+      },
+      "UpdateInfo": {
+        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone.",
+        "properties": {
+          "available": {
+            "description": "A newer version is on main: the badge shows",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version running here",
+            "title": "Current"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newer version on main",
+            "title": "Latest"
+          },
+          "whats_new": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Markdown: main's changelog sections newer than the running version; empty when main's changelog could not be read",
+            "title": "Whats New"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "UpdateInfo",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "WorkTimer API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/me": {
+      "get": {
+        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Me",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/api/time": {
+      "get": {
+        "description": "Every enabled customer in the user's order, each with its currency and\nits enabled projects' hours and bonus in the range (running timers counted\nup to now), and the range itself. 422 when only one of start and end is\ngiven, when a span comes with them, or when start is after end.",
+        "operationId": "time_tracker",
+        "parameters": [
+          {
+            "description": "Day, Week, Month, Year or All-Time on the user's calendar; Day without span and dates",
+            "in": "query",
+            "name": "span",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "Day",
+                    "Week",
+                    "Month",
+                    "Year",
+                    "All-Time"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Day, Week, Month, Year or All-Time on the user's calendar; Day without span and dates",
+              "title": "Span"
+            }
+          },
+          {
+            "description": "Custom: the range's first day, YYYY-MM-DD (with end, without span)",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's first day, YYYY-MM-DD (with end, without span)",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Custom: the range's last day, YYYY-MM-DD (with start, without span)",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's last day, YYYY-MM-DD (with start, without span)",
+              "title": "End"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Time Tracker",
+        "tags": [
+          "time"
+        ]
+      }
+    },
+    "/api/timers": {
+      "get": {
+        "description": "The user's running timers by customer and project, each with its\nstate for the user's limit and zone.",
+        "operationId": "running_timers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunningTimers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Running Timers",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/discard": {
+      "post": {
+        "description": "Delete the project's running timer (the stop dialog's Delete) and\nanswer which entry went. With a request id, a repeat within 24 hours gets\nthe first answer and deletes nothing.",
+        "operationId": "discard_timer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardTimer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardedTimer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No timer runs on the project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discard Timer",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/projects": {
+      "get": {
+        "description": "The projects a timer on the project can be logged under when it\nstops: its customer's enabled projects in the user's order, and the\nproject itself.",
+        "operationId": "stop_projects",
+        "parameters": [
+          {
+            "description": "The project the timer runs on",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project the timer runs on",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Projects",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/start": {
+      "post": {
+        "description": "Start the project's timer, now or at the device's time, and answer it\nwith its state. 422 {\"detail\": \"device_time is in the future\"} when the\ndevice's time is more than 2 minutes ahead. With a request id, a repeat\nwithin 24 hours gets the first answer and starts nothing.",
+        "operationId": "start_timer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartTimer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunningTimer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A timer already runs on the project, or it is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Timer",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/timers/stop": {
+      "post": {
+        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. end_time may lie in the\nfuture: the timer then ends that much later (spec B17); only device_time,\na replayed stop, is held to 2 minutes ahead of the server. 422 {\"detail\":\n...} when device_time is more than 2 minutes ahead, when the stop is\nbefore the timer's start, and when new_project_id is not one of the same\ncustomer's projects. With work_item_id the entry is for that work item;\nwith store_to_tracker too, the comment is posted to it and `tracker` says\nwhat the tracker answered (\"Tracker not connected yet\" while the user's\ntracker has not connected: the stop never starts it). With a request id,\na repeat within 24 hours gets the first answer and stops nothing.",
+        "operationId": "stop_timer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopTimer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoppedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No timer runs on the project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Timer",
+        "tags": [
+          "timers"
+        ]
+      }
+    },
+    "/api/tracker/options": {
+      "get": {
+        "description": "The tracker section of the stop dialog for a timer on the project:\navailable false when its customer has no connected tracker. Never waits\nfor a connection: when the user's tracker engine is not running yet and\nthe customer has a tracker, it is started in the background and the\nanswer, at once, is syncing with no items; load the options again while\nthey say syncing. Within the 60 s after a start that did not connect,\navailable false, and nothing is started.",
+        "operationId": "tracker_options",
+        "parameters": [
+          {
+            "description": "The project the timer runs on",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project the timer runs on",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "List this tracker project's items (one of the customer's) instead of the default item's, or the main one",
+            "in": "query",
+            "name": "tracker_project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "List this tracker project's items (one of the customer's) instead of the default item's, or the main one",
+              "title": "Tracker Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Tracker Options",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/update": {
+      "get": {
+        "description": "The newer version on main and what's new since the running one, for\nthe owner; {\"available\": false} for everyone else.",
+        "operationId": "update",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Update",
+        "tags": [
+          "shell"
+        ]
+      }
+    }
+  }
+}

@@ -10,6 +10,12 @@ nothing started in a container syncs the environment again (`uv run
 --no-sync`), and cloudflared is pinned to a release instead of `:latest`.
 D9/D10: the app runs on Postgres only — compose's SQLite service is gone, the
 Postgres stack starts without a profile, and its services keep their names.
+
+6.5.0 (spec next-ui-build-1, decision 10): a Node 22 stage builds the front
+end with npm; the app's image takes only its build, frontend/dist, and the
+context leaves the local node_modules and dist out. The context also leaves
+.claude/ out: built from the main checkout, it sent Claude Code's build
+worktrees, each with its own .venv and node_modules (ticket 09's finding).
 """
 
 import json
@@ -18,6 +24,8 @@ from fnmatch import fnmatchcase
 
 import pytest
 import yaml
+
+from src.api import next_static
 
 SECRETS = [
     "data/worktimer.db",
@@ -167,3 +175,101 @@ def test_staging_starts_the_stack_without_the_postgres_profile(project_root):
     assert "--profile postgres" not in script
     assert "compose+=(--profile hosted)" in script  # the tunnel stays opt-in
     assert "services=(migrate worktimer-pg backup)" in script
+
+
+# ── 6.5.0: the front end, built in a Node stage (spec next-ui-build-1) ─────
+
+FRONT_END_KEPT_OUT = [
+    "frontend/node_modules/react/package.json",
+    "frontend/node_modules/.package-lock.json",
+    "frontend/dist/index.html",
+    "frontend/dist/assets/index-abc123.js",
+    # npm run e2e's output (ticket 14): Playwright's report, traces, blob reports
+    "frontend/playwright-report/index.html",
+    "frontend/playwright-report/data/3f2a9c.zip",
+    "frontend/test-results/stop-dialog-stops-a-timer-chromium/trace.zip",
+    "frontend/test-results/.last-run.json",
+    "frontend/blob-report/report-1.zip",
+]
+
+NEEDED_BY_THE_FRONT_END_BUILD = [
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/index.html",
+    "frontend/vite.config.ts",
+    "frontend/tsconfig.json",
+    "frontend/src/main.tsx",
+]
+
+
+def _stages(project_root) -> list[tuple[str, list[tuple[str, str]]]]:
+    """(the FROM line's arguments, the stage's steps) per build stage."""
+    stages = []
+    for word, args in _dockerfile(project_root):
+        if word == "FROM":
+            stages.append((args, []))
+        elif stages:
+            stages[-1][1].append((word, args))
+    return stages
+
+
+@pytest.mark.parametrize("path", FRONT_END_KEPT_OUT)
+def test_the_front_ends_installs_and_builds_stay_out(project_root, path):
+    assert _excluded(path, _patterns(project_root)), path
+
+
+# Root-anchored patterns (.venv, frontend/node_modules) miss these copies.
+CLAUDE_CODE_KEPT_OUT = [
+    ".claude/worktrees/next-ui-build-1--12/.venv/bin/python",
+    ".claude/worktrees/next-ui-build-1--12/frontend/node_modules/react/package.json",
+    ".claude/worktrees/next-ui-build-1--12/data/.pat_key",
+    ".claude/worktrees/next-ui-build-1--12/main.py",
+    ".claude/settings.local.json",
+]
+
+
+@pytest.mark.parametrize("path", CLAUDE_CODE_KEPT_OUT)
+def test_claude_codes_worktrees_and_settings_stay_out(project_root, path):
+    assert _excluded(path, _patterns(project_root)), path
+
+
+@pytest.mark.parametrize("path", NEEDED_BY_THE_FRONT_END_BUILD)
+def test_the_front_ends_sources_are_in_the_context(project_root, path):
+    assert (project_root / path).is_file(), path
+    assert not _excluded(path, _patterns(project_root)), path
+
+
+def test_a_node_stage_builds_the_front_end(project_root):
+    (base, steps), *_ = _stages(project_root)
+    image, _, name = base.partition(" AS ")
+
+    assert image == "node:22-bookworm-slim" and name
+    copied = [args.split()[:-1] for word, args in steps if word == "COPY"]
+    assert copied and all(src.startswith("frontend/") for srcs in copied for src in srcs)
+    runs = [args for word, args in steps if word == "RUN"]
+    assert any(re.search(r"(^|\s)npm ci\b", run) for run in runs)
+    assert any(re.search(r"(^|\s)npm run build\b", run) for run in runs)
+    # the lock decides: npm ci, never npm install
+    assert not any(re.search(r"\bnpm (install|i)\b", run) for run in runs)
+
+
+def test_the_app_takes_only_the_front_ends_build(project_root):
+    stages = _stages(project_root)
+    node = stages[0][0].partition(" AS ")[2]
+    app_steps = stages[-1][1]
+
+    from_stages = [args.split() for word, args in app_steps
+                   if word in ("COPY", "ADD") and "--from=" in args]
+    assert from_stages == [[f"--from={node}", "--chown=worktimer:worktimer",
+                            f"{_workdir(stages[0][1])}/dist", "/app/frontend/dist"]]
+    # where src/api/next_static.py serves it from
+    assert next_static.DIST == project_root / "frontend" / "dist"
+    # the app's stage is the image: it runs as its user, without syncing
+    assert [args for word, args in app_steps if word == "USER"] == ["worktimer"]
+    assert [json.loads(args) for word, args in app_steps if word == "ENTRYPOINT"] == [
+        ["uv", "run", "--no-sync", "-m", "main"]]
+
+
+def _workdir(steps) -> str:
+    [workdir] = [args for word, args in steps if word == "WORKDIR"]
+    return workdir.rstrip("/")

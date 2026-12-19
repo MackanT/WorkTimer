@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from ..core import AppCore
 from ..globals import _seconds_until_next
 from ..helpers import UI_STYLES, extract_devops_id
-from .. import helpers
+from .. import helpers, tracker_options
 
 from ..ui.elements import (
     datetime_input,
@@ -103,109 +103,45 @@ class PageState:
 # ============================================================================
 
 
-def recommended_first(cust_df: pd.DataFrame, selectable_labels: list, default_id) -> tuple:
-    """Order work-item options so the project's default item and its whole
-    subtree come first (BFS: the item, then children, then grandchildren —
-    each level newest-id first), the remaining options after, original order
-    kept.
-
-    Returns (ordered_labels, recommended_count) — the first `recommended_count`
-    entries belong to the default item's subtree, so callers can mark them.
-
-    `cust_df` is the customer's full work-item frame (all states, so parent
-    chains stay intact); `selectable_labels` are the display names actually
-    offered in the dropdown. Unknown/missing default → order unchanged."""
-    try:
-        default_id = int(default_id)
-    except (TypeError, ValueError):
-        return selectable_labels, 0
-
-    children: dict = {}
-    labels_by_id: dict = {}
-    for _, r in cust_df.iterrows():
-        try:
-            rid = int(r["id"])
-        except (TypeError, ValueError):
-            continue
-        labels_by_id[rid] = r.get("display_name")
-        pid = r.get("parent_id")
-        if pid is not None and not pd.isna(pid):
-            children.setdefault(int(pid), []).append(rid)
-
-    order, seen = [], set()
-    queue = [default_id]
-    while queue:
-        cur = queue.pop(0)
-        if cur in seen:
-            continue
-        seen.add(cur)
-        order.append(cur)
-        queue.extend(sorted(children.get(cur, []), reverse=True))
-
-    selectable = set(selectable_labels)
-    rec = [labels_by_id[i] for i in order if labels_by_id.get(i) in selectable]
-    rec_set = set(rec)
-    return rec + [lbl for lbl in selectable_labels if lbl not in rec_set], len(rec)
-
-
 def build_devops_selector(tracker_engine, c_name, git_id, has_git_id):
     """Render DevOps ID dropdown + 'Store to DevOps' toggle. Returns (id_input, id_checkbox).
 
-    When the project has a default work item, that item and its whole
-    subtree (an Epic's features/stories, a Feature's stories) are listed
-    first as the recommended picks; everything else follows. A customer
-    with several tracker projects picks the project first — the default
-    work item's, else the main one — and the list shows its items; the
-    comment then goes to the chosen item, in its project.
+    The choices are src/tracker_options' (tracker_choices), shared with the
+    new front end's API: when the project has a default work item, that item
+    and its whole subtree (an Epic's features/stories, a Feature's stories)
+    are listed first as the recommended picks; everything else follows. A
+    customer with several tracker projects picks the project first — the
+    default work item's, else the main one — and the list shows its items;
+    the comment then goes to the chosen item, in its project.
 
     No items loaded yet (`df` None, during the user's first sync) lists none."""
     id_checkbox = None
-    df = tracker_engine.df
-    if df is None:
-        df = pd.DataFrame(columns=["customer_name", "id", "state", "display_name"])
-    all_df = df[df["customer_name"] == c_name]
-    projects = tracker_engine.projects(c_name)
+    default_id = git_id if has_git_id else None
+    choices = tracker_options.tracker_choices(tracker_engine, c_name, default_id)
     project_select = None
-    if len(projects) > 1 and "project" in all_df.columns:
-        start = projects[0]
-        if has_git_id:
-            own = all_df.loc[all_df["id"] == git_id, "project"].dropna()
-            if not own.empty and own.iloc[0] in projects:
-                start = own.iloc[0]
+    if choices.project is not None:
         project_select = ui.select(
-            projects, value=start, label="Tracker project",
+            choices.projects, value=choices.project, label="Tracker project",
         ).classes("w-full -mb-2")
 
-    def _options(project):
-        cust_df = (all_df if project is None
-                   else all_df[tracker_engine.project_mask(all_df, c_name, project)])
-        # Newest (highest id) first — most likely related to current work.
-        id_options = cust_df[tracker_engine.open_mask(cust_df)][
-            ["display_name", "id"]
-        ].dropna().sort_values("id", ascending=False)
-        options = id_options["display_name"].tolist()
-        rec_count = 0
-        if has_git_id:
-            options, rec_count = recommended_first(cust_df, options, git_id)
+    def _option_map(items) -> dict:
         # Dict options: the VALUE stays the clean display name (what
         # extract_devops_id parses and preselection matches); the LABEL marks
         # the default item's subtree with a star so related items stand out.
-        return id_options, {
-            o: (f"★ {o}" if i < rec_count else o) for i, o in enumerate(options)
-        }
+        return {o.label: (f"★ {o.label}" if o.recommended else o.label) for o in items}
 
-    id_options, option_map = _options(project_select.value if project_select else None)
     id_input = ui.select(
-        option_map,
+        _option_map(choices.items),
         with_input=True,
         label="Tracker-ID",
     ).classes("w-full -mb-2")
     if has_git_id:
-        match = id_options[id_options["id"] == git_id]
-        id_input.value = match["display_name"].iloc[0] if not match.empty else None
+        id_input.value = next(
+            (o.label for o in choices.items if o.id == choices.selected_id), None)
     if project_select is not None:
         def _on_project(e):
-            _, options_now = _options(e.value)
+            options_now = _option_map(
+                tracker_options.item_options(tracker_engine, c_name, e.value, default_id))
             id_input.set_options(
                 options_now,
                 value=id_input.value if id_input.value in options_now else None,

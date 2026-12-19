@@ -1,0 +1,112 @@
+"""GET /api/time: the Time Tracker's customers and projects for a range (spec
+next-ui-build-1, ticket 05).
+
+A span becomes dates on the user's calendar as the NiceGUI page makes them
+(src/pages/time_tracking.py, spec B4): helpers.get_range_for on today in the
+user's zone, All-Time from the date of the first entry. Custom sends dates of
+its own. The hours and bonus are get_customer_ui_list's, the numbers the page
+shows. Every enabled customer gets a card, in the user's saved order and in
+its own currency (get_time_tracker_customers), so a customer without projects
+has one too.
+"""
+
+from datetime import date
+from typing import Annotated
+
+import pandas as pd
+from fastapi import APIRouter, HTTPException, Query
+
+from .. import clock, helpers
+from .deps import ApiUser, CurrentUser
+from .models import Span, TimeCustomer, TimeProject, TimeView, ViewSpan
+
+BOTH_DATES = "Give both start and end"
+SPAN_OR_DATES = "Give a span or start and end, not both"
+START_AFTER_END = "start is after end"
+
+router = APIRouter(tags=["time"])
+
+
+@router.get("/time", response_model=TimeView)
+async def time_tracker(
+    user: CurrentUser,
+    span: Annotated[Span | None, Query(
+        description="Day, Week, Month, Year or All-Time on the user's calendar; "
+                    "Day without span and dates")] = None,
+    start: Annotated[date | None, Query(
+        description="Custom: the range's first day, YYYY-MM-DD (with end, without span)")] = None,
+    end: Annotated[date | None, Query(
+        description="Custom: the range's last day, YYYY-MM-DD (with start, without span)")] = None,
+) -> TimeView:
+    """Every enabled customer in the user's order, each with its currency and
+    its enabled projects' hours and bonus in the range (running timers counted
+    up to now), and the range itself. 422 when only one of start and end is
+    given, when a span comes with them, or when start is after end."""
+    view_span: ViewSpan
+    if start is not None or end is not None:
+        if start is None or end is None:
+            raise HTTPException(status_code=422, detail=BOTH_DATES)
+        if span is not None:
+            raise HTTPException(status_code=422, detail=SPAN_OR_DATES)
+        if start > end:
+            raise HTTPException(status_code=422, detail=START_AFTER_END)
+        view_span, first, last = "Custom", start, end
+    else:
+        view_span = span or "Day"
+        first, last = await _span_range(user, view_span)
+
+    projects = await user.call("get_customer_ui_list", start_date=_key(first),
+                               end_date=_key(last))
+    customers = await user.call("get_time_tracker_customers")
+    running = await user.call("get_running_timers")
+    return TimeView(span=view_span, start=first, end=last,
+                    customers=_cards(customers, projects, _project_ids(running)))
+
+
+async def _span_range(user: ApiUser, span: Span) -> tuple[date, date]:
+    """The span's first and last day around today in the user's zone, as the
+    page's time span radio sets its date range."""
+    today = clock.today_local(await user.timezone())
+    first, last = helpers.parse_date_range(helpers.get_range_for(span, today))
+    first, last = date.fromisoformat(first), date.fromisoformat(last)
+    if span == "All-Time":
+        # From the first entry, not get_range_for's 2000-01-01 (kept without entries).
+        found = await user.call("get_first_entry_date")
+        earliest = found.iloc[0]["min_date"] if not found.empty else None
+        if isinstance(earliest, str) and earliest:
+            first = date.fromisoformat(earliest)
+    return first, last
+
+
+def _key(day: date) -> str:
+    """A date as get_customer_ui_list takes it: YYYYMMDD."""
+    return day.strftime("%Y%m%d")
+
+
+def _project_ids(running: pd.DataFrame) -> set[int]:
+    """The projects get_running_timers says a timer runs on."""
+    return set() if running.empty else {int(p) for p in running["project_id"]}
+
+
+def _cards(customers, projects: pd.DataFrame, running: set[int]) -> list[TimeCustomer]:
+    """One card per customer of get_time_tracker_customers (its order, names
+    and currencies), each with its rows of get_customer_ui_list (their order:
+    the user's). A customer the second read missed, enabled in between, comes
+    last, from the first read's row."""
+    rows: dict[int, list[TimeProject]] = {}
+    seen: dict[int, tuple[str, str]] = {}
+    for row in projects.itertuples(index=False):
+        customer = int(row.customer_id)
+        project = int(row.project_id)
+        rows.setdefault(customer, []).append(TimeProject(
+            id=project, name=str(row.project_name), hours=float(row.total_time),
+            bonus=float(row.user_bonus), running=project in running))
+        seen.setdefault(customer, (str(row.customer_name), str(row.currency)))
+
+    cards = [TimeCustomer(id=c.customer_id, name=c.customer_name, currency=c.currency,
+                          projects=rows.pop(c.customer_id, []))
+             for c in customers]
+    cards += [TimeCustomer(id=customer, name=seen[customer][0], currency=seen[customer][1],
+                           projects=left)
+              for customer, left in rows.items()]
+    return cards
