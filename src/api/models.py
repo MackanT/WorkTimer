@@ -347,3 +347,158 @@ class CustomerSummary(BaseModel):
     id: int = Field(description="The customer's key")
     name: str
     enabled: bool = Field(description="On the Time Tracker")
+
+
+# ── Customers (GET/POST /api/customers, GET/PUT /api/customers/{id}) ────────
+
+HexColor = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^#[0-9a-fA-F]{6}$")]
+"""A colour, #rrggbb (spec C14), kept in lower case."""
+
+CustomerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""A customer's name, spaces around it dropped; never empty."""
+
+TrackerProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""A tracker project's name, spaces around it dropped; never empty."""
+
+ExpectedWorkPct = Annotated[float, Field(ge=0, le=100)]
+"""How much of the user's time the customer is expected to take, in percent."""
+
+MAX_WAGE = 2**31 - 1
+"""The largest hourly rate the database holds (integer)."""
+
+Wage = Annotated[int, Field(ge=0, le=MAX_WAGE)]
+"""An hourly rate in the customer's currency: a whole number, 0 or more."""
+
+
+class Customers(BaseModel):
+    """Every customer of the user's, enabled or not, in the user's order
+    (GET /api/customers): the names the customer form checks as you type."""
+
+    customers: list[CustomerSummary]
+
+
+class RatePeriod(BaseModel):
+    """A period of a customer's hourly rate."""
+
+    valid_from: date = Field(description="Its first day")
+    valid_to: date | None = Field(description="Its last day; null while it is in force")
+    wage: int = Field(description="The hourly rate, in the customer's currency")
+
+
+class CustomerDetails(BaseModel):
+    """A customer as the customer form shows it (GET /api/customers/{id})."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    enabled: bool = Field(description="On the Time Tracker")
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="Its colour, #rrggbb in lower case; null without one")
+    expected_work_pct: float | None = Field(
+        description="How much of the user's time it is expected to take, in percent")
+    currency: str = Field(description="ISO 4217 code: its rates and money are in it. It "
+                                      "never changes here")
+    tracker: str | None = Field(description="The name of its tracker; null for none")
+    tracker_project: str | None = Field(description="Its main tracker project")
+    extra_tracker_projects: list[str] = Field(
+        description="The tracker projects it links beyond the main one (Azure DevOps)")
+    rates: list[RatePeriod] = Field(description="Its rate periods, oldest first")
+
+
+class AddCustomer(BaseModel):
+    """Add a customer (POST /api/customers): a new one is in SEK."""
+
+    name: CustomerName = Field(
+        description="Its name: no other customer's, enabled or not. A disabled one's is "
+                    "enabled again through POST /api/customers/{id}/enable instead")
+    color: HexColor | None = Field(None, description="Its colour, #rrggbb; null for none")
+    expected_work_pct: ExpectedWorkPct | None = Field(
+        None, description="How much of the user's time it is expected to take, in percent")
+    wage: Wage = Field(description="Its hourly rate in SEK")
+    valid_from: date = Field(description="The rate's first day, on the user's calendar")
+    tracker: str | None = Field(None, description="The name of one of the user's trackers; "
+                                                  "null for none")
+    tracker_project: TrackerProjectName | None = Field(
+        None, description="Its main tracker project, kept only with a tracker")
+    extra_tracker_projects: list[TrackerProjectName] = Field(
+        [], description="The tracker projects linked beyond the main one (Azure DevOps and the "
+                        "Demo tracker), kept only with a tracker, each once and without the main "
+                        "one")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class UpdateCustomer(BaseModel):
+    """Change a customer's name and settings (PUT /api/customers/{id}): each
+    as given, null clearing it. The currency and the rates stay as they are."""
+
+    name: CustomerName = Field(description="Its name: no other customer's, enabled or not")
+    color: HexColor | None = Field(description="Its colour, #rrggbb; null for none")
+    expected_work_pct: ExpectedWorkPct | None = Field(
+        description="How much of the user's time it is expected to take, in percent; null "
+                    "for none")
+    tracker: str | None = Field(description="The name of one of the user's trackers; null "
+                                            "for none")
+    tracker_project: TrackerProjectName | None = Field(
+        description="Its main tracker project; null for none")
+    extra_tracker_projects: list[TrackerProjectName] = Field(
+        description="The tracker projects it links beyond the main one (Azure DevOps); each "
+                    "kept once, the main one left out")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class EnableCustomer(BaseModel):
+    """Enable a disabled customer again (POST /api/customers/{id}/enable),
+    with its projects, settings and rates as they were."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class SavedCustomer(BaseModel):
+    """A customer an add, an update or an enable saved."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    enabled: bool = Field(description="On the Time Tracker")
+    tracker_restarts: bool = Field(
+        description="The change touched the user's tracker connection, which restarts in "
+                    "the background: the notification says so")
+
+
+# ── Trackers (GET /api/trackers, GET /api/trackers/{name}/projects) ─────────
+
+TrackerType = Literal["devops", "jira", "demo"]
+"""A tracker's type: Azure DevOps, Jira Cloud, or the Demo tracker (local work and tests)."""
+
+
+class Tracker(BaseModel):
+    """One of the user's trackers, as the customer form's Tracker offers it."""
+
+    name: str
+    type: TrackerType
+
+
+class Trackers(BaseModel):
+    """The user's trackers by name (GET /api/trackers)."""
+
+    trackers: list[Tracker]
+
+
+class TrackerProjects(BaseModel):
+    """The tracker projects the customer form offers for a tracker (GET
+    /api/trackers/{name}/projects). Never waits for a connection: without a
+    ready one, the projects the user's customers on it use."""
+
+    projects: list[str]
+    live: bool = Field(
+        description="The projects a ready connection to the tracker lists; false: the "
+                    "tracker projects (and more tracker projects) the user's customers on "
+                    "it use")

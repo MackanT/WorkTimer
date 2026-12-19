@@ -1,0 +1,546 @@
+import { FluentProvider } from "@fluentui/react-components";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient } from "../api/client";
+import type { components } from "../api/schema";
+import { setNotifier, type Notification } from "../shell/notify";
+import { findOverlay } from "../test/overlays";
+import { theme } from "../theme";
+import {
+  BAD_EXPECTED,
+  BAD_RATE,
+  CustomerForm,
+  ENABLE_NOTE,
+  NAME_PLACEHOLDER,
+  NEW_CURRENCY_NOTE,
+} from "./CustomerForm";
+
+type TimeCustomer = components["schemas"]["TimeCustomer"];
+type CustomerDetails = components["schemas"]["CustomerDetails"];
+
+/** The user's zone: 14 hours ahead of UTC, so its today is often not UTC's. */
+const ZONE = "Pacific/Kiritimati";
+
+const ACME: TimeCustomer = { id: 1, name: "Acme", currency: "SEK", color: "#38bdf8", projects: [] };
+const GLOBEX: TimeCustomer = { id: 2, name: "Globex", currency: "EUR", color: null, projects: [] };
+
+/** GET /api/customers/{id}, by id. */
+const DETAILS: Record<number, CustomerDetails> = {
+  1: {
+    id: 1,
+    name: "Acme",
+    enabled: true,
+    color: "#38bdf8",
+    expected_work_pct: 40,
+    currency: "SEK",
+    tracker: "Board",
+    tracker_project: "Web",
+    extra_tracker_projects: ["Shared"],
+    rates: [
+      { valid_from: "2025-01-01", valid_to: "2026-05-31", wage: 1000 },
+      { valid_from: "2026-06-01", valid_to: null, wage: 1100 },
+    ],
+  },
+  2: {
+    id: 2,
+    name: "Globex",
+    enabled: true,
+    color: null,
+    expected_work_pct: null,
+    currency: "EUR",
+    tracker: null,
+    tracker_project: null,
+    extra_tracker_projects: [],
+    rates: [{ valid_from: "2025-01-01", valid_to: null, wage: 1250 }],
+  },
+};
+
+/** GET /api/customers: Old is disabled. */
+const LISTED = [
+  { id: 1, name: "Acme", enabled: true },
+  { id: 2, name: "Globex", enabled: true },
+  { id: 3, name: "Old", enabled: false },
+];
+
+const TRACKERS = [
+  { name: "Board", type: "devops" },
+  { name: "Demo board", type: "demo" },
+  { name: "Jira", type: "jira" },
+];
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** Today in the user's zone, YYYY-MM-DD. */
+function today(): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: ZONE }).format(new Date());
+}
+
+interface Answers {
+  /** POST /api/customers's answer. */
+  add?: (body: Record<string, unknown>) => Response;
+  /** PUT /api/customers/{id}'s answer. */
+  update?: (body: Record<string, unknown>) => Response;
+}
+
+/** What the form asked, by method and path, with the JSON it sent. */
+interface Call {
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+}
+
+let calls: Call[] = [];
+let notifications: Notification[] = [];
+let stopNotifying: () => void = () => {};
+
+function mockApi({ add, update }: Answers = {}) {
+  calls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      const path = url.pathname;
+      calls.push({ method, path, body });
+      if (method === "GET") {
+        if (path === "/api/me") {
+          return json({ is_owner: true, long_timer_hours: 0, timezone: ZONE, user_key: 1 });
+        }
+        if (path === "/api/customers") return json({ customers: LISTED });
+        if (path === "/api/trackers") return json({ trackers: TRACKERS });
+        if (path === "/api/trackers/Board/projects") {
+          return json({ projects: ["Web", "Shared", "Infra"], live: true });
+        }
+        const details = DETAILS[Number(path.match(/^\/api\/customers\/(\d+)$/)?.[1])];
+        if (details) return json(details);
+      }
+      if (method === "POST" && path === "/api/customers") {
+        return add
+          ? add(body)
+          : json({ id: 9, name: body.name, enabled: true, tracker_restarts: false }, 201);
+      }
+      if (method === "POST" && path === "/api/customers/3/enable") {
+        return json({ id: 3, name: "Old", enabled: true, tracker_restarts: true });
+      }
+      if (method === "PUT" && path.startsWith("/api/customers/")) {
+        return update
+          ? update(body)
+          : json({ id: 1, name: body.name, enabled: true, tracker_restarts: false });
+      }
+      return json({ detail: "Not found" }, 404);
+    }),
+  );
+}
+
+function writes(): Call[] {
+  return calls.filter((call) => call.method !== "GET");
+}
+
+beforeEach(() => {
+  notifications = [];
+  stopNotifying = setNotifier((notification) => notifications.push(notification));
+});
+
+afterEach(() => stopNotifying());
+
+async function renderForm(customer?: TimeCustomer) {
+  const onClose = vi.fn();
+  render(
+    <FluentProvider theme={theme}>
+      <QueryClientProvider client={createQueryClient()}>
+        <CustomerForm customer={customer} onClose={onClose} />
+      </QueryClientProvider>
+    </FluentProvider>,
+  );
+  const drawer = await findOverlay(customer ? "Update customer" : "Add customer");
+  const q = within(drawer);
+  const form = {
+    onClose,
+    drawer,
+    name: () => q.getByRole("textbox", { name: "Name", hidden: true }) as HTMLInputElement,
+    expected: () =>
+      q.getByRole("spinbutton", { name: "Expected work", hidden: true }) as HTMLInputElement,
+    rate: () => q.getByRole("spinbutton", { name: "Rate (SEK/h)", hidden: true }),
+    from: () => q.getByLabelText("From") as HTMLInputElement,
+    custom: () => q.getByLabelText("Custom colour") as HTMLInputElement,
+    tracker: () => q.getByRole("combobox", { name: "Tracker", hidden: true }),
+    trackerToggle: () => q.getByRole("button", { name: /^Tracker/, hidden: true }),
+    project: () => q.getByRole("combobox", { name: "Tracker project", hidden: true }),
+    button: (name: string) => q.getByRole("button", { name, hidden: true }),
+    queryButton: (name: string) => q.queryByRole("button", { name, hidden: true }),
+    more: () => within(q.getByRole("group", { name: "More tracker projects", hidden: true })),
+  };
+  // Loaded: an add has today's date from the user's zone, an update its customer.
+  if (customer) await waitFor(() => expect(form.name().value).toBe(customer.name));
+  else await waitFor(() => expect(form.from().value).not.toBe(""));
+  return form;
+}
+
+describe("Add customer", () => {
+  it("starts empty with today in the user's zone; Add waits for a name and a rate", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    expect(form.drawer).toHaveTextContent("A new customer");
+    expect(form.name().value).toBe("");
+    expect(form.name()).toHaveAttribute("placeholder", NAME_PLACEHOLDER);
+    expect(form.drawer).toHaveTextContent("Colour · none");
+    expect(form.button("No colour")).toHaveAttribute("aria-pressed", "true");
+    expect(form.expected().value).toBe("");
+    expect(form.from().value).toBe(today());
+    expect(form.drawer).toHaveTextContent(NEW_CURRENCY_NOTE);
+    expect(form.trackerToggle()).toHaveAttribute("aria-expanded", "false");
+    expect(form.trackerToggle()).toHaveTextContent("None");
+    expect(form.button("Add")).toBeDisabled();
+
+    await user.type(form.name(), "Hooli");
+    expect(form.button("Add")).toBeDisabled();
+    await user.type(form.rate(), "950");
+    expect(form.button("Add")).toBeEnabled();
+  });
+
+  it("adds the customer with its colour, expected work, rate and From, notifies and closes", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.type(form.name(), " Hooli ");
+    await user.click(form.button("Violet"));
+    expect(form.button("Violet")).toHaveAttribute("aria-pressed", "true");
+    expect(form.drawer).toHaveTextContent("Colour · Violet");
+    await user.type(form.expected(), "40");
+    await user.type(form.rate(), "1100");
+    fireEvent.change(form.from(), { target: { value: "2026-03-01" } });
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/customers",
+        body: {
+          name: "Hooli",
+          color: "#a78bfa",
+          expected_work_pct: 40,
+          tracker: null,
+          tracker_project: null,
+          extra_tracker_projects: [],
+          wage: 1100,
+          valid_from: "2026-03-01",
+          request_id: expect.any(String),
+        },
+      },
+    ]);
+    expect(notifications).toEqual([{ text: "Hooli added", intent: "success", sticky: false }]);
+  });
+
+  it("adds one on a tracker and says the tracker connection restarts", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      add: (body) => json({ id: 9, name: body.name, enabled: true, tracker_restarts: true }, 201),
+    });
+    const form = await renderForm();
+
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+    await user.click(form.trackerToggle());
+    await user.selectOptions(form.tracker(), "Board");
+    await user.click(form.project());
+    await user.click(await screen.findByRole("option", { name: "Web", hidden: true }));
+    await user.type(
+      form.more().getByRole("combobox", { name: "Add a tracker project", hidden: true }),
+      "Infra{Enter}",
+    );
+    expect(form.more().getAllByRole("listitem", { hidden: true })).toHaveLength(1);
+    // The footer's Add, not the more tracker projects' one.
+    await user.click(form.drawer.querySelector<HTMLButtonElement>("button[type=submit]")!);
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({
+      tracker: "Board",
+      tracker_project: "Web",
+      extra_tracker_projects: ["Infra"],
+    });
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Hooli added · your tracker connection restarts",
+    ]);
+  });
+
+  it("refuses an enabled customer's name as you type", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+    await user.type(form.rate(), "950");
+
+    await user.type(form.name(), "Acme");
+
+    expect(form.drawer).toHaveTextContent(
+      "Acme already exists. To change its rate, use Update customer in its menu.",
+    );
+    expect(form.name()).toHaveAttribute("aria-invalid", "true");
+    expect(form.button("Add")).toBeDisabled();
+    await user.type(form.name(), "s");
+    expect(form.drawer).not.toHaveTextContent("already exists");
+    expect(form.button("Add")).toBeEnabled();
+  });
+
+  it("offers to enable a disabled customer of that name instead", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.type(form.name(), "Old");
+
+    expect(form.drawer).toHaveTextContent("Old is disabled. Enable it again?");
+    expect(form.drawer).toHaveTextContent(ENABLE_NOTE);
+    expect(form.queryButton("Add")).not.toBeInTheDocument();
+    // Nothing else to fill in: it comes back as it was.
+    expect(within(form.drawer).queryByLabelText("From")).toBeNull();
+    expect(form.queryButton("No colour")).not.toBeInTheDocument();
+
+    await user.click(form.button("Enable Old"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/customers/3/enable",
+        body: { request_id: expect.any(String) },
+      },
+    ]);
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Old enabled again · your tracker connection restarts",
+    ]);
+  });
+
+  it("keeps the form open with the server's refusal", async () => {
+    const user = userEvent.setup();
+    const refusal = "Hooli already exists. To change its rate, use Update customer in its menu.";
+    mockApi({ add: () => json({ detail: refusal }, 409) });
+    const form = await renderForm();
+
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+    await user.click(form.button("Add"));
+
+    expect(await within(form.drawer).findByText(refusal)).toBeInTheDocument();
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(notifications).toEqual([]);
+  });
+
+  it("says what is not a percentage or a whole rate", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+
+    await user.type(form.expected(), "150");
+    expect(form.drawer).toHaveTextContent(BAD_EXPECTED);
+    expect(form.button("Add")).toBeDisabled();
+    await user.clear(form.expected());
+    expect(form.drawer).not.toHaveTextContent(BAD_EXPECTED);
+
+    fireEvent.change(form.rate(), { target: { value: "10.5" } });
+    expect(form.drawer).toHaveTextContent(BAD_RATE);
+    expect(form.button("Add")).toBeDisabled();
+  });
+
+  it("takes a custom colour, and None again", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    fireEvent.change(form.custom(), { target: { value: "#12abcd" } });
+    expect(form.drawer).toHaveTextContent("Colour · #12abcd");
+    expect(form.button("No colour")).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(form.button("No colour"));
+    expect(form.drawer).toHaveTextContent("Colour · none");
+  });
+
+  it("asks before closing once something is typed", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.type(form.name(), "H");
+    await user.click(form.button("Close"));
+
+    expect(within(form.drawer).getByRole("alertdialog", { hidden: true })).toHaveAccessibleName(
+      "Discard your changes?",
+    );
+    expect(form.onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes at once when nothing is typed", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.click(form.button("Close"));
+
+    expect(form.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Update customer", () => {
+  it("shows its settings, its rate in its currency, and Save waits for a change", async () => {
+    mockApi();
+    const form = await renderForm(ACME);
+
+    expect(form.drawer).toHaveTextContent("Acme");
+    expect(form.button("Sky")).toHaveAttribute("aria-pressed", "true");
+    expect(form.drawer).toHaveTextContent("Colour · Sky");
+    expect(form.expected().value).toBe("40");
+    expect(form.drawer).toHaveTextContent("1 100");
+    expect(form.drawer).toHaveTextContent("SEK/h");
+    expect(within(form.drawer).queryByRole("spinbutton", { name: "Rate (SEK/h)", hidden: true }))
+      .toBeNull();
+    expect(form.trackerToggle()).toHaveAttribute("aria-expanded", "true");
+    expect(form.trackerToggle()).toHaveTextContent("DevOps · Board · Web · +1");
+    expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("shows another currency as it is, with the tracker folded away", async () => {
+    mockApi();
+    const form = await renderForm(GLOBEX);
+
+    expect(form.drawer).toHaveTextContent("1 250");
+    expect(form.drawer).toHaveTextContent("EUR/h");
+    expect(form.trackerToggle()).toHaveAttribute("aria-expanded", "false");
+    expect(form.trackerToggle()).toHaveTextContent("None");
+  });
+
+  it("updates the colour, everything else as it was", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("Teal"));
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: "/api/customers/1",
+        body: {
+          name: "Acme",
+          color: "#2dd4bf",
+          expected_work_pct: 40,
+          tracker: "Board",
+          tracker_project: "Web",
+          extra_tracker_projects: ["Shared"],
+          request_id: expect.any(String),
+        },
+      },
+    ]);
+    expect(notifications).toEqual([{ text: "Acme updated", intent: "success", sticky: false }]);
+  });
+
+  it("is unchanged again when its colour is picked back", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("Teal"));
+    expect(form.button("Save")).toBeEnabled();
+    await user.click(form.button("Sky"));
+
+    expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("changes the tracker project and says the tracker connection restarts", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      update: (body) => json({ id: 1, name: body.name, enabled: true, tracker_restarts: true }),
+    });
+    const form = await renderForm(ACME);
+
+    await user.click(form.project());
+    await user.click(await screen.findByRole("option", { name: "Infra", hidden: true }));
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({
+      tracker: "Board",
+      tracker_project: "Infra",
+      extra_tracker_projects: ["Shared"],
+    });
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Acme updated · your tracker connection restarts",
+    ]);
+  });
+
+  it("removes and adds more tracker projects", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("Remove Shared"));
+    await user.type(
+      form.more().getByRole("combobox", { name: "Add a tracker project", hidden: true }),
+      "Infra",
+    );
+    await user.click(form.more().getByRole("button", { name: "Add", hidden: true }));
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({ tracker_project: "Web", extra_tracker_projects: ["Infra"] });
+  });
+
+  it("clears the colour and the expected work", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("No colour"));
+    await user.clear(form.expected());
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({ color: null, expected_work_pct: null });
+  });
+
+  it.each([
+    ["Globex", "Another customer is named Globex."],
+    ["Old", "A disabled customer is named Old."],
+  ])("refuses another customer's name, %s", async (taken, message) => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.clear(form.name());
+    await user.type(form.name(), taken);
+
+    expect(form.drawer).toHaveTextContent(message);
+    expect(form.name()).toHaveAttribute("aria-invalid", "true");
+    expect(form.button("Save")).toBeDisabled();
+    expect(form.queryButton(`Enable ${taken}`)).not.toBeInTheDocument();
+  });
+
+  it("keeps the form open with the server's refusal of a name", async () => {
+    const user = userEvent.setup();
+    mockApi({ update: () => json({ detail: "Another customer is named Initech." }, 409) });
+    const form = await renderForm(ACME);
+
+    await user.clear(form.name());
+    await user.type(form.name(), "Initech");
+    await user.click(form.button("Save"));
+
+    expect(
+      await within(form.drawer).findByText("Another customer is named Initech."),
+    ).toBeInTheDocument();
+    expect(form.onClose).not.toHaveBeenCalled();
+  });
+});

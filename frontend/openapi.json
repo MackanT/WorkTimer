@@ -1,6 +1,113 @@
 {
   "components": {
     "schemas": {
+      "AddCustomer": {
+        "description": "Add a customer (POST /api/customers): a new one is in SEK.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null for none",
+            "title": "Color"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "default": [],
+            "description": "The tracker projects linked beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name: no other customer's, enabled or not. A disabled one's is enabled again through POST /api/customers/{id}/enable instead",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of one of the user's trackers; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project, kept only with a tracker",
+            "title": "Tracker Project"
+          },
+          "valid_from": {
+            "description": "The rate's first day, on the user's calendar",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "Its hourly rate in SEK",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "wage",
+          "valid_from"
+        ],
+        "title": "AddCustomer",
+        "type": "object"
+      },
       "AddProject": {
         "description": "Add a project to a customer (POST /api/projects).",
         "properties": {
@@ -86,6 +193,109 @@
         "title": "ApiError",
         "type": "object"
       },
+      "CustomerDetails": {
+        "description": "A customer as the customer form shows it (GET /api/customers/{id}).",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb in lower case; null without one",
+            "title": "Color"
+          },
+          "currency": {
+            "description": "ISO 4217 code: its rates and money are in it. It never changes here",
+            "title": "Currency",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "description": "The tracker projects it links beyond the main one (Azure DevOps)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rates": {
+            "description": "Its rate periods, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "Rates",
+            "type": "array"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of its tracker; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project",
+            "title": "Tracker Project"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "color",
+          "expected_work_pct",
+          "currency",
+          "tracker",
+          "tracker_project",
+          "extra_tracker_projects",
+          "rates"
+        ],
+        "title": "CustomerDetails",
+        "type": "object"
+      },
       "CustomerProjects": {
         "description": "A customer's projects (GET /api/projects), enabled or not, in the\nuser's order: the names the project form checks as you type.",
         "properties": {
@@ -127,6 +337,23 @@
           "enabled"
         ],
         "title": "CustomerSummary",
+        "type": "object"
+      },
+      "Customers": {
+        "description": "Every customer of the user's, enabled or not, in the user's order\n(GET /api/customers): the names the customer form checks as you type.",
+        "properties": {
+          "customers": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerSummary"
+            },
+            "title": "Customers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customers"
+        ],
+        "title": "Customers",
         "type": "object"
       },
       "Disable": {
@@ -197,6 +424,27 @@
           "project_id"
         ],
         "title": "DiscardedTimer",
+        "type": "object"
+      },
+      "EnableCustomer": {
+        "description": "Enable a disabled customer again (POST /api/customers/{id}/enable),\nwith its projects, settings and rates as they were.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "EnableCustomer",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -315,6 +563,42 @@
         "title": "ProjectOption",
         "type": "object"
       },
+      "RatePeriod": {
+        "description": "A period of a customer's hourly rate.",
+        "properties": {
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its last day; null while it is in force",
+            "title": "Valid To"
+          },
+          "wage": {
+            "description": "The hourly rate, in the customer's currency",
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "valid_from",
+          "valid_to",
+          "wage"
+        ],
+        "title": "RatePeriod",
+        "type": "object"
+      },
       "RunningTimer": {
         "description": "A running timer with its state from timers.check_running_timers, for\nthe user's limit and zone (spec B4, B5).",
         "properties": {
@@ -398,6 +682,38 @@
           "timers"
         ],
         "title": "RunningTimers",
+        "type": "object"
+      },
+      "SavedCustomer": {
+        "description": "A customer an add, an update or an enable saved.",
+        "properties": {
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tracker_restarts": {
+            "description": "The change touched the user's tracker connection, which restarts in the background: the notification says so",
+            "title": "Tracker Restarts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "tracker_restarts"
+        ],
+        "title": "SavedCustomer",
         "type": "object"
       },
       "StartTimer": {
@@ -757,6 +1073,30 @@
         "title": "TimerWarning",
         "type": "object"
       },
+      "Tracker": {
+        "description": "One of the user's trackers, as the customer form's Tracker offers it.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "devops",
+              "jira",
+              "demo"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "Tracker",
+        "type": "object"
+      },
       "TrackerItem": {
         "description": "A work item the Tracker-ID list offers.",
         "properties": {
@@ -861,6 +1201,29 @@
         "title": "TrackerOptions",
         "type": "object"
       },
+      "TrackerProjects": {
+        "description": "The tracker projects the customer form offers for a tracker (GET\n/api/trackers/{name}/projects). Never waits for a connection: without a\nready one, the projects the user's customers on it use.",
+        "properties": {
+          "live": {
+            "description": "The projects a ready connection to the tracker lists; false: the tracker projects (and more tracker projects) the user's customers on it use",
+            "title": "Live",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "live"
+        ],
+        "title": "TrackerProjects",
+        "type": "object"
+      },
       "TrackerStored": {
         "description": "What the tracker answered when the comment was posted to it.",
         "properties": {
@@ -880,6 +1243,119 @@
           "message"
         ],
         "title": "TrackerStored",
+        "type": "object"
+      },
+      "Trackers": {
+        "description": "The user's trackers by name (GET /api/trackers).",
+        "properties": {
+          "trackers": {
+            "items": {
+              "$ref": "#/components/schemas/Tracker"
+            },
+            "title": "Trackers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "trackers"
+        ],
+        "title": "Trackers",
+        "type": "object"
+      },
+      "UpdateCustomer": {
+        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it. The currency and the rates stay as they are.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null for none",
+            "title": "Color"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent; null for none",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "description": "The tracker projects it links beyond the main one (Azure DevOps); each kept once, the main one left out",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name: no other customer's, enabled or not",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of one of the user's trackers; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project; null for none",
+            "title": "Tracker Project"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "expected_work_pct",
+          "tracker",
+          "tracker_project",
+          "extra_tracker_projects"
+        ],
+        "title": "UpdateCustomer",
         "type": "object"
       },
       "UpdateInfo": {
@@ -1019,6 +1495,232 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/customers": {
+      "get": {
+        "description": "Every customer of the user's, enabled or not, in the user's order.",
+        "operationId": "customers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Customers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Customers",
+        "tags": [
+          "customers"
+        ]
+      },
+      "post": {
+        "description": "Add a customer in SEK with its first hourly rate, and answer its key.\nWith a tracker, the user's tracker connection restarts in the\nbackground. With a request id, a repeat within 24 hours gets the first\nanswer and adds nothing.",
+        "operationId": "add_customer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A customer of that name exists, enabled or disabled"
+          },
+          "422": {
+            "description": "A bad value, or a tracker the user does not have"
+          }
+        },
+        "summary": "Add Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}": {
+      "get": {
+        "description": "The customer as the customer form shows it: its settings, its tracker\nand its rate periods.",
+        "operationId": "customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer",
+        "tags": [
+          "customers"
+        ]
+      },
+      "put": {
+        "description": "Rename the customer and set its settings, each as given (null clears\nit); its currency and rates stay. When that touches the tracker\nconnection, it restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
+        "operationId": "update_customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another customer has the name"
+          },
+          "422": {
+            "description": "A bad value, or a tracker the user does not have"
+          }
+        },
+        "summary": "Update Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
     "/api/customers/{customer_id}/disable": {
       "post": {
         "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, the Data Input page can enable it again,\nand the user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
@@ -1099,6 +1801,81 @@
           }
         },
         "summary": "Disable Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/enable": {
+      "post": {
+        "description": "Enable a disabled customer again, with its projects, settings and\nrates as they were (no rate change); the user's tracker connection\nrestarts in the background. An enabled one stays as it is. With a\nrequest id, a repeat within 24 hours gets the first answer and changes\nnothing.",
+        "operationId": "enable_customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Customer",
         "tags": [
           "customers"
         ]
@@ -1929,6 +2706,103 @@
           }
         },
         "summary": "Tracker Options",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers": {
+      "get": {
+        "description": "The user's trackers by name, each with its type: the customer form's\nTracker choices.",
+        "operationId": "trackers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trackers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Trackers",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}/projects": {
+      "get": {
+        "description": "The tracker projects the customer form offers for the tracker: those\nthe user's ready tracker engine lists for one of their customers on it\n(live), else those their customers on it use, main and more. Never\nconnects and never waits: a typed name works too.",
+        "operationId": "tracker_projects",
+        "parameters": [
+          {
+            "description": "The tracker's name",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Tracker Projects",
         "tags": [
           "tracker"
         ]

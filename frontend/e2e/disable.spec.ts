@@ -7,10 +7,9 @@
  * the server refuses too, for a timer the page did not know of.
  *
  * The specs share one seeded database. The projects disabled here are this
- * spec's own, added through the API on Tallbacka Bygg. The customer disabled
- * is Acme Analytics, which is then enabled again on the Data Input page
- * (NiceGUI's Customers dialog, Re-enable), as decision 33 says it is, so the
- * other specs find it as seeded. Every timer started here is discarded again.
+ * spec's own, added through the API on Tallbacka Bygg, and so is the customer
+ * disabled (POST /api/customers, ticket 04), so the other specs find the
+ * Time Tracker as seeded. Every timer started here is discarded again.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -20,8 +19,8 @@ type Project = components["schemas"]["Project"];
 
 /** Where this spec adds its projects: the customer without a colour. */
 const CUSTOMER = "Tallbacka Bygg";
-/** The customer this spec disables, and enables again. */
-const DISABLED = "Acme Analytics";
+/** The customer this spec adds and disables (a made-up name). */
+const DISABLED = "Vinterhamn Bygg";
 
 const DISABLE_TEXT = "It disappears from the Time Tracker. The Data Input page can enable it again.";
 const RESTART_TEXT = "Your tracker connection restarts.";
@@ -102,15 +101,13 @@ async function openCustomerDisable(page: Page, customer: string) {
   await page.getByRole("menuitem", { name: "Disable customer" }).click();
 }
 
-/** Enable a disabled customer again on the Data Input page (NiceGUI's Customers dialog). */
-async function enableOnDataInput(page: Page, request: APIRequestContext, customer: string) {
-  await page.goto("/time?open=customer");
-  const dialog = page.getByRole("dialog").filter({ hasText: "Customers" });
-  await dialog.getByRole("tab", { name: "Re-enable" }).click();
-  await dialog.getByRole("combobox", { name: "Name" }).filter({ visible: true }).click();
-  await page.getByRole("option", { name: customer, exact: true }).click();
-  await dialog.getByRole("button", { name: "Re-enable" }).click();
-  await expect.poll(() => onTheTimeTracker(request, customer)).toBe(true);
+/** A customer of this spec's own, added through the API (POST /api/customers): its id. */
+async function addCustomer(request: APIRequestContext, name: string): Promise<number> {
+  const response = await request.post("/api/customers", {
+    data: { name, wage: 1000, valid_from: "2026-01-01" },
+  });
+  expect(response.status()).toBe(201);
+  return ((await response.json()) as { id: number }).id;
 }
 
 test.describe("Disable project", () => {
@@ -219,17 +216,16 @@ test.describe("Disable customer", () => {
     expect(await onTheTimeTracker(request, CUSTOMER)).toBe(true);
   });
 
-  test("confirmed, the card is gone, and the Data Input page enables it again", async ({
-    page,
-    request,
-  }) => {
-    await openTimeTracker(page);
-
-    await openCustomerDisable(page, DISABLED);
-    const dialog = page.getByRole("alertdialog", { name: `Disable ${DISABLED}?` });
-    await expect(dialog).toContainText(RESTART_TEXT);
-    await dialog.getByRole("button", { name: "Disable" }).click();
+  test("confirmed, the card is gone and a notification says so", async ({ page, request }) => {
+    const id = await addCustomer(request, DISABLED);
     try {
+      await openTimeTracker(page);
+
+      await openCustomerDisable(page, DISABLED);
+      const dialog = page.getByRole("alertdialog", { name: `Disable ${DISABLED}?` });
+      await expect(dialog).toContainText(RESTART_TEXT);
+      await dialog.getByRole("button", { name: "Disable" }).click();
+
       await expect(
         notification(page, `${DISABLED} disabled · your tracker connection restarts`),
       ).toBeVisible();
@@ -237,14 +233,11 @@ test.describe("Disable customer", () => {
       await expect(card(page, DISABLED)).toHaveCount(0);
       expect(await onTheTimeTracker(request, DISABLED)).toBe(false);
     } finally {
-      // As seeded again for the other specs, whatever happened above.
-      if (!(await onTheTimeTracker(request, DISABLED))) {
-        await enableOnDataInput(page, request, DISABLED);
+      // Off the Time Tracker for the other specs, whatever happened above.
+      if (await onTheTimeTracker(request, DISABLED)) {
+        expect((await request.post(`/api/customers/${id}/disable`, { data: {} })).ok()).toBe(true);
       }
     }
-
-    await openTimeTracker(page);
-    await expect(card(page, DISABLED)).toBeVisible();
   });
 
   test("while a timer runs on one of its projects, it offers only Close", async ({

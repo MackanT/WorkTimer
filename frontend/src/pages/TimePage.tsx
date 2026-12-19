@@ -11,7 +11,8 @@
  *
  * The cards' ⋮ menus and "Add project" open forms in a drawer through the
  * page's FormHost (spec next-ui-build-2 C9), one at a time; a form that saves
- * loads the cards again.
+ * loads the cards again. A dashed "Add customer" card after the last card
+ * opens the customer form (decision 29), also when there is no customer yet.
  */
 import {
   makeStyles,
@@ -48,6 +49,8 @@ export const RUNNING_REFRESH_MS = 60_000;
 export const MIDNIGHT_MARGIN_MS = 5_000;
 
 export const NEW_DAY_TEXT = "Date changed to new day";
+export const ADD_CUSTOMER = "Add customer";
+export const NO_CUSTOMERS_TEXT = "No customers yet: add your first one.";
 
 const useStyles = makeStyles({
   page: {
@@ -76,6 +79,30 @@ const useStyles = makeStyles({
   },
   oneColumn: { gridTemplateColumns: "minmax(0, 1fr)" },
   empty: { color: tokens.colorNeutralForeground3 },
+  addCustomer: {
+    minHeight: "132px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "6px",
+    padding: "16px",
+    border: `${tokens.strokeWidthThin} dashed ${tokens.colorNeutralStroke1}`,
+    borderRadius: tokens.borderRadiusLarge,
+    backgroundColor: "transparent",
+    color: tokens.colorNeutralForeground2,
+    fontFamily: "inherit",
+    fontSize: tokens.fontSizeBase300,
+    cursor: "pointer",
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+      color: tokens.colorNeutralForeground1,
+    },
+    ":focus-visible": {
+      outline: `2px solid ${tokens.colorStrokeFocus2}`,
+      outlineOffset: "2px",
+    },
+  },
 });
 
 export function TimePage() {
@@ -124,27 +151,34 @@ export function TimePage() {
           <MessageBarBody>{errorMessage(time.error)}</MessageBarBody>
         </MessageBar>
       );
-  } else if (time.data.customers.length === 0) {
-    body = (
-      <Text className={styles.empty}>
-        No customers yet: add one under Data Input → Customers.
-      </Text>
-    );
   } else {
     const { customers } = time.data;
     body = (
       <FormHost>
         {(openForm) => (
-          <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
-            {customers.map((customer) => (
-              <CustomerCard
-                key={customer.id}
-                customer={customer}
-                showBonus={showBonus}
-                onOpenForm={openForm}
-              />
-            ))}
-          </div>
+          <>
+            {customers.length === 0 && (
+              <Text className={styles.empty}>{NO_CUSTOMERS_TEXT}</Text>
+            )}
+            <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
+              {customers.map((customer) => (
+                <CustomerCard
+                  key={customer.id}
+                  customer={customer}
+                  showBonus={showBonus}
+                  onOpenForm={openForm}
+                />
+              ))}
+              <button
+                type="button"
+                className={styles.addCustomer}
+                onClick={() => openForm({ kind: "customer" })}
+              >
+                <Icon name="plus" size={24} />
+                {ADD_CUSTOMER}
+              </button>
+            </div>
+          </>
         )}
       </FormHost>
     );

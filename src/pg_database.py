@@ -30,6 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from psycopg import errors as pg_errors
 from psycopg.pq import TransactionStatus
 from psycopg.types.numeric import FloatLoader
 
@@ -176,6 +177,65 @@ class CustomerInfo:
     enabled: bool
 
 
+@dataclass(frozen=True)
+class RatePeriod:
+    """One period of a customer's hourly rate: from a day until the next
+    change, valid_to its last day (None: still in force)."""
+
+    valid_from: date
+    valid_to: date | None
+    wage: int
+
+
+@dataclass(frozen=True)
+class CustomerDetails:
+    """A customer as the new front end's customer form shows it (spec
+    next-ui-build-2, ticket 04): its settings, its tracker and its rate
+    periods, oldest first."""
+
+    customer_id: int
+    customer_name: str
+    enabled: bool
+    color: str | None
+    """The colour as stored, or None."""
+    expected_work_pct: float | None
+    currency: str
+    tracker_name: str | None
+    tracker_project: str | None
+    extra_tracker_projects: tuple[str, ...]
+    """The tracker projects linked beyond the main one."""
+    rates: tuple[RatePeriod, ...]
+
+
+@dataclass(frozen=True)
+class ChangedCustomer:
+    """What change_customer did: the customer as it is then, and whether the
+    change touched what the user's tracker connection is made of."""
+
+    customer: CustomerDetails
+    tracker_changed: bool
+
+
+@dataclass(frozen=True)
+class TrackerInfo:
+    """One of the user's trackers: its name and type (devops, jira, demo)."""
+
+    tracker_name: str
+    integration_type: str
+
+
+@dataclass(frozen=True)
+class TrackerUse:
+    """A tracker and what the user's enabled customers on it use: their
+    names (a ready engine lists projects per customer) and their tracker
+    projects, main and more, by name."""
+
+    tracker_name: str
+    integration_type: str
+    customers: tuple[str, ...]
+    projects: tuple[str, ...]
+
+
 class TimerConflict(ValueError):
     """start_timer or stop_timer refused: start_timer when the project has a
     running timer or it (or its customer) is disabled, stop_timer when no
@@ -199,6 +259,16 @@ class DisableConflict(ValueError):
     the project, or on one of the customer's projects (decision 33)."""
 
 
+class CustomerConflict(ValueError):
+    """add_customer or change_customer refused the name: another customer of
+    the user's has it, enabled or not (decision 32)."""
+
+
+class InvalidCustomer(ValueError):
+    """add_customer or change_customer refused a value: a tracker the user
+    does not have, or a negative rate."""
+
+
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 
@@ -206,6 +276,33 @@ MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same c
 def _timer_runs_text(project_name: str) -> str:
     """Why a disable was refused: the timer running on `project_name`."""
     return f"A timer runs on {project_name}. Stop it first."
+
+
+def _customer_exists_text(name: str, enabled: bool) -> str:
+    """Why add_customer refused `name` (decision 32): an enabled customer's
+    rate changes through Update customer, a disabled one is enabled again."""
+    if enabled:
+        return f"{name} already exists. To change its rate, use Update customer in its menu."
+    return f"{name} is disabled. Enable it again instead of adding it."
+
+
+def _customer_taken_text(name: str, enabled: bool) -> str:
+    """Why change_customer refused `name`: another customer has it."""
+    return f"Another customer is named {name}." if enabled else \
+        f"A disabled customer is named {name}."
+
+
+def _tracker_project(value) -> str | None:
+    """A tracker project as stored: spaces around it dropped, None for none."""
+    text = str(value or "").strip()
+    return text or None
+
+
+def _extra_projects(values, main: str | None) -> list[str]:
+    """More tracker projects as stored: each once, in order, without blanks
+    and without the main one (as update_customer keeps them)."""
+    extras = (str(p).strip() for p in values or () if p and str(p).strip())
+    return list(dict.fromkeys(p for p in extras if p != main))
 
 
 def _code_only(query: str) -> str:
@@ -1130,6 +1227,170 @@ class PgDatabase:
             self.log_engine.info(f"Disabled customer {customer_name}")
             return CustomerInfo(int(customer_id), customer_name, enabled=False)
 
+    # The new front end's customer form (spec next-ui-build-2, ticket 04;
+    # decisions 31 and 32): by key and typed (C5), so NiceGUI keeps
+    # insert_customer, update_customer and enable_customer as they are. The
+    # currency never changes here: a new customer is in SEK, as
+    # insert_customer makes one.
+
+    def get_customer_list(self) -> list[CustomerInfo]:
+        """Every customer, enabled or not, in the Time Tracker's order: the
+        names the customer form checks as you type."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select c.key_customer, c.customer_name, c.is_enabled from customers c "
+                f"order by {_CUSTOMER_ORDER}").fetchall()
+        return [CustomerInfo(int(key), name, bool(enabled)) for key, name, enabled in rows]
+
+    @staticmethod
+    def _customer_details(conn, customer_id: int) -> CustomerDetails | None:
+        """The customer with its tracker and rate periods, or None."""
+        row = conn.execute(
+            "select c.key_customer, c.customer_name, c.is_enabled, c.color, "
+            "c.expected_work_pct, c.currency, t.tracker_name, c.tracker_project, "
+            "c.extra_tracker_projects "
+            "from customers c left join trackers t on t.key_tracker = c.fk_tracker "
+            "where c.key_customer = %s", (int(customer_id),)).fetchone()
+        if row is None:
+            return None
+        key, name, enabled, color, expected, currency, tracker, project, extras = row
+        rates = conn.execute("select valid_from, valid_to, wage from customer_wages "
+                             "where fk_customer = %s order by valid_from", (key,)).fetchall()
+        return CustomerDetails(
+            customer_id=int(key), customer_name=name, enabled=bool(enabled),
+            color=color or None,
+            expected_work_pct=None if expected is None else float(expected),
+            currency=currency, tracker_name=tracker, tracker_project=project or None,
+            extra_tracker_projects=tuple(extras or ()),
+            rates=tuple(RatePeriod(f, t, int(w)) for f, t, w in rates))
+
+    def get_customer_details(self, customer_id: int) -> CustomerDetails:
+        """The customer form's customer: its settings, tracker and rate
+        periods. LookupError when the user has no such customer."""
+        with self._tx() as conn:
+            details = self._customer_details(conn, customer_id)
+        if details is None:
+            raise LookupError(f"No customer {customer_id}")
+        return details
+
+    def _tracker_of(self, conn, tracker_name: str | None):
+        """The key of the user's tracker `tracker_name` (None for none), or
+        InvalidCustomer when they have no tracker of that name."""
+        if tracker_name is None:
+            return None
+        key = self._one(conn, "select key_tracker from trackers where tracker_name = %s",
+                        (tracker_name,))
+        if key is None:
+            raise InvalidCustomer(f"No tracker named {tracker_name}")
+        return key
+
+    def add_customer(self, customer_name: str, wage: int, valid_from,
+                     color: str | None = None, expected_work_pct: float | None = None,
+                     tracker_name: str | None = None,
+                     tracker_project: str | None = None,
+                     extra_tracker_projects: list[str] | None = None) -> CustomerDetails:
+        """A new customer in SEK with its first hourly rate `wage` from
+        `valid_from`, its colour, expected work % and tracker (its tracker
+        project and more tracker projects only with a tracker, the more ones
+        each once and without the main one), and the customer as it is then.
+
+        Any name a customer of the user's has is refused with
+        CustomerConflict (decision 32): an enabled one's says "X already
+        exists. To change its rate, use Update customer in its menu." (where
+        insert_customer would have changed its rate), a disabled one's that it
+        is disabled (enable_customer_again brings it back). InvalidCustomer
+        for a tracker the user does not have or a negative rate."""
+        wage = int(wage)
+        if wage < 0:
+            raise InvalidCustomer("An hourly rate can't be negative")
+        start = date.fromisoformat(str(valid_from)[:10])
+        try:
+            with self._tx() as conn:
+                taken = conn.execute("select is_enabled from customers where customer_name = %s",
+                                     (customer_name,)).fetchone()
+                if taken is not None:
+                    raise CustomerConflict(_customer_exists_text(customer_name, bool(taken[0])))
+                tracker = self._tracker_of(conn, tracker_name)
+                main = _tracker_project(tracker_project) if tracker is not None else None
+                extras = (_extra_projects(extra_tracker_projects or [], main)
+                          if tracker is not None else [])
+                key = self._one(
+                    conn,
+                    "insert into customers (customer_name, currency, color, fk_tracker, "
+                    "tracker_project, extra_tracker_projects, expected_work_pct) "
+                    "values (%s, 'SEK', %s, %s, %s, %s, %s) returning key_customer",
+                    (customer_name, color or None, tracker, main, extras, expected_work_pct))
+                conn.execute("insert into customer_wages (fk_customer, wage, valid_from) "
+                             "values (%s, %s, %s)", (key, wage, start))
+                details = self._customer_details(conn, key)
+        except pg_errors.UniqueViolation:
+            # Another request added the name a moment before: refused as if it had come first.
+            raise CustomerConflict(_customer_exists_text(customer_name, True)) from None
+        self.log_engine.info(f"Added customer {customer_name}")
+        return details
+
+    def change_customer(self, customer_id: int, customer_name: str, color: str | None,
+                        expected_work_pct: float | None, tracker_name: str | None,
+                        tracker_project: str | None,
+                        extra_tracker_projects: list[str]) -> ChangedCustomer:
+        """The customer renamed and its colour, expected work %, tracker,
+        tracker project and more tracker projects set, None clearing each (as
+        update_customer's "" does; its None leaves a setting as it is). The
+        currency and the rates stay as they are. The more tracker projects are
+        kept each once, without the main one.
+
+        `tracker_changed` says the change touched the user's tracker
+        connection: a customer with a tracker, before or after, whose tracker,
+        tracker project or more tracker projects changed, or which was renamed
+        (the connections are per customer name). CustomerConflict when another
+        customer, enabled or not, has the name; InvalidCustomer for a tracker
+        the user does not have; LookupError when the user has no such
+        customer. Its row is locked first."""
+        main = _tracker_project(tracker_project)
+        extras = _extra_projects(extra_tracker_projects, main)
+        with self._tx() as conn:
+            old = conn.execute(
+                "select customer_name, fk_tracker, tracker_project, extra_tracker_projects "
+                "from customers where key_customer = %s for update",
+                (int(customer_id),)).fetchone()
+            if old is None:
+                raise LookupError(f"No customer {customer_id}")
+            taken = conn.execute(
+                "select is_enabled from customers "
+                "where customer_name = %s and key_customer <> %s",
+                (customer_name, int(customer_id))).fetchone()
+            if taken is not None:
+                raise CustomerConflict(_customer_taken_text(customer_name, bool(taken[0])))
+            tracker = self._tracker_of(conn, tracker_name)
+            conn.execute(
+                "update customers set customer_name = %s, color = %s, expected_work_pct = %s, "
+                "fk_tracker = %s, tracker_project = %s, extra_tracker_projects = %s "
+                "where key_customer = %s",
+                (customer_name, color or None, expected_work_pct, tracker, main, extras,
+                 int(customer_id)))
+            details = self._customer_details(conn, customer_id)
+        old_name, old_tracker, old_main, old_extras = old
+        on_a_tracker = old_tracker is not None or tracker is not None
+        tracker_changed = on_a_tracker and (
+            (old_tracker, old_main, list(old_extras or ())) != (tracker, main, extras)
+            or old_name != customer_name)
+        self.log_engine.info(f"Updated customer {customer_name}")
+        return ChangedCustomer(details, tracker_changed)
+
+    def enable_customer_again(self, customer_id: int) -> CustomerInfo:
+        """The disabled customer back on the Time Tracker, with its projects,
+        settings and rates as they were (decision 32: no rate change), and as
+        it is then; an enabled one stays as it is. LookupError when the user
+        has no such customer."""
+        with self._tx() as conn:
+            name = self._one(conn, "update customers set is_enabled = true "
+                                   "where key_customer = %s returning customer_name",
+                             (int(customer_id),))
+        if name is None:
+            raise LookupError(f"No customer {customer_id}")
+        self.log_engine.info(f"Enabled customer {name} again")
+        return CustomerInfo(int(customer_id), name, enabled=True)
+
     # ── bonuses ─────────────────────────────────────────────────────────────
 
     def insert_bonus(self, start_date: str, bonus_percent: int) -> None:
@@ -1644,6 +1905,36 @@ class PgDatabase:
             where c.is_enabled and coalesce(t.pat_token, '') != '' and coalesce(t.org_url, '') != ''
             order by {_CUSTOMER_ORDER}
             """)
+
+    # The new front end's customer form (spec next-ui-build-2, ticket 04):
+    # typed (C5), and never a token.
+
+    def get_tracker_list(self) -> list[TrackerInfo]:
+        """Every tracker of the user's, by name, with its type: the customer
+        form's Tracker choices."""
+        with self._tx() as conn:
+            rows = conn.execute("select tracker_name, integration_type from trackers "
+                                'order by tracker_name collate "C"').fetchall()
+        return [TrackerInfo(name, kind) for name, kind in rows]
+
+    def get_tracker_use(self, tracker_name: str) -> TrackerUse:
+        """The tracker, its enabled customers in the Time Tracker's order,
+        and the tracker projects they use, main and more, each once by name:
+        what the customer form offers when no connection lists the tracker's
+        projects (decision 31). LookupError when the user has no tracker of
+        that name."""
+        with self._tx() as conn:
+            tracker = conn.execute("select key_tracker, integration_type from trackers "
+                                   "where tracker_name = %s", (tracker_name,)).fetchone()
+            if tracker is None:
+                raise LookupError(f"No tracker {tracker_name}")
+            rows = conn.execute(
+                "select c.customer_name, c.tracker_project, c.extra_tracker_projects "
+                "from customers c where c.fk_tracker = %s and c.is_enabled "
+                f"order by {_CUSTOMER_ORDER}", (tracker[0],)).fetchall()
+        projects = {p for _, main, extras in rows for p in (main, *(extras or ())) if p}
+        return TrackerUse(tracker_name, tracker[1], tuple(name for name, _, _ in rows),
+                          tuple(sorted(projects)))
 
     # ── reports ─────────────────────────────────────────────────────────────
     # Entries count on the (local) day they start; a running timer counts its

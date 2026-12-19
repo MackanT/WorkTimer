@@ -10,6 +10,7 @@
  */
 import { useCallback, useState, type ReactNode } from "react";
 import type { components } from "../api/schema";
+import { CustomerForm } from "./CustomerForm";
 import { ProjectForm } from "./ProjectForm";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
@@ -18,7 +19,9 @@ type TimeProject = components["schemas"]["TimeProject"];
 /** A form and the item it is for. */
 export type FormRequest =
   /** Add project (no project) or Update project, for one of the customer's. */
-  { kind: "project"; customer: TimeCustomer; project?: TimeProject };
+  | { kind: "project"; customer: TimeCustomer; project?: TimeProject }
+  /** Add customer (no customer) or Update customer. */
+  | { kind: "customer"; customer?: TimeCustomer };
 
 export interface OpenFormOptions {
   /** The form open now is where the new one's back arrow returns. */
@@ -64,6 +67,16 @@ export function FormHost({ children }: FormHostProps) {
             key={open.key}
             customer={open.form.customer}
             project={open.form.project}
+            onClose={close}
+            onBack={onBack}
+          />
+        );
+        break;
+      case "customer":
+        shown = (
+          <CustomerForm
+            key={open.key}
+            customer={open.form.customer}
             onClose={close}
             onBack={onBack}
           />

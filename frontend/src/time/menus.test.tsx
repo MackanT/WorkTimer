@@ -109,14 +109,25 @@ describe("a card's menu", () => {
     );
   });
 
+  it("has Update customer first, which opens the customer form for the customer", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<CustomerMenu customer={ACME} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+    expect(await items()).toEqual(["Update customer", "Add project", "Disable customer"]);
+    await user.click(screen.getByRole("menuitem", { name: "Update customer" }));
+
+    expect(openForm).toHaveBeenCalledExactlyOnceWith({ kind: "customer", customer: ACME });
+  });
+
   it("has Add project, which opens the project form for the customer", async () => {
     const user = userEvent.setup();
     const openForm = vi.fn<OpenForm>();
     inTheme(<CustomerMenu customer={ACME} onOpenForm={openForm} />);
 
     await user.click(screen.getByRole("button", { name: "Acme menu" }));
-    expect(await items()).toEqual(["Add project", "Disable customer"]);
-    await user.click(screen.getByRole("menuitem", { name: "Add project" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Add project" }));
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({ kind: "project", customer: ACME });
   });
@@ -141,7 +152,7 @@ describe("a card's menu", () => {
 
     screen.getByRole("button", { name: "Acme menu" }).focus();
     await user.keyboard("{Enter}");
-    expect(await items()).toEqual(["Add project", "Disable customer"]);
+    expect(await items()).toEqual(["Update customer", "Add project", "Disable customer"]);
     screen.getByRole("menuitem", { name: "Add project" }).focus();
     await user.keyboard("{Enter}");
 
