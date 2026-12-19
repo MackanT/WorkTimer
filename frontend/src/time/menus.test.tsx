@@ -72,7 +72,12 @@ describe("a project row's menu", () => {
     inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
 
     await user.click(screen.getByRole("button", { name: "Build menu" }));
-    expect(await items()).toEqual(["Add time entry", "Update project", "Disable project"]);
+    expect(await items()).toEqual([
+      "Add time entry",
+      "Start from past time",
+      "Update project",
+      "Disable project",
+    ]);
     await user.click(screen.getByRole("menuitem", { name: "Add time entry" }));
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({
@@ -94,7 +99,30 @@ describe("a project row's menu", () => {
       part.matches(divider) ? "—" : (part.textContent ?? ""),
     );
 
-    expect(parts).toEqual(["Add time entry", "—", "Update project", "Disable project"]);
+    expect(parts).toEqual([
+      "Add time entry",
+      "Start from past time",
+      "—",
+      "Update project",
+      "Disable project",
+    ]);
+  });
+
+  it("has Start from past time second, which opens its form for the project", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Build menu" }));
+    expect((await items())[1]).toBe("Start from past time");
+    await user.click(screen.getByRole("menuitem", { name: "Start from past time" }));
+
+    expect(openForm).toHaveBeenCalledExactlyOnceWith({
+      kind: "pastStart",
+      customer: ACME,
+      project: BUILD,
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("has Update project, which opens the project form for the project", async () => {

@@ -375,10 +375,12 @@ export interface paths {
         put?: never;
         /**
          * Start Timer
-         * @description Start the project's timer, now or at the device's time, and answer it
-         *     with its state. 422 {"detail": "device_time is in the future"} when the
-         *     device's time is more than 2 minutes ahead. With a request id, a repeat
-         *     within 24 hours gets the first answer and starts nothing.
+         * @description Start the project's timer, now, at start_time (the user's clock) or at
+         *     the device's time, and answer it with its state. 422 {"detail": ...} when
+         *     the device's time is more than 2 minutes ahead ("device_time is in the
+         *     future"), and when start_time is ("The start is in the future"). With a
+         *     request id, a repeat within 24 hours gets the first answer and starts
+         *     nothing.
          */
         post: operations["start_timer"];
         delete?: never;
@@ -1122,7 +1124,7 @@ export interface components {
         StartTimer: {
             /**
              * Device Time
-             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it, the timer starts now
+             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it and start_time, the timer starts now
              */
             device_time?: string | null;
             /** Project Id */
@@ -1132,6 +1134,11 @@ export interface components {
              * @description An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+            /**
+             * Start Time
+             * @description Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer starts then, whatever device_time says. Not more than 2 minutes ahead of now
+             */
+            start_time?: string | null;
         };
         /**
          * StopProjects

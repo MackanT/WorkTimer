@@ -57,6 +57,7 @@ import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
+import { todayIn } from "../time/clock";
 import { isPickedDay } from "../time/format";
 import { useRequestId } from "../timers/useTimers";
 import { FormDrawer, type Confirmation } from "./FormDrawer";
@@ -137,23 +138,6 @@ interface Values {
 const CUSTOMERS_KEY = ["customers"] as const;
 function customerKey(id: number) {
   return ["customer", id] as const;
-}
-
-/** Today in `zone` (an IANA name), YYYY-MM-DD; "" while it is not known. */
-function todayIn(zone: string | undefined): string {
-  if (!zone) return "";
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: zone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(new Date());
-    const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-    return `${part("year")}-${part("month")}-${part("day")}`;
-  } catch {
-    return ""; // a zone this browser does not know: the date is picked by hand
-  }
 }
 
 /** Expected work: none (empty), a percentage from 0 to 100, or not one. */

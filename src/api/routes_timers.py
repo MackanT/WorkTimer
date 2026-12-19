@@ -10,8 +10,11 @@ remembers them, as NiceGUI does.
 POST /api/timers/start starts a project's timer through the data layer's
 start_timer, which starts only: a project whose timer runs gets 409. It
 starts now, or at the device's time when one is given (spec B6: not more than
-2 minutes in the future, else 422). A request id makes a repeat count once
-(src/api/requests.py).
+2 minutes in the future, else 422). Start from past time (spec next-ui-build-2,
+ticket 07; decision 34) sends start_time, on the user's clock (C4): the timer
+starts then, whatever device_time says (as end_time does for a stop), and a
+start_time more than 2 minutes ahead of now is a 422 too. A request id makes
+a repeat count once (src/api/requests.py).
 
 The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
 timer can be logged under when it stops (its customer's), POST
@@ -63,8 +66,10 @@ from .routes_tracker import store_comment
 NO_SUCH_PROJECT = "No such project"
 NOT_RUNNING = "No timer is running on this project"
 IN_THE_FUTURE = "device_time is in the future"
+START_IN_THE_FUTURE = "The start is in the future"
 DEVICE_CLOCK_AHEAD = timedelta(minutes=2)
-"""How far ahead of the server a device's clock may be (spec B6)."""
+"""How far ahead of the server a device's clock may be (spec B6), and a start
+from past time (decision 34)."""
 
 REQUESTS = RequestIds()
 """The timer requests' ids (start, stop, discard), each user's, kept for 24 hours."""
@@ -92,15 +97,22 @@ async def running_timers(user: CurrentUser) -> RunningTimers:
     },
 )
 async def start_timer(user: CurrentUser, body: StartTimer) -> JSONResponse:
-    """Start the project's timer, now or at the device's time, and answer it
-    with its state. 422 {"detail": "device_time is in the future"} when the
-    device's time is more than 2 minutes ahead. With a request id, a repeat
-    within 24 hours gets the first answer and starts nothing."""
+    """Start the project's timer, now, at start_time (the user's clock) or at
+    the device's time, and answer it with its state. 422 {"detail": ...} when
+    the device's time is more than 2 minutes ahead ("device_time is in the
+    future"), and when start_time is ("The start is in the future"). With a
+    request id, a repeat within 24 hours gets the first answer and starts
+    nothing."""
 
     async def start() -> Answer:
-        started_at = body.device_time
-        if started_at is not None and started_at - clock.now_utc() > DEVICE_CLOCK_AHEAD:
+        if body.device_time is not None and \
+                body.device_time - clock.now_utc() > DEVICE_CLOCK_AHEAD:
             return Answer(422, {"detail": IN_THE_FUTURE})
+        started_at = body.device_time
+        if body.start_time is not None:  # Start from past time, on the user's clock
+            started_at = body.start_time.replace(tzinfo=await user.timezone())
+            if started_at - clock.now_utc() > DEVICE_CLOCK_AHEAD:
+                return Answer(422, {"detail": START_IN_THE_FUTURE})
         try:
             row = await user.call("start_timer", body.project_id, started_at)
         except LookupError:

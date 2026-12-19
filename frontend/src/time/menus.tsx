@@ -10,7 +10,7 @@
  * project, Disable project; the customer's: Update customer, Add project,
  * Disable customer. Ticket 02 has Update project and Add project, ticket 03
  * Disable project and Disable customer, ticket 04 Update customer, ticket 06
- * Add time entry and the divider.
+ * Add time entry and the divider, ticket 07 Start from past time.
  */
 import {
   makeStyles,
@@ -34,6 +34,7 @@ type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
 
 export const ADD_TIME_ENTRY = "Add time entry";
+export const START_FROM_PAST_TIME = "Start from past time";
 export const UPDATE_PROJECT = "Update project";
 export const ADD_PROJECT = "Add project";
 export const UPDATE_CUSTOMER = "Update customer";
@@ -97,6 +98,12 @@ export function ProjectMenu({ customer, project, onOpenForm }: ProjectMenuProps)
               onClick={() => onOpenForm({ kind: "entry", customer, project })}
             >
               {ADD_TIME_ENTRY}
+            </MenuItem>
+            <MenuItem
+              icon={<Icon name="history" size={18} />}
+              onClick={() => onOpenForm({ kind: "pastStart", customer, project })}
+            >
+              {START_FROM_PAST_TIME}
             </MenuItem>
             <MenuDivider />
             <MenuItem

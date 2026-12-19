@@ -12,6 +12,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import type { components } from "../api/schema";
 import { CustomerForm } from "./CustomerForm";
 import { EntryForm } from "./EntryForm";
+import { PastStartForm } from "./PastStartForm";
 import { ProjectForm } from "./ProjectForm";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
@@ -24,7 +25,9 @@ export type FormRequest =
   /** Add customer (no customer) or Update customer. */
   | { kind: "customer"; customer?: TimeCustomer }
   /** Add time entry, to one of the customer's projects. */
-  | { kind: "entry"; customer: TimeCustomer; project: TimeProject };
+  | { kind: "entry"; customer: TimeCustomer; project: TimeProject }
+  /** Start from past time, on one of the customer's projects. */
+  | { kind: "pastStart"; customer: TimeCustomer; project: TimeProject };
 
 export interface OpenFormOptions {
   /** The form open now is where the new one's back arrow returns. */
@@ -88,6 +91,17 @@ export function FormHost({ children }: FormHostProps) {
       case "entry":
         shown = (
           <EntryForm
+            key={open.key}
+            customer={open.form.customer}
+            project={open.form.project}
+            onClose={close}
+            onBack={onBack}
+          />
+        );
+        break;
+      case "pastStart":
+        shown = (
+          <PastStartForm
             key={open.key}
             customer={open.form.customer}
             project={open.form.project}

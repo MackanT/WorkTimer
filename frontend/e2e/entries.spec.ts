@@ -7,12 +7,19 @@
  * item. An end before the start is refused before saving, and the form fits
  * a phone.
  *
+ * Start from past time (ticket 07): the row's ⋮ menu opens its form at now on
+ * the user's clock; started an hour ago, the row is ticked and the rail's
+ * timer shows the hour it has run; while it runs the form refuses another.
+ *
  * The specs share one seeded database: the entries added here are on
  * Solberga Energi's Admin and Demo Webshop's Checkout, whose hours the other
- * specs compare only before and after their own changes.
+ * specs compare only before and after their own changes. The timer started
+ * here is discarded again.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { noUpdateBadge, timeView } from "./global-setup";
+import { discardRunningTimers, noUpdateBadge, timeView } from "./global-setup";
+
+const HOUR_MS = 3_600_000;
 
 test.beforeEach(async ({ page }) => {
   await noUpdateBadge(page);
@@ -31,8 +38,12 @@ function projectRow(page: Page, customer: string, project: string) {
 }
 
 /** A notification (the shell's toasts are list items named by their text). */
-function notification(page: Page, text: string) {
+function notification(page: Page, text: string | RegExp) {
   return page.getByRole("listitem", { name: text });
+}
+
+function railTimers(page: Page) {
+  return page.getByRole("navigation", { name: "Main" }).getByRole("list", { name: "Running timers" });
 }
 
 /** The row's ⋮ menu → Add time entry: the drawer. */
@@ -46,20 +57,28 @@ async function openEntryForm(page: Page, customer: string, project: string) {
   return drawer;
 }
 
-/** Today on the user's clock (the zone /api/me gives), YYYY-MM-DD. */
-async function today(request: APIRequestContext): Promise<string> {
+/** A moment on the user's clock (the zone /api/me gives): its day and HH:MM. */
+async function userClock(request: APIRequestContext, instant: Date) {
   const { timezone } = (await (await request.get("/api/me")).json()) as { timezone: string };
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
+      hourCycle: "h23",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
     })
-      .formatToParts(new Date())
+      .formatToParts(instant)
       .map((part) => [part.type, part.value]),
   );
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+}
+
+/** Today on the user's clock, YYYY-MM-DD. */
+async function today(request: APIRequestContext): Promise<string> {
+  return (await userClock(request, new Date())).day;
 }
 
 /** A project's hours today, as GET /api/time answers them. */
@@ -186,4 +205,63 @@ test("the entry form fits a phone", async ({ page }) => {
   await expect(drawer.getByRole("button", { name: "Add", exact: true })).toBeInViewport();
   await drawer.getByRole("button", { name: "Cancel" }).click();
   await expect(drawer).toBeHidden();
+});
+
+/** The row's ⋮ menu → Start from past time: the drawer. */
+async function openPastStartForm(page: Page, customer: string, project: string) {
+  const row = projectRow(page, customer, project);
+  await row.getByRole("button", { name: `${project} menu` }).click();
+  await page.getByRole("menuitem", { name: "Start from past time" }).click();
+  const drawer = page.getByRole("dialog", { name: "Start from past time" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText(`${project} – ${customer}`);
+  return drawer;
+}
+
+test("Start from past time starts the timer an hour ago, and the rail shows its time", async ({
+  page,
+  request,
+}) => {
+  await discardRunningTimers(request);
+  try {
+    await openTimeTracker(page);
+    const row = projectRow(page, "Solberga Energi", "Admin");
+    await expect(row.getByRole("checkbox", { name: "Start timer: Admin" })).not.toBeChecked();
+
+    const drawer = await openPastStartForm(page, "Solberga Energi", "Admin");
+    // At first now, on the user's clock.
+    const now = await userClock(request, new Date());
+    await expect(drawer.getByLabel("Date", { exact: true })).toHaveValue(now.day);
+    const hourAgo = await userClock(request, new Date(Date.now() - HOUR_MS));
+    await drawer.getByLabel("Date", { exact: true }).fill(hourAgo.day);
+    await drawer.getByLabel("Time", { exact: true }).fill(hourAgo.time);
+
+    const sent = page.waitForRequest("**/api/timers/start");
+    await drawer.getByRole("button", { name: "Start", exact: true }).click();
+
+    expect((await sent).postDataJSON()).toMatchObject({
+      start_time: `${hourAgo.day}T${hourAgo.time}`,
+    });
+    await expect(notification(page, /^Timer started on Admin from \d\d:\d\d/)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    await expect(row.getByRole("checkbox", { name: "Timer running: Admin" })).toBeChecked();
+    // It ticks from its real start: an hour (and the seconds of that minute) ago.
+    const inRail = railTimers(page)
+      .getByRole("listitem")
+      .filter({ hasText: "Solberga Energi / Admin" })
+      .getByRole("timer");
+    await expect(inRail).toHaveText(/^1:0[01]:\d\d$/);
+    await expect(row.getByRole("timer")).toHaveText(/^1:0[01]:\d\d$/);
+
+    // While it runs, the form refuses another start.
+    const again = await openPastStartForm(page, "Solberga Energi", "Admin");
+    await expect(again.getByRole("alert")).toHaveText(
+      "A timer already runs on Admin. Stop it first.",
+    );
+    await expect(again.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+    await again.getByRole("button", { name: "Cancel" }).click();
+    await expect(again).toBeHidden();
+  } finally {
+    await discardRunningTimers(request);
+  }
 });

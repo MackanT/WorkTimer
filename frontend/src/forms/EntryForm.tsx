@@ -37,17 +37,19 @@ import {
   Textarea,
   tokens,
 } from "@fluentui/react-components";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
-import { isSignedOut, SignedOutError } from "../api/session";
+import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
+import { HOUR_MS, instantOf, wallClockAt } from "../time/clock";
 import { formatHours } from "../time/format";
 import { COMMENT_PLACEHOLDER } from "../timers/StopDialog";
-import { TrackerSection, type Tracker } from "../timers/TrackerSection";
+import { TrackerSection } from "../timers/TrackerSection";
 import { useRequestId } from "../timers/useTimers";
+import { useTracker } from "../timers/useTracker";
 import { FormDrawer } from "./FormDrawer";
 import { NOT_A_NUMBER } from "./ProjectForm";
 
@@ -61,13 +63,6 @@ export const PICK_TIMES_TEXT = "Pick a start and an end.";
 export const LATER_DAY_TEXT = "ends the next day or later";
 export const WORK_ITEM_LABEL = "Work item";
 export const WORK_ITEM_PLACEHOLDER = "Optional, e.g. 4812";
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-/** While the user's first sync with the tracker runs, its options load again this often. */
-const TRACKER_SYNC_POLL_MS = 5_000;
 
 const useStyles = makeStyles({
   form: {
@@ -96,80 +91,6 @@ const useStyles = makeStyles({
   invalid: { color: tokens.colorPaletteRedForeground1 },
   workItemInput: { width: "170px" },
 });
-
-// ── Time on the user's clock ────────────────────────────────────────────────
-
-/** A moment on the user's clock: its day (YYYY-MM-DD) and its time (HH:MM). */
-interface WallClock {
-  date: string;
-  time: string;
-}
-
-const clocks = new Map<string, Intl.DateTimeFormat | null>();
-
-/** The clock of `zone` (an IANA name); null for a zone this browser does not know. */
-function clockOf(zone: string): Intl.DateTimeFormat | null {
-  let format = clocks.get(zone);
-  if (format === undefined) {
-    try {
-      format = new Intl.DateTimeFormat("en-US", {
-        timeZone: zone,
-        hourCycle: "h23",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      format = null;
-    }
-    clocks.set(zone, format);
-  }
-  return format;
-}
-
-/** The day and time at `instant` (ms) on the clock of `zone`; undefined for a zone not known. */
-function wallClockAt(instant: number, zone: string): WallClock | undefined {
-  const format = clockOf(zone);
-  if (!format) return undefined;
-  const parts: Record<string, string> = {};
-  for (const part of format.formatToParts(new Date(instant))) parts[part.type] = part.value;
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    time: `${parts.hour}:${parts.minute}`,
-  };
-}
-
-/** A day and a time read as if on UTC's clock (ms); NaN for one not complete. */
-function asUtc({ date, time }: WallClock): number {
-  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  const clock = /^(\d{2}):(\d{2})/.exec(time);
-  if (!day || !clock) return NaN;
-  return Date.UTC(+day[1], +day[2] - 1, +day[3], +clock[1], +clock[2]);
-}
-
-/** How far the clock of `zone` is ahead of UTC at `instant`, in ms (0 for a zone not known). */
-function offsetAt(instant: number, zone: string): number {
-  const wall = wallClockAt(instant, zone);
-  const minute = Math.floor(instant / MINUTE_MS) * MINUTE_MS;
-  return wall ? asUtc(wall) - minute : 0;
-}
-
-/**
- * The instant (ms) a day and a time on the clock of `zone` stand for, as the
- * server reads them (Python's zoneinfo, fold 0): in the hour a clock change
- * repeats, its first time; in the hour one skips, with the offset before the
- * change. NaN for a day or time not complete.
- */
-function instantOf(wall: WallClock, zone: string): number {
-  const utc = asUtc(wall);
-  if (Number.isNaN(utc)) return NaN;
-  const before = utc - offsetAt(utc - DAY_MS, zone);
-  const after = utc - offsetAt(utc + DAY_MS, zone);
-  const real = [before, after].filter((instant) => instant + offsetAt(instant, zone) === utc);
-  return real.length ? Math.min(...real) : before;
-}
 
 // ── The times and the comment ───────────────────────────────────────────────
 
@@ -285,62 +206,6 @@ function parseWorkItem(text: string): number | null | "bad" {
   return id >= 1 && Number.isSafeInteger(id) ? id : "bad";
 }
 
-interface EntryTracker {
-  /** The tracker section's choice; its options are undefined without a connected tracker. */
-  tracker: Tracker;
-  /** What the tracker offers is known (or could not be asked): Add may go. */
-  known: boolean;
-  /** The project's default work item: the Work item field's at first. */
-  defaultId: number | null;
-  /** Something in the section was changed. */
-  changed: boolean;
-}
-
-/**
- * The tracker section's options for an entry on the project (GET
- * /api/tracker/options), and the choice made, as the stop dialog keeps it:
- * the work item chosen, or else the default one the server preselects;
- * "Store to tracker" never on without a work item, else on at first only when
- * the server preselected one.
- */
-function useEntryTracker(projectId: number): EntryTracker {
-  const [project, setProject] = useState<string | null>(null);
-  // undefined: not changed in the form, the server's choice holds
-  const [picked, setPicked] = useState<number | null | undefined>(undefined);
-  const [store, setStore] = useState<boolean | undefined>(undefined);
-  const query = useQuery({
-    queryKey: ["tracker-options", projectId, project],
-    queryFn: ({ signal }) =>
-      api.get("/api/tracker/options", {
-        query: { project_id: projectId, tracker_project: project },
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-    refetchInterval: (q) =>
-      q.state.data?.syncing && !isSignedOut() ? TRACKER_SYNC_POLL_MS : false,
-  });
-  const options = query.data?.available ? query.data : undefined;
-  const listed = (id: number | null) =>
-    id !== null && (options?.items ?? []).some((item) => item.id === id);
-  const workItemId =
-    picked === undefined ? (options?.selected_id ?? null) : listed(picked) ? picked : null;
-  const preselected = options !== undefined && options.selected_id !== null;
-  return {
-    tracker: {
-      options,
-      project: project ?? options?.project ?? null,
-      workItemId,
-      store: workItemId !== null && (store ?? preselected),
-      setProject,
-      pick: setPicked,
-      setStore,
-    },
-    known: query.data !== undefined || query.isError,
-    defaultId: query.data?.default_id ?? null,
-    changed: project !== null || picked !== undefined || store !== undefined,
-  };
-}
-
 // ── Saving ──────────────────────────────────────────────────────────────────
 
 /** What Add sends: the form's values. */
@@ -408,7 +273,7 @@ export function EntryForm({ customer, project, onClose, onBack }: EntryFormProps
   const [workItemEdited, setWorkItem] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
 
-  const entryTracker = useEntryTracker(project.id);
+  const entryTracker = useTracker(project.id);
   const { tracker } = entryTracker;
   const add = useAddEntry();
   const busy = add.isPending;

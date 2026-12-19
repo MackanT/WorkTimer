@@ -127,10 +127,14 @@ class StartTimer(BaseModel):
     """Start a project's timer (POST /api/timers/start)."""
 
     project_id: int
+    start_time: NaiveDatetime | None = Field(
+        None, description="Start from past time: the start on the user's clock, without an "
+                          "offset: YYYY-MM-DDTHH:MM[:SS]. The timer starts then, whatever "
+                          "device_time says. Not more than 2 minutes ahead of now")
     device_time: AwareDatetime | None = Field(
         None, description="When the start happened on the device, ISO 8601 with its offset: "
                           "the timer starts then. Not more than 2 minutes ahead of the "
-                          "server. Without it, the timer starts now")
+                          "server. Without it and start_time, the timer starts now")
     request_id: str | None = Field(
         None, min_length=1, max_length=100,
         description="An id the device made for this start (crypto.randomUUID()): a repeat "

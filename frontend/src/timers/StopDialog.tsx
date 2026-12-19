@@ -42,22 +42,18 @@ import {
   Textarea,
   tokens,
 } from "@fluentui/react-components";
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
-import { isSignedOut, SignedOutError } from "../api/session";
+import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { AMBER } from "../theme";
-import { TrackerSection, type Tracker } from "./TrackerSection";
+import { wallClockAt, type WallClock } from "../time/clock";
+import { TrackerSection } from "./TrackerSection";
 import { elapsedSince, TIMERS_KEY, useNow, useRequestId, type RunningTimer } from "./useTimers";
+import { useTracker } from "./useTracker";
 
 type RunningTimers = components["schemas"]["RunningTimers"];
 type TimeView = components["schemas"]["TimeView"];
@@ -123,52 +119,6 @@ const useStyles = makeStyles({
 });
 
 // ── Time on the user's clock ────────────────────────────────────────────────
-
-const clocks = new Map<string, Intl.DateTimeFormat | null>();
-
-/** The clock of `zone` (an IANA name); null for a zone this browser does not know. */
-function clockOf(zone: string): Intl.DateTimeFormat | null {
-  let format = clocks.get(zone);
-  if (format === undefined) {
-    try {
-      format = new Intl.DateTimeFormat("en-US", {
-        timeZone: zone,
-        hourCycle: "h23",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      format = null;
-    }
-    clocks.set(zone, format);
-  }
-  return format;
-}
-
-/** A moment on a clock: its day (YYYY-MM-DD) and its time (HH:MM). */
-interface WallClock {
-  date: string;
-  time: string;
-}
-
-/**
- * The day and time at `instant` (ms) on the clock of `zone` (an IANA name):
- * undefined while the zone is not known, and for one this browser does not
- * know. Never this browser's own clock.
- */
-function wallClockAt(instant: number, zone: string | undefined): WallClock | undefined {
-  const format = zone === undefined ? null : clockOf(zone);
-  if (!format) return undefined;
-  const parts: Record<string, string> = {};
-  for (const part of format.formatToParts(new Date(instant))) parts[part.type] = part.value;
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    time: `${parts.hour}:${parts.minute}`,
-  };
-}
 
 /**
  * "Started 11:27", or with its day when that is not today (or today is not
@@ -267,55 +217,6 @@ function useDiscardTimer() {
   });
 }
 
-// ── The tracker section's choice ────────────────────────────────────────────
-
-/** While the user's first sync with the tracker runs, its options load again this often. */
-const TRACKER_SYNC_POLL_MS = 5_000;
-
-/**
- * The tracker section's options for a timer on the project (GET
- * /api/tracker/options), and the choice made: the work item chosen, or else
- * the default one the server preselects (`selected_id`). Another tracker
- * project lists its own items; the item chosen stays when it is one of them.
- *
- * "Store to tracker" is never on without a work item: off (and disabled in
- * the section) while Tracker-ID is empty, whether cleared, being searched or
- * not in another tracker project's list. With an item chosen it is what the
- * user switched it to, else on only when the server preselected an item.
- */
-function useTracker(projectId: number): Tracker {
-  const [project, setProject] = useState<string | null>(null);
-  // undefined: not changed in the dialog, the server's choice holds
-  const [picked, setPicked] = useState<number | null | undefined>(undefined);
-  const [store, setStore] = useState<boolean | undefined>(undefined);
-  const query = useQuery({
-    queryKey: ["tracker-options", projectId, project],
-    queryFn: ({ signal }) =>
-      api.get("/api/tracker/options", {
-        query: { project_id: projectId, tracker_project: project },
-        signal,
-      }),
-    placeholderData: keepPreviousData,
-    refetchInterval: (q) =>
-      q.state.data?.syncing && !isSignedOut() ? TRACKER_SYNC_POLL_MS : false,
-  });
-  const options = query.data?.available ? query.data : undefined;
-  const listed = (id: number | null) =>
-    id !== null && (options?.items ?? []).some((item) => item.id === id);
-  const workItemId =
-    picked === undefined ? (options?.selected_id ?? null) : listed(picked) ? picked : null;
-  const preselected = options !== undefined && options.selected_id !== null;
-  return {
-    options,
-    project: project ?? options?.project ?? null,
-    workItemId,
-    store: workItemId !== null && (store ?? preselected),
-    setProject,
-    pick: setPicked,
-    setStore,
-  };
-}
-
 // ── The dialog ──────────────────────────────────────────────────────────────
 
 export interface StopDialogProps {
@@ -351,7 +252,7 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
   const options = projects.data?.projects ?? [{ id: timer.project_id, name: timer.project_name }];
   const projectName = options.find((p) => p.id === projectId)?.name ?? timer.project_name;
 
-  const tracker = useTracker(timer.project_id);
+  const { tracker } = useTracker(timer.project_id);
   const stop = useStopTimer();
   const discard = useDiscardTimer();
   const busy = stop.isPending || discard.isPending;
