@@ -184,6 +184,12 @@ FRONT_END_KEPT_OUT = [
     "frontend/node_modules/.package-lock.json",
     "frontend/dist/index.html",
     "frontend/dist/assets/index-abc123.js",
+    # npm run e2e's output (ticket 14): Playwright's report, traces, blob reports
+    "frontend/playwright-report/index.html",
+    "frontend/playwright-report/data/3f2a9c.zip",
+    "frontend/test-results/stop-dialog-stops-a-timer-chromium/trace.zip",
+    "frontend/test-results/.last-run.json",
+    "frontend/blob-report/report-1.zip",
 ]
 
 NEEDED_BY_THE_FRONT_END_BUILD = [

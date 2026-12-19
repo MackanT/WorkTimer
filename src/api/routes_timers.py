@@ -17,9 +17,10 @@ The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
 timer can be logged under when it stops (its customer's), POST
 /api/timers/stop stops it through the data layer's stop_timer, which stops
 only: 409 when no timer runs. It stops now, at the dialog's stop time on the
-user's clock, or at the device's time (spec B6: not ahead, not before the
-timer's start, else 422), with a comment and moved to another of the
-customer's projects if asked (any other project: 422). POST
+user's clock (which may lie in the future, spec B17), or at the device's time
+(spec B6: not ahead, else 422); never before the timer's start (422). With a
+comment, and moved to another of the customer's projects if asked (any other
+project: 422). POST
 /api/timers/discard is the dialog's Delete: delete_time_row. Stops and
 discards take request ids as starts do, from the same store.
 
@@ -146,13 +147,16 @@ async def stop_projects(
 async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
     """Stop the project's running timer at now, at end_time (the user's
     clock) or at the device's time, with the comment, and logged under
-    new_project_id when given, and answer the entry. 422 {"detail": ...} when
-    the device's time is more than 2 minutes ahead, when the stop is before
-    the timer's start, and when new_project_id is not one of the same
+    new_project_id when given, and answer the entry. end_time may lie in the
+    future: the timer then ends that much later (spec B17); only device_time,
+    a replayed stop, is held to 2 minutes ahead of the server. 422 {"detail":
+    ...} when device_time is more than 2 minutes ahead, when the stop is
+    before the timer's start, and when new_project_id is not one of the same
     customer's projects. With work_item_id the entry is for that work item;
     with store_to_tracker too, the comment is posted to it and `tracker` says
-    what the tracker answered. With a request id, a repeat within 24 hours
-    gets the first answer and stops nothing."""
+    what the tracker answered ("Tracker not connected yet" while the user's
+    tracker has not connected: the stop never starts it). With a request id,
+    a repeat within 24 hours gets the first answer and stops nothing."""
 
     async def stop() -> Answer:
         if body.device_time is not None and \

@@ -10,8 +10,9 @@ Node 22 (`.nvmrc`) and npm, with the committed `package-lock.json`.
 
 ## Run it locally
 
-1. The app, from source, with the switch on (`.env.template` sets `WORKTIMER_NEXT_UI=1`). From
-   the repo root, as in CLAUDE.md's "Running locally":
+1. The app, from source, with the switch on: uncomment `# WORKTIMER_NEXT_UI=1` in your `.env`
+   (copied from `.env.template`, which ships it commented out). From the repo root, as in
+   CLAUDE.md's "Running locally":
 
    ```sh
    docker compose up -d postgres

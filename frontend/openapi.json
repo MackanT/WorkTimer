@@ -317,7 +317,7 @@
                 "type": "null"
               }
             ],
-            "description": "The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says",
+            "description": "The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says. It may lie in the future; not before the timer's start",
             "title": "End Time"
           },
           "new_project_id": {
@@ -596,7 +596,7 @@
         "description": "The stop dialog's tracker section for a timer on a project: the\ncustomer's open work items, the project's default work item and its\nsubtree first, then newest first.",
         "properties": {
           "available": {
-            "description": "The customer's tracker is connected: the dialog shows the section. False for a customer without a tracker, and the rest empty",
+            "description": "The customer's tracker is connected, or connecting: the dialog shows the section. False for a customer without a tracker, and within 60 s of a connect that failed; the rest empty",
             "title": "Available",
             "type": "boolean"
           },
@@ -652,7 +652,7 @@
             "title": "Selected Id"
           },
           "syncing": {
-            "description": "The user's first sync since the tracker connected still runs: the list holds what was cached before it",
+            "description": "The tracker is still connecting (no items yet), or the user's first sync since it connected still runs (the list holds what was cached before it): load the options again",
             "title": "Syncing",
             "type": "boolean"
           }
@@ -1154,7 +1154,7 @@
     },
     "/api/timers/stop": {
       "post": {
-        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. 422 {\"detail\": ...} when\nthe device's time is more than 2 minutes ahead, when the stop is before\nthe timer's start, and when new_project_id is not one of the same\ncustomer's projects. With work_item_id the entry is for that work item;\nwith store_to_tracker too, the comment is posted to it and `tracker` says\nwhat the tracker answered. With a request id, a repeat within 24 hours\ngets the first answer and stops nothing.",
+        "description": "Stop the project's running timer at now, at end_time (the user's\nclock) or at the device's time, with the comment, and logged under\nnew_project_id when given, and answer the entry. end_time may lie in the\nfuture: the timer then ends that much later (spec B17); only device_time,\na replayed stop, is held to 2 minutes ahead of the server. 422 {\"detail\":\n...} when device_time is more than 2 minutes ahead, when the stop is\nbefore the timer's start, and when new_project_id is not one of the same\ncustomer's projects. With work_item_id the entry is for that work item;\nwith store_to_tracker too, the comment is posted to it and `tracker` says\nwhat the tracker answered (\"Tracker not connected yet\" while the user's\ntracker has not connected: the stop never starts it). With a request id,\na repeat within 24 hours gets the first answer and stops nothing.",
         "operationId": "stop_timer",
         "requestBody": {
           "content": {
@@ -1226,7 +1226,7 @@
     },
     "/api/tracker/options": {
       "get": {
-        "description": "The tracker section of the stop dialog for a timer on the project:\navailable false when its customer has no connected tracker. Starts the\nuser's tracker engine when it is not running yet.",
+        "description": "The tracker section of the stop dialog for a timer on the project:\navailable false when its customer has no connected tracker. Never waits\nfor a connection: when the user's tracker engine is not running yet and\nthe customer has a tracker, it is started in the background and the\nanswer, at once, is syncing with no items; load the options again while\nthey say syncing. Within the 60 s after a start that did not connect,\navailable false, and nothing is started.",
         "operationId": "tracker_options",
         "parameters": [
           {

@@ -48,7 +48,7 @@ uv run -m main
 
 From source, the app's files are in `data/` instead of `data-pg/`.
 
-**The new front end (development).** WorkTimer's pages are moving, one at a time, to a new front end at `/next/...`, which exists only with `WORKTIMER_NEXT_UI=1` in `.env` (`.env.template` has the line). With the app running from source as above, and Node 22:
+**The new front end (development).** WorkTimer's pages are moving, one at a time, to a new front end at `/next/...`, which exists only with `WORKTIMER_NEXT_UI=1` in `.env` (`.env.template` has the line commented out: uncomment it). With the app running from source as above, and Node 22:
 
 ```powershell
 cd frontend

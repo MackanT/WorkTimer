@@ -69,8 +69,9 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   (30 s, connecting only); the first sync then runs as a background task (`engine.syncing`: the
   Board shows "Syncing…"). Each user syncs hourly at their own minute and in full nightly in their
   own slot between 02:00 and 04:00. At most `SYNC_SLOTS` syncs (`TRACKER_SYNC_CONCURRENCY`,
-  default 2) run at once across all users. Adding a tracker customer calls
-  `core.force_tracker_reinit()`.
+  default 2) run at once across all users. A start that times out or fails pauses that user's
+  starts for 60 s (`tracker_paused`), the API's and their tabs' alike, besides each tab's own 60 s
+  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause.
 - **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
   `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
   Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, …) are per user,
@@ -117,8 +118,9 @@ with a bare `datetime.now()` fails there.
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
   installs neither `/api` nor `/next` and the app is exactly 6.4.3's: everything new hangs on the
   switch. On, NiceGUI's nav gains "Time Tracker (new)", and `/time?open=<entity>` opens that Data
-  Input dialog (the new shell's Data Input links). It is on in `.env.template` and on the test copy
-  (`test-copy.sh` writes it), and unset on live until 7.0.0.
+  Input dialog (the new shell's Data Input links). `.env.template` ships it commented out (own
+  installs copy that file): developers uncomment it in their `.env`. The test copy (`test-copy.sh`
+  writes it) and the e2e tests set it themselves, and it is unset on live until 7.0.0.
 - **`src/api/`** is a typed JSON API in the same FastAPI app, one `APIRouter` per area
   (`routes_*.py`). A route takes `CurrentUser` (deps.py): the user from
   `globals.signed_in_user(request)`, 401 without one, with their shared `PgDatabase` (`await
@@ -129,7 +131,9 @@ with a bare `datetime.now()` fails there.
   (`helpers.get_range_for`, `clock.today_local`): the browser gets dates, and a running timer's
   start as epoch seconds to tick from. Logic both front ends need lives in plain modules
   (`src/tracker_options.py`; `core.app.tracker_engine_for` gives a user's tracker engine without a
-  tab).
+  tab). The API never waits for a tracker to connect: `start_tracker_engine_in_background` starts
+  it and `/api/tracker/options` answers `syncing` meanwhile; a stop's "Store to tracker" uses only a
+  ready engine.
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
@@ -199,8 +203,9 @@ source: `docker compose stop worktimer-pg`, copy `DATABASE_URL` and `DATABASE_UR
 .env.template into `.env`, then `uv run -m main` (its files go to `data/`). Local testing uses
 made-up data only.
 
-- **The new front end:** the app from source with `WORKTIMER_NEXT_UI=1` in `.env`, then `cd frontend
-  && npm ci && npm run dev`, and open http://localhost:5173/next/time.
+- **The new front end:** the app from source with `WORKTIMER_NEXT_UI=1` in `.env` (uncomment the
+  line copied from `.env.template`), then `cd frontend && npm ci && npm run dev`, and open
+  http://localhost:5173/next/time.
 - **Made-up data:** `uv run scripts/seed_demo.py --database-url
   postgresql://postgres:worktimer-dev@127.0.0.1:5432/wt_demo` creates, migrates and fills a database
   of its own, and refuses one with time entries, signed-in users or customers. Run the app on it
@@ -216,7 +221,7 @@ made-up data only.
 |---|---|---|
 | tests | `flock /tmp/worktimer-pg.lock uv run --frozen pytest -q -rs` | anything |
 | compose | `docker compose config -q` | docker-compose.yml, .env.template |
-| image | `docker build -q -t worktimer-check .` and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, docker/, dependencies |
+| image | `docker build -q -t worktimer-check .`, then `docker run --rm --entrypoint test worktimer-check -f /app/frontend/dist/index.html` (the built front end is in the image), and `docker build -q -t worktimer-backup-check -f docker/backup.Dockerfile docker` | Dockerfile, .dockerignore, docker/, dependencies |
 | shell | `sh -n scripts/pg_backup.sh && bash -n scripts/staging.sh && bash -n scripts/test-copy.sh` | scripts/ |
 | workflow | `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest` | .github/workflows/ |
 | frontend | `cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build` | frontend/, src/api/ |

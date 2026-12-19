@@ -149,13 +149,16 @@ export interface paths {
          * Stop Timer
          * @description Stop the project's running timer at now, at end_time (the user's
          *     clock) or at the device's time, with the comment, and logged under
-         *     new_project_id when given, and answer the entry. 422 {"detail": ...} when
-         *     the device's time is more than 2 minutes ahead, when the stop is before
-         *     the timer's start, and when new_project_id is not one of the same
+         *     new_project_id when given, and answer the entry. end_time may lie in the
+         *     future: the timer then ends that much later (spec B17); only device_time,
+         *     a replayed stop, is held to 2 minutes ahead of the server. 422 {"detail":
+         *     ...} when device_time is more than 2 minutes ahead, when the stop is
+         *     before the timer's start, and when new_project_id is not one of the same
          *     customer's projects. With work_item_id the entry is for that work item;
          *     with store_to_tracker too, the comment is posted to it and `tracker` says
-         *     what the tracker answered. With a request id, a repeat within 24 hours
-         *     gets the first answer and stops nothing.
+         *     what the tracker answered ("Tracker not connected yet" while the user's
+         *     tracker has not connected: the stop never starts it). With a request id,
+         *     a repeat within 24 hours gets the first answer and stops nothing.
          */
         post: operations["stop_timer"];
         delete?: never;
@@ -174,8 +177,12 @@ export interface paths {
         /**
          * Tracker Options
          * @description The tracker section of the stop dialog for a timer on the project:
-         *     available false when its customer has no connected tracker. Starts the
-         *     user's tracker engine when it is not running yet.
+         *     available false when its customer has no connected tracker. Never waits
+         *     for a connection: when the user's tracker engine is not running yet and
+         *     the customer has a tracker, it is started in the background and the
+         *     answer, at once, is syncing with no items; load the options again while
+         *     they say syncing. Within the 60 s after a start that did not connect,
+         *     available false, and nothing is started.
          */
         get: operations["tracker_options"];
         put?: never;
@@ -395,7 +402,7 @@ export interface components {
             device_time?: string | null;
             /**
              * End Time
-             * @description The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says
+             * @description The stop dialog's stop time on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever device_time says. It may lie in the future; not before the timer's start
              */
             end_time?: string | null;
             /**
@@ -581,7 +588,7 @@ export interface components {
         TrackerOptions: {
             /**
              * Available
-             * @description The customer's tracker is connected: the dialog shows the section. False for a customer without a tracker, and the rest empty
+             * @description The customer's tracker is connected, or connecting: the dialog shows the section. False for a customer without a tracker, and within 60 s of a connect that failed; the rest empty
              */
             available: boolean;
             /**
@@ -608,7 +615,7 @@ export interface components {
             selected_id: number | null;
             /**
              * Syncing
-             * @description The user's first sync since the tracker connected still runs: the list holds what was cached before it
+             * @description The tracker is still connecting (no items yet), or the user's first sync since it connected still runs (the list holds what was cached before it): load the options again
              */
             syncing: boolean;
         };

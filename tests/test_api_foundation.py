@@ -101,13 +101,19 @@ def test_with_the_switch_off_there_is_no_api_and_no_next(monkeypatch, built, val
     assert not [p for p in paths if p.startswith(("/api", "/next"))]
 
 
-def test_the_template_turns_the_switch_on_and_compose_passes_it_empty_by_default():
+def test_the_template_ships_the_switch_commented_out_and_compose_passes_it_empty_by_default():
+    """Own installs copy the template (spec B19): the switch stays off there
+    until a developer uncomments it."""
     template = (ROOT / ".env.template").read_text(encoding="utf-8").splitlines()
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
-    assert "WORKTIMER_NEXT_UI=1" in template  # set, not commented out
-    assert re.match(r"# .*leave unset on a server until 7\.0\.0",
-                    template[template.index("WORKTIMER_NEXT_UI=1") - 1])
+    assert "# WORKTIMER_NEXT_UI=1" in template
+    assert not [line for line in template
+                if re.match(r"\s*WORKTIMER_NEXT_UI\s*=", line)]  # nothing turns it on
+    above = template.index("# WORKTIMER_NEXT_UI=1")
+    comment = " ".join(line.lstrip("# ") for line in template[above - 3:above])
+    assert re.search(r"Developers uncomment the\s+line below", comment), comment
+    assert re.search(r"on a server until\s+7\.0\.0", comment), comment
     assert ("WORKTIMER_NEXT_UI=${WORKTIMER_NEXT_UI:-}"
             in compose["services"]["worktimer-pg"]["environment"])
 

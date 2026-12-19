@@ -174,6 +174,22 @@ def test_a_stop_at_the_dialogs_time_on_the_users_clock(client, db, frozen, zone,
 
 
 @pytest.mark.postgres
+def test_a_stop_time_in_the_future_is_allowed(client, db, frozen):
+    """Spec B17: one can have it end an hour from now. Only device_time is
+    held to 2 minutes ahead."""
+    key = _start_at(db, "Acme", "Build", "2026-03-01 09:00:00")
+
+    response = client.post("/api/timers/stop", json={
+        "project_id": _project(db, "Acme", "Build"),
+        "end_time": "2026-03-01T13:30"})  # it is 12:30 in Stockholm
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["end_local"], response.json()["hours"]) == (
+        "2026-03-01 13:30:00", 4.5)
+    assert _entry(db, key)["ended"] is True and _entry(db, key)["hours"] == 4.5
+
+
+@pytest.mark.postgres
 def test_the_dialogs_time_wins_over_the_device_time(client, db, frozen):
     _start_at(db, "Acme", "Build", "2026-03-01 09:00:00")
 

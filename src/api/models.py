@@ -162,7 +162,8 @@ class StopTimer(BaseModel):
     end_time: NaiveDatetime | None = Field(
         None, description="The stop dialog's stop time on the user's clock, without an "
                           "offset: YYYY-MM-DDTHH:MM[:SS]. The timer stops then, whatever "
-                          "device_time says")
+                          "device_time says. It may lie in the future; not before the "
+                          "timer's start")
     device_time: AwareDatetime | None = Field(
         None, description="When the stop happened on the device, ISO 8601 with its offset. "
                           "Not more than 2 minutes ahead of the server. Without it and "
@@ -235,11 +236,13 @@ class TrackerOptions(BaseModel):
     subtree first, then newest first."""
 
     available: bool = Field(
-        description="The customer's tracker is connected: the dialog shows the section. "
-                    "False for a customer without a tracker, and the rest empty")
+        description="The customer's tracker is connected, or connecting: the dialog shows "
+                    "the section. False for a customer without a tracker, and within 60 s "
+                    "of a connect that failed; the rest empty")
     syncing: bool = Field(
-        description="The user's first sync since the tracker connected still runs: the "
-                    "list holds what was cached before it")
+        description="The tracker is still connecting (no items yet), or the user's first "
+                    "sync since it connected still runs (the list holds what was cached "
+                    "before it): load the options again")
     projects: list[str] = Field(description="The customer's tracker projects, main first")
     project: str | None = Field(
         description="The tracker project the items are of, when the customer has several "

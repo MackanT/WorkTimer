@@ -19,6 +19,11 @@ backups/
 # npm ci and npm run build (Dockerfile).
 frontend/node_modules/
 frontend/dist/
+# npm run e2e's output: Playwright's report, the traces of failed tests and
+# its blob reports.
+frontend/playwright-report/
+frontend/test-results/
+frontend/blob-report/
 
 # Development-only
 # Claude Code's folder: its build worktrees (.claude/worktrees/), each with its

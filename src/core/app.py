@@ -6,6 +6,7 @@ This enables true multi-client support with no shared state pollution.
 """
 
 import logging
+import time
 from collections import deque
 from typing import Optional, Dict
 
@@ -44,6 +45,18 @@ NOT_CONNECTED = "not connected"  # timed out or failed: the next try connects ag
 NO_CUSTOMERS = "no customers"  # no customer with tracker credentials
 REPLACED = "replaced"  # force_tracker_reinit dropped it while it connected
 
+# The pause after a start of a user's engine that did not connect (spec
+# next-ui-build-1 B18): when it ended, on time.monotonic(), and how —
+# NOT_CONNECTED or NO_CUSTOMERS. For TRACKER_RETRY_PAUSE seconds after a
+# NOT_CONNECTED no start runs for that user, from the API or one of their
+# tabs; the API holds back after NO_CUSTOMERS too (a tab keeps that in its own
+# flag). force_tracker_reinit clears it. Keyed by user key.
+_tracker_not_connected: Dict[int, tuple] = {}
+TRACKER_RETRY_PAUSE = 60.0
+API_PAUSE = (NOT_CONNECTED, NO_CUSTOMERS)  # what holds the API's starts back
+# The API's background start of each user's engine (start_tracker_engine_in_background).
+_tracker_background_starts: Dict[int, asyncio.Task] = {}
+
 
 def get_tracker_engine(user_key: int):
     """The user's ready tracker engine (or None), without a client context —
@@ -51,10 +64,50 @@ def get_tracker_engine(user_key: int):
     return _tracker_engines.get(user_key)
 
 
+def tracker_paused(user_key: int, outcomes=(NOT_CONNECTED,)) -> float:
+    """The seconds left of the user's pause when their last start ended in
+    one of `outcomes` less than TRACKER_RETRY_PAUSE ago, else 0: no start
+    runs for them meanwhile. A tab asks about NOT_CONNECTED, the API about
+    NO_CUSTOMERS too."""
+    ended = _tracker_not_connected.get(user_key)
+    if ended is None or ended[1] not in outcomes:
+        return 0.0
+    return max(0.0, TRACKER_RETRY_PAUSE - (time.monotonic() - ended[0]))
+
+
 def _tracker_lock(user_key: int) -> asyncio.Lock:
     """The user's tracker start lock: one start at a time per user, whichever
     app asks."""
     return _tracker_init_locks.setdefault(user_key, asyncio.Lock())
+
+
+def start_tracker_engine_in_background(user_key: int, query_engine) -> bool:
+    """Start the user's tracker engine for the API without waiting for it
+    (spec next-ui-build-1 B18): a background task runs tracker_engine_for,
+    one at a time per user. True when an engine is ready or starting, False
+    within the pause after a start that did not connect (API_PAUSE), when
+    nothing is started."""
+    if user_key in _tracker_engines:
+        return True
+    if tracker_paused(user_key, API_PAUSE):
+        return False
+    task = _tracker_background_starts.get(user_key)
+    if task is None or task.done():
+        _tracker_background_starts[user_key] = asyncio.create_task(
+            _start_in_background(user_key, query_engine))
+    return True
+
+
+async def _start_in_background(user_key: int, query_engine):
+    """The API's background start: an error is logged and starts the pause,
+    as a connect that failed."""
+    resets = _tracker_resets.get(user_key, 0)
+    try:
+        await tracker_engine_for(user_key, query_engine)
+    except Exception as e:
+        logging.getLogger(f"AppCore.user{user_key}").warning(
+            f"Starting the trackers failed: {e}")
+        _not_connected(user_key, resets, NOT_CONNECTED)
 
 
 async def tracker_engine_for(user_key: int, query_engine=None, start=None):
@@ -72,7 +125,9 @@ async def tracker_engine_for(user_key: int, query_engine=None, start=None):
 
     None when no engine is ready after the start: none was started, or it
     did not connect (no customer with a tracker, a timeout, an error); the
-    next call tries again."""
+    next call tries again. Without `start`, nothing is started within the
+    pause after a start that did not connect (tracker_paused, API_PAUSE): a
+    caller that waited for a start that failed does not try again at once."""
     engine = _tracker_engines.get(user_key)
     if engine is not None:
         return engine
@@ -80,7 +135,7 @@ async def tracker_engine_for(user_key: int, query_engine=None, start=None):
         if user_key not in _tracker_engines:
             if start is not None:
                 await start()
-            else:
+            elif not tracker_paused(user_key, API_PAUSE):
                 await _start_new_engine(user_key, query_engine)
         return _tracker_engines.get(user_key)
 
@@ -113,6 +168,9 @@ async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
     The engine is dropped, REPLACED, when force_tracker_reinit drops the
     user's engine meanwhile (a customer was added: the new engine's start
     takes over), or when `still_wanted()` turns False.
+
+    NOT_CONNECTED and NO_CUSTOMERS start the user's pause (tracker_paused),
+    unless force_tracker_reinit ran meanwhile: the start it asked for runs.
     """
     resets = _tracker_resets.get(user_key, 0)
 
@@ -128,17 +186,17 @@ async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
         await asyncio.wait_for(engine.setup_manager(), timeout=TRACKER_CONNECT_TIMEOUT)
     except asyncio.TimeoutError:
         log.warning("Connecting the trackers timed out — will retry on next navigation")
-        return NOT_CONNECTED
+        return _not_connected(user_key, resets, NOT_CONNECTED)
     except Exception as e:
         log.warning(f"DevOps initialization failed: {e}")
-        return NOT_CONNECTED
+        return _not_connected(user_key, resets, NOT_CONNECTED)
 
     if replaced():
         return REPLACED
     if engine.manager is None or not engine.manager.clients:
         log.warning("No customers with tracker credentials — "
                     "will only retry when a customer is added")
-        return NO_CUSTOMERS
+        return _not_connected(user_key, resets, NO_CUSTOMERS)
 
     engine.syncing = True  # until its first sync ends
     try:
@@ -148,6 +206,7 @@ async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
     if replaced():
         return REPLACED
     _tracker_engines[user_key] = engine
+    _tracker_not_connected.pop(user_key, None)
     log.info(f"DevOps connected — {len(engine.manager.clients)} customer(s)")
 
     # Warm the Kanban board's column-order cache now (once per engine) so the
@@ -173,6 +232,15 @@ async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
     engine.start_first_sync().add_done_callback(first_sync_done)
     _emit_to_user(user_key, "devops_refreshed", tab)
     return CONNECTED
+
+
+def _not_connected(user_key: int, resets: int, outcome: str) -> str:
+    """`outcome`, a start that did not connect, after starting the user's
+    pause — unless force_tracker_reinit ran since the start began at
+    `resets`: it cleared the pause for the start it asked for."""
+    if _tracker_resets.get(user_key, 0) == resets:
+        _tracker_not_connected[user_key] = (time.monotonic(), outcome)
+    return outcome
 
 
 def _emit_to_user(user_key: int, event_name: str, tab: Optional["AppCore"] = None):
@@ -433,16 +501,22 @@ class AppCore:
 
     async def _start_trackers(self):
         """This tab's start of the user's engine, under the user's tracker
-        lock: held back while no customer has a tracker, within a minute of
-        this tab's last try, and without internet."""
+        lock: held back while no customer has a tracker, within the user's
+        pause after a start that timed out or failed (the API's or a tab's:
+        tracker_paused), within a minute of this tab's last try, and without
+        internet."""
         # If no customers are configured, skip unless explicitly forced
         if getattr(self, "_tracker_no_customers", False):
             self.logger.debug("No DevOps customers configured — skipping retry")
             return
 
-        # Cooldown
-        import time
+        # The user's pause, shared with the API and their other tabs (spec B18)
+        paused = tracker_paused(self.user_key)
+        if paused:
+            self.logger.debug(f"Tracker connect pause — {int(paused)}s remaining")
+            return
 
+        # Cooldown
         last_attempt = getattr(self, "_tracker_last_attempt", 0)
         if time.time() - last_attempt < 60:
             self.logger.debug(
@@ -501,9 +575,11 @@ class AppCore:
         """Force DevOps to retry — call this after adding a new DevOps customer.
         The old engine's hourly and nightly syncs, and a first sync still
         running, stop with it, and so does an engine still connecting (the
-        API's too)."""
+        API's too). The user's pause after a failed connect ends: the new
+        start runs at once."""
         self.logger.info("DevOps re-init forced — resetting state")
         _tracker_resets[self.user_key] = _tracker_resets.get(self.user_key, 0) + 1
+        _tracker_not_connected.pop(self.user_key, None)
         old = [_tracker_engines.pop(self.user_key, None), self.tracker_engine]
         for engine in {id(e): e for e in old if e is not None}.values():
             engine.stop_scheduled_updates()

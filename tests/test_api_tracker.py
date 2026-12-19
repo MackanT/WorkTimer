@@ -6,10 +6,16 @@ With the Demo tracker (WORKTIMER_DEMO=1, spec B8): user 1's Shop and Solo are
 on a Demo tracker, Shop on both its projects (Webshop main, Data Platform),
 Solo on Webshop alone; Acme has no tracker. The app as main.py puts it
 together, on a throwaway database of the dev Postgres, run inside one
-TestClient session so the tracker engine the API starts keeps syncing in the
-background between requests, as it does in the app.
+TestClient session so the tracker engine the API starts keeps connecting and
+syncing in the background between requests, as it does in the app.
+
+Ticket 14 (spec B18): the options never wait for a connection — they start
+it in the background and answer `syncing` meanwhile; a connect that fails
+pauses the user's starts for a minute; a stop never starts one.
 """
 
+import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -40,22 +46,33 @@ class _App(FastAPI):
         self.startup = handler
 
 
+async def _settle(task: asyncio.Task):
+    """A background start ended: waited for briefly, else cancelled."""
+    with contextlib.suppress(BaseException):
+        await asyncio.wait_for(task, timeout=SYNC_SECONDS)
+
+
 @pytest.fixture
 def client(monkeypatch):
     """The app with the switch and the Demo tracker on; no tracker engine,
-    start lock or request id left from another test. One TestClient session:
-    the engine's first sync runs on in its event loop."""
+    start lock, pause, background start or request id left from another
+    test. One TestClient session: the engine's start and first sync run on
+    in its event loop."""
     monkeypatch.setenv(api.SWITCH, "1")
     monkeypatch.setenv("WORKTIMER_DEMO", "1")
     monkeypatch.setattr(routes_timers, "REQUESTS", RequestIds())
     monkeypatch.setattr(core_app, "_tracker_engines", {})
     monkeypatch.setattr(core_app, "_tracker_init_locks", {})
     monkeypatch.setattr(core_app, "_tracker_resets", {})
+    monkeypatch.setattr(core_app, "_tracker_not_connected", {})
+    monkeypatch.setattr(core_app, "_tracker_background_starts", {})
     monkeypatch.setattr(core_app, "_app_cores", {})
     app = _App()
     main.install_routes(app)
     with TestClient(app) as test_client:
         yield test_client
+        for task in list(core_app._tracker_background_starts.values()):
+            test_client.portal.call(_settle, task)
         for engine in list(core_app._tracker_engines.values()):
             test_client.portal.call(engine.stop_scheduled_updates)
 
@@ -138,13 +155,63 @@ def _options(client, db, customer: str, project: str, **params) -> dict:
 
 
 def _synced(client, db, customer: str, project: str, **params) -> dict:
-    """The options once the user's first sync with the tracker has ended."""
+    """The options once the user's tracker has connected and their first
+    sync with it has ended: loaded again while they say syncing, as the
+    dialog does."""
     deadline = time.monotonic() + SYNC_SECONDS
     while True:
         options = _options(client, db, customer, project, **params)
         if not options["syncing"] or time.monotonic() > deadline:
             return options
         time.sleep(0.05)
+
+
+def _until(condition, seconds=SYNC_SECONDS):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out waiting"
+        time.sleep(0.05)
+
+
+def _connected():
+    """User 1's engine, once the background start has connected it."""
+    _until(lambda: core_app.get_tracker_engine(1) is not None)
+    return core_app.get_tracker_engine(1)
+
+
+def _start_ended():
+    """The API's background start for user 1 has ended."""
+    _until(lambda: core_app._tracker_background_starts[1].done())
+
+
+@pytest.fixture
+def starts(monkeypatch):
+    """The API's starts of user 1's engine, counted."""
+    counted = []
+    start = core_app._start_new_engine
+
+    async def counting(user_key, query_engine):
+        counted.append(user_key)
+        return await start(user_key, query_engine)
+
+    monkeypatch.setattr(core_app, "_start_new_engine", counting)
+    return counted
+
+
+@pytest.fixture
+def slow_connect(monkeypatch):
+    """The Demo tracker connects only once `.set()`: until then a start
+    hangs in its connect, as on a tracker that does not answer."""
+    release = threading.Event()
+    connect = DemoProvider.connect
+
+    def waiting(self):
+        release.wait(SYNC_SECONDS)
+        connect(self)
+
+    monkeypatch.setattr(DemoProvider, "connect", waiting)
+    yield release
+    release.set()
 
 
 def _ids(options: dict) -> list:
@@ -235,6 +302,7 @@ def test_a_customer_without_a_tracker_has_none_and_starts_no_engine(client, db):
                                "project": None, "items": [], "selected_id": None,
                                "default_id": None}
     assert core_app.get_tracker_engine(1) is None
+    assert core_app._tracker_background_starts == {}  # none starting either
 
 
 @pytest.mark.postgres
@@ -248,9 +316,13 @@ def test_the_list_holds_what_is_cached_while_the_first_sync_runs(client, db, mon
 
     monkeypatch.setattr(DemoProvider, "fetch_work_items", slow)
     try:
+        _options(client, db, "Shop", "Checkout")  # starts the engine
+        engine = _connected()
         first = _options(client, db, "Shop", "Checkout")
 
+        assert engine.syncing  # the first sync waits for its fetch
         assert first["available"] is True and first["syncing"] is True
+        assert first["projects"] == [WEBSHOP, DATA_PLATFORM]  # connected: its projects
         assert first["items"] == [] and first["selected_id"] is None  # nothing cached yet
         assert first["default_id"] == 103
     finally:
@@ -273,6 +345,103 @@ def test_the_engine_the_api_starts_is_the_one_appcore_adopts(client, db):
     assert core.tracker_engine is engine and core._tracker_initialized
 
 
+# ── Never waiting for a connection (spec B18) ───────────────────────────────
+
+PAUSED = {"available": False, "syncing": False, "projects": [], "project": None, "items": [],
+          "selected_id": None, "default_id": 103}
+
+
+def _pause_over():
+    """User 1's pause, as if its minute were up."""
+    ended, outcome = core_app._tracker_not_connected[1]
+    core_app._tracker_not_connected[1] = (ended - core_app.TRACKER_RETRY_PAUSE - 1, outcome)
+
+
+@pytest.mark.postgres
+def test_the_options_answer_at_once_while_the_tracker_connects(client, db, starts,
+                                                               slow_connect):
+    began = time.monotonic()
+    first = _options(client, db, "Shop", "Checkout")
+
+    assert time.monotonic() - began < SYNC_SECONDS / 3  # it did not wait for the connect
+    assert first == {"available": True, "syncing": True, "projects": [], "project": None,
+                     "items": [], "selected_id": None, "default_id": 103}
+    assert core_app.get_tracker_engine(1) is None  # still connecting
+    again = _options(client, db, "Shop", "Checkout")  # the dialog's reload, 5 s on
+    assert again == first and starts == [1]  # one start per user
+
+    slow_connect.set()
+    options = _synced(client, db, "Shop", "Checkout")
+
+    assert options["available"] is True and options["syncing"] is False
+    assert _ids(options)[0] == 103 and options["selected_id"] == 103
+    assert starts == [1]
+
+
+@pytest.mark.postgres
+def test_a_connect_that_times_out_pauses_the_options_for_a_minute(client, db, starts,
+                                                                  monkeypatch, slow_connect):
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 0.2)
+    assert _options(client, db, "Shop", "Checkout")["syncing"] is True
+    _start_ended()
+
+    assert _options(client, db, "Shop", "Checkout") == PAUSED
+    assert _options(client, db, "Solo", "Pages")["available"] is False  # every customer's
+    assert starts == [1] and core_app.tracker_paused(1)
+
+    # The minute is up: the dialog's next open connects again.
+    slow_connect.set()
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 30.0)
+    _pause_over()
+
+    assert _options(client, db, "Shop", "Checkout")["syncing"] is True
+    assert _ids(_synced(client, db, "Shop", "Checkout"))[0] == 103
+    assert starts == [1, 1]
+
+
+@pytest.mark.postgres
+def test_a_tracker_that_refuses_every_connection_is_not_asked_on_every_reload(
+        client, db, starts, monkeypatch):
+    """No customer connects (a token the tracker refuses): the start finds
+    no customer, and the reloads that follow answer unavailable for a
+    minute instead of starting it again."""
+
+    def refused(self):
+        raise ConnectionError("401 Unauthorized")
+
+    monkeypatch.setattr(DemoProvider, "connect", refused)
+    assert _options(client, db, "Shop", "Checkout")["syncing"] is True
+    _start_ended()
+
+    assert _options(client, db, "Shop", "Checkout") == PAUSED
+    assert _options(client, db, "Shop", "Checkout") == PAUSED and starts == [1]
+
+
+@pytest.mark.postgres
+def test_a_reinit_lets_the_options_connect_again_at_once(client, db, starts, monkeypatch,
+                                                         slow_connect):
+    """A customer added (force_tracker_reinit) ends the pause."""
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 0.2)
+    _options(client, db, "Shop", "Checkout")
+    _start_ended()
+    assert _options(client, db, "Shop", "Checkout") == PAUSED
+    slow_connect.set()
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 30.0)
+
+    tab = core_app.AppCore.__new__(core_app.AppCore)  # a tab of user 1's, no NiceGUI client
+    tab.user_key, tab.tracker_engine, tab.logger = 1, None, logging.getLogger("t")
+
+    async def no_start():  # the tab's own start aside: the API's is tested
+        pass
+
+    tab.initialize_trackers = no_start
+    client.portal.call(tab.force_tracker_reinit)
+
+    assert _options(client, db, "Shop", "Checkout")["syncing"] is True
+    assert _ids(_synced(client, db, "Shop", "Checkout"))[0] == 103
+    assert starts == [1, 1]
+
+
 @pytest.mark.postgres
 def test_an_unknown_project_is_a_json_404(client, db):
     response = client.get("/api/tracker/options", params={"project_id": 999_999})
@@ -290,6 +459,7 @@ def test_another_users_project_is_unknown(client, db, monkeypatch):
 
     assert (response.status_code, response.json()) == (404, {"detail": "No such project"})
     assert core_app.get_tracker_engine(1) is None
+    assert core_app._tracker_background_starts == {}
 
 
 def test_the_options_need_a_sign_in(client, monkeypatch):
@@ -388,6 +558,7 @@ def test_a_tracker_that_fails_keeps_the_entry(client, db, monkeypatch):
 @pytest.mark.postgres
 def test_storing_for_a_customer_without_a_tracker_says_so_and_keeps_the_entry(client, db):
     key = _start(client, db, "Acme", "Build")
+    _synced(client, db, "Shop", "Checkout")  # the user's tracker is connected
 
     response = client.post("/api/timers/stop", json={
         "project_id": _project(db, "Acme", "Build"), "comment": "Done",
@@ -397,7 +568,41 @@ def test_storing_for_a_customer_without_a_tracker_says_so_and_keeps_the_entry(cl
     assert response.json()["tracker"] == {"stored": False,
                                           "message": "No tracker connection for Acme"}
     assert _work_item(db, key) == (42, True)
+
+
+@pytest.mark.postgres
+def test_storing_before_the_tracker_connected_starts_nothing_and_keeps_the_entry(
+        client, db, starts):
+    """Spec B18: a stop never waits for a connection, nor starts one."""
+    key = _start(client, db, "Shop", "Checkout")
+
+    response = client.post("/api/timers/stop", json={
+        "project_id": _project(db, "Shop", "Checkout"), "comment": "Done",
+        "work_item_id": 103, "store_to_tracker": True})
+
+    assert response.status_code == 200
+    assert response.json()["tracker"] == {"stored": False,
+                                          "message": "Tracker not connected yet"}
+    assert _work_item(db, key) == (103, True)
     assert core_app.get_tracker_engine(1) is None
+    assert core_app._tracker_background_starts == {} and starts == []
+
+
+@pytest.mark.postgres
+def test_storing_while_the_tracker_connects_does_not_wait_for_it(client, db, slow_connect):
+    key = _start(client, db, "Shop", "Checkout")
+    assert _options(client, db, "Shop", "Checkout")["syncing"]  # the dialog opened: connecting
+
+    response = client.post("/api/timers/stop", json={
+        "project_id": _project(db, "Shop", "Checkout"), "comment": "Done",
+        "work_item_id": 103, "store_to_tracker": True})
+
+    assert response.status_code == 200
+    assert response.json()["tracker"] == {"stored": False,
+                                          "message": "Tracker not connected yet"}
+    assert _work_item(db, key) == (103, True)
+    assert core_app.get_tracker_engine(1) is None  # it still connects
+    assert not core_app._tracker_background_starts[1].done()
 
 
 @pytest.mark.postgres
