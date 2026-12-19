@@ -5,6 +5,12 @@ tracker" posts the comment to it; an end before the start is a 422, a
 disabled or another user's project a 404, and a repeated request id adds
 once (C2).
 
+Manage entries (ticket 08): GET /api/projects/{id}/entries lists a project's
+finished entries in a range, newest first; PUT /api/entries/{id} changes one's
+start, end and comment, re-priced; POST /api/entries/{id}/delete deletes one.
+A running timer's entry is refused (409), an end before the start is a 422,
+another user's entry or project a 404, and request ids count once.
+
 With the Demo tracker (WORKTIMER_DEMO=1, spec B8): user 1's Shop is on a Demo
 tracker (Checkout: story 103); Acme (Build, Support, and the disabled Old) has
 no tracker, and Gone (Site) is a disabled customer. The app as main.py puts it
@@ -32,7 +38,7 @@ from src.api import routes_entries
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
-from src.pg_database import END_BEFORE_START
+from src.pg_database import END_BEFORE_START, ENTRY_TIMER_RUNS
 from src.trackers.demo import WEBSHOP
 
 SYNC_SECONDS = 15
@@ -163,6 +169,27 @@ def _hours(client, day: str, customer: str, project: str, **headers) -> float:
 def _add(client, project_id: int, start: str, end: str, **fields):
     return client.post("/api/entries",
                        json={"project_id": project_id, "start": start, "end": end, **fields})
+
+
+def _added(client, project_id: int, start: str, end: str, **fields) -> int:
+    """An entry added through the API: its key."""
+    response = _add(client, project_id, start, end, **fields)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _listed(client, project_id: int, start: str, end: str, **headers):
+    return client.get(f"/api/projects/{project_id}/entries",
+                      params={"start": start, "end": end}, headers=headers)
+
+
+def _edit(client, entry_id: int, start: str, end: str, comment=None, **fields):
+    return client.put(f"/api/entries/{entry_id}",
+                      json={"start": start, "end": end, "comment": comment, **fields})
+
+
+def _delete(client, entry_id: int, headers=None, **fields):
+    return client.post(f"/api/entries/{entry_id}/delete", json=fields, headers=headers or {})
 
 
 def _until(condition, seconds=SYNC_SECONDS):
@@ -527,6 +554,314 @@ def test_adding_an_entry_needs_a_sign_in(client, hosted):
     assert response.json() == {"detail": "Not signed in"}
 
 
+# ── Manage entries ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.postgres
+def test_the_list_holds_the_projects_finished_entries_in_the_range_newest_first(client, db):
+    build = _project(db, "Acme", "Build")
+    support = _project(db, "Acme", "Support")
+    _added(client, build, "2026-03-01T09:00", "2026-03-01T10:00")  # the day before the range
+    morning = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:30", comment="Planned",
+                     work_item_id=4812)
+    evening = _added(client, build, "2026-03-02T22:30", "2026-03-03T00:45")  # across midnight
+    later = _added(client, build, "2026-03-03T08:00", "2026-03-03T08:15", comment="Standup")
+    _added(client, build, "2026-03-04T09:00", "2026-03-04T10:00")  # the day after the range
+    _added(client, support, "2026-03-02T11:00", "2026-03-02T12:00")  # another project
+    gone = _added(client, build, "2026-03-02T13:00", "2026-03-02T14:00")
+    assert _delete(client, gone).status_code == 200
+    # A timer that runs since an afternoon in the range: no finished entry.
+    running = client.post("/api/timers/start", json={
+        "project_id": build, "device_time": "2026-03-02T15:00:00+01:00"})
+    assert running.status_code == 201, running.text
+
+    response = _listed(client, build, "2026-03-02", "2026-03-03")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"entries": [
+        {"id": later, "project_id": build, "start_local": "2026-03-03 08:00:00",
+         "end_local": "2026-03-03 08:15:00", "hours": 0.25, "comment": "Standup",
+         "work_item_id": None},
+        {"id": evening, "project_id": build, "start_local": "2026-03-02 22:30:00",
+         "end_local": "2026-03-03 00:45:00", "hours": 2.25, "comment": None,
+         "work_item_id": None},
+        {"id": morning, "project_id": build, "start_local": "2026-03-02 09:00:00",
+         "end_local": "2026-03-02 10:30:00", "hours": 1.5, "comment": "Planned",
+         "work_item_id": 4812},
+    ]}
+
+
+@pytest.mark.postgres
+def test_an_entry_belongs_to_its_starts_day_in_the_list(client, db):
+    build = _project(db, "Acme", "Build")
+    evening = _added(client, build, "2026-03-02T22:30", "2026-03-03T00:45")
+
+    assert [e["id"] for e in _listed(client, build, "2026-03-02", "2026-03-02").json()[
+        "entries"]] == [evening]
+    assert _listed(client, build, "2026-03-03", "2026-03-03").json() == {"entries": []}
+
+
+@pytest.mark.postgres
+def test_the_list_takes_a_range_that_does_not_end_before_it_starts(client, db):
+    build = _project(db, "Acme", "Build")
+
+    backwards = _listed(client, build, "2026-03-03", "2026-03-02")
+    missing = client.get(f"/api/projects/{build}/entries", params={"start": "2026-03-02"})
+    unknown = _listed(client, 999_999, "2026-03-02", "2026-03-02")
+
+    assert (backwards.status_code, backwards.json()) == (422, {"detail": "start is after end"})
+    assert missing.status_code == 422
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "No such project"})
+
+
+@pytest.mark.postgres
+def test_an_edit_changes_the_times_and_the_comment_and_re_prices_the_entry(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00", comment="Draft",
+                   work_item_id=4812)
+
+    response = _edit(client, entry, "2026-03-02T09:15:30", "2026-03-02T11:15:30",
+                     comment="Planned the release")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"id": entry, "project_id": build,
+                               "start_local": "2026-03-02 09:15:30",
+                               "end_local": "2026-03-02 11:15:30", "hours": 2.0,
+                               "comment": "Planned the release", "work_item_id": 4812}
+    # Stockholm is UTC+1 in March; Acme's 1 000 SEK/h for 2 h; the work item kept.
+    assert _entries(db, build) == [{"date": 20260302, "started": "2026-03-02 08:15",
+                                    "ended": "2026-03-02 10:15", "hours": 2.0, "cost": 2000.0,
+                                    "comment": "Planned the release", "work_item": 4812}]
+    assert _hours(client, "2026-03-02", "Acme", "Build") == 2
+
+
+@pytest.mark.postgres
+def test_an_edit_across_midnight_stays_on_its_starts_day(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+
+    response = _edit(client, entry, "2026-03-02T23:00", "2026-03-03T01:30", comment="Night")
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["end_local"], response.json()["hours"]) == ("2026-03-03 01:30:00",
+                                                                       2.5)
+    assert [(e["date"], e["cost"]) for e in _entries(db, build)] == [(20260302, 2500.0)]
+    assert _hours(client, "2026-03-02", "Acme", "Build") == 2.5
+    assert _hours(client, "2026-03-03", "Acme", "Build") == 0
+
+
+@pytest.mark.postgres
+def test_an_edit_to_another_day_takes_that_days_rate(client, db):
+    db.insert_customer("Acme", "2026-03-04", 1200)  # Acme's rate from 4 March
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+    assert _entries(db, build)[0]["cost"] == 1000
+
+    response = _edit(client, entry, "2026-03-04T09:00", "2026-03-04T10:30")
+
+    assert response.status_code == 200, response.text
+    assert [(e["date"], e["cost"]) for e in _entries(db, build)] == [(20260304, 1800.0)]
+    assert _listed(client, build, "2026-03-02", "2026-03-02").json() == {"entries": []}
+    assert [e["id"] for e in _listed(client, build, "2026-03-04", "2026-03-04").json()[
+        "entries"]] == [entry]
+
+
+@pytest.mark.postgres
+def test_an_edit_clears_the_comment(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00", comment="Draft")
+
+    for comment in ("", None):
+        response = _edit(client, entry, "2026-03-02T09:00", "2026-03-02T10:00", comment=comment)
+
+        assert (response.status_code, response.json()["comment"]) == (200, None)
+        assert _entries(db, build)[0]["comment"] is None
+
+
+@pytest.mark.postgres
+def test_an_edit_with_the_end_before_the_start_is_refused(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00", comment="Kept")
+    before = _entries(db, build)
+
+    response = _edit(client, entry, "2026-03-02T10:00", "2026-03-02T09:59", comment="Lost")
+    skipped = _edit(client, entry, "2026-03-29T02:30", "2026-03-29T03:10")  # the clocks go on
+
+    assert (response.status_code, response.json()) == (422, {"detail": END_BEFORE_START})
+    assert (skipped.status_code, skipped.json()) == (422, {"detail": END_BEFORE_START})
+    assert _entries(db, build) == before
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("fields", [
+    {"start": "2026-03-02T09:00:00+01:00"},  # an offset: the user's clock has none
+    {"end": "not a time"},
+    {"request_id": ""},
+])
+def test_an_edit_with_bad_values_is_refused(client, db, fields):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+    before = _entries(db, build)
+
+    response = client.put(f"/api/entries/{entry}", json={
+        "start": "2026-03-02T09:30", "end": "2026-03-02T10:30", **fields})
+
+    assert response.status_code == 422
+    assert _entries(db, build) == before
+
+
+@pytest.mark.postgres
+def test_a_running_timers_entry_is_not_edited_or_deleted(client, db):
+    build = _project(db, "Acme", "Build")
+    started = client.post("/api/timers/start", json={"project_id": build})
+    assert started.status_code == 201, started.text
+    timer = started.json()["id"]
+
+    edited = _edit(client, timer, "2026-03-02T09:00", "2026-03-02T10:00")
+    deleted = _delete(client, timer)
+
+    assert (edited.status_code, edited.json()) == (409, {"detail": ENTRY_TIMER_RUNS})
+    assert (deleted.status_code, deleted.json()) == (409, {"detail": ENTRY_TIMER_RUNS})
+    assert [t["id"] for t in client.get("/api/timers").json()["timers"]] == [timer]
+
+
+@pytest.mark.postgres
+def test_a_delete_takes_the_entry_off_the_list_and_the_hours(client, db):
+    build = _project(db, "Acme", "Build")
+    kept = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+    entry = _added(client, build, "2026-03-02T11:00", "2026-03-02T12:30")
+    assert _hours(client, "2026-03-02", "Acme", "Build") == 2.5
+
+    response = _delete(client, entry)
+
+    assert (response.status_code, response.json()) == (200, {"id": entry, "project_id": build})
+    assert [e["id"] for e in _listed(client, build, "2026-03-02", "2026-03-02").json()[
+        "entries"]] == [kept]
+    assert _hours(client, "2026-03-02", "Acme", "Build") == 1
+    again = _delete(client, entry)  # no request id: it is gone
+    assert (again.status_code, again.json()) == (404, {"detail": "No such entry"})
+    assert _edit(client, entry, "2026-03-02T11:00", "2026-03-02T12:00").status_code == 404
+
+
+@pytest.mark.postgres
+def test_an_unknown_entry_is_not_found(client, db):
+    edited = _edit(client, 999_999, "2026-03-02T09:00", "2026-03-02T10:00")
+    deleted = _delete(client, 999_999)
+
+    assert (edited.status_code, edited.json()) == (404, {"detail": "No such entry"})
+    assert (deleted.status_code, deleted.json()) == (404, {"detail": "No such entry"})
+
+
+@pytest.mark.postgres
+def test_a_repeated_edit_or_delete_request_id_counts_once(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+
+    first = _edit(client, entry, "2026-03-02T09:00", "2026-03-02T11:00", comment="Once",
+                  request_id="edit-1")
+    again = _edit(client, entry, "2026-03-02T09:00", "2026-03-02T12:00", comment="Twice",
+                  request_id="edit-1")
+
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert again.json() == first.json()
+    assert [(e["hours"], e["comment"]) for e in _entries(db, build)] == [(2.0, "Once")]
+
+    deleted = _delete(client, entry, request_id="delete-1")
+    repeated = _delete(client, entry, request_id="delete-1")
+
+    assert (deleted.status_code, repeated.status_code) == (200, 200)
+    assert repeated.json() == deleted.json()
+    assert _entries(db, build) == []
+
+
+@pytest.mark.postgres
+def test_a_refused_edit_is_answered_again_for_its_request_id(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+
+    first = _edit(client, entry, "2026-03-02T10:00", "2026-03-02T09:00", request_id="refused")
+    again = _edit(client, entry, "2026-03-02T09:00", "2026-03-02T11:00", request_id="refused")
+
+    assert (first.status_code, again.status_code) == (422, 422)
+    assert _entries(db, build)[0]["hours"] == 1
+
+
+@pytest.mark.postgres
+def test_another_users_entries_are_not_found(client, db, hosted):
+    from datetime import datetime
+
+    build = _project(db, "Acme", "Build")
+    entry = db.add_time_entry(build, datetime(2026, 3, 2, 9), datetime(2026, 3, 2, 10),
+                              "Mine").time_id
+    before = _entries(db, build)
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+
+    listed = _listed(client, build, "2026-03-02", "2026-03-02", **ada)
+    edited = client.put(f"/api/entries/{entry}", headers=ada, json={
+        "start": "2026-03-02T09:00", "end": "2026-03-02T12:00", "comment": "Hers"})
+    deleted = _delete(client, entry, headers=ada)
+
+    assert (listed.status_code, listed.json()) == (404, {"detail": "No such project"})
+    assert (edited.status_code, edited.json()) == (404, {"detail": "No such entry"})
+    assert (deleted.status_code, deleted.json()) == (404, {"detail": "No such entry"})
+    assert _entries(db, build) == before
+
+
+@pytest.mark.postgres
+def test_each_users_edit_and_delete_request_ids_are_theirs(client, app_db, hosted, tmp_path):
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+    bob = {ACCESS_HEADER: token(sub=BOB, email="bob@example.com")}
+    layers = {}
+    for name, headers in (("ada", ada), ("bob", bob)):
+        layer = _data_layer(client.get("/api/me", headers=headers).json()["user_key"], tmp_path)
+        layer.insert_customer("Acme", "2025-01-01", 500)
+        layer.insert_project("Acme", "Build")
+        layers[name] = layer
+    entries = {}
+    for name, headers in (("ada", ada), ("bob", bob)):
+        added = client.post("/api/entries", headers=headers, json={
+            "project_id": _project(layers[name], "Acme", "Build"),
+            "start": "2026-03-02T09:00", "end": "2026-03-02T10:00"})
+        entries[name] = added.json()["id"]
+    same = "6e5d4c3b-2a1f-4e0d-9c8b-7a6f5e4d3c2b"
+
+    hers = client.put(f"/api/entries/{entries['ada']}", headers=ada, json={
+        "start": "2026-03-02T09:00", "end": "2026-03-02T11:00", "request_id": same})
+    his = client.put(f"/api/entries/{entries['bob']}", headers=bob, json={
+        "start": "2026-03-02T09:00", "end": "2026-03-02T12:00", "request_id": same})
+
+    assert (hers.status_code, his.status_code) == (200, 200)
+    assert (hers.json()["hours"], his.json()["hours"]) == (2, 3)  # not Ada's answer
+    assert _hours(client, "2026-03-02", "Acme", "Build", **bob) == 3
+
+
+@pytest.mark.postgres
+def test_cross_site_edits_and_deletes_are_refused(client, db):
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-03-02T09:00", "2026-03-02T10:00")
+    cross = {"Sec-Fetch-Site": "cross-site"}
+
+    edited = client.put(f"/api/entries/{entry}", headers=cross, json={
+        "start": "2026-03-02T09:00", "end": "2026-03-02T12:00"})
+    deleted = _delete(client, entry, headers=cross)
+
+    assert (edited.status_code, deleted.status_code) == (403, 403)
+    assert _entries(db, build)[0]["hours"] == 1
+
+
+def test_managing_entries_needs_a_sign_in(client, hosted):
+    answers = [
+        client.get("/api/projects/1/entries", params={"start": "2026-03-02",
+                                                      "end": "2026-03-02"}),
+        client.put("/api/entries/1", json={"start": "2026-03-02T09:00",
+                                           "end": "2026-03-02T10:00"}),
+        client.post("/api/entries/1/delete", json={}),
+    ]
+
+    assert [(a.status_code, a.json()) for a in answers] == [
+        (401, {"detail": "Not signed in"})] * 3
+
+
 # ── The data layer ──────────────────────────────────────────────────────────
 
 
@@ -554,3 +889,33 @@ def test_add_time_entry_takes_only_naive_times(db):
     with pytest.raises(ValueError):
         db.add_time_entry(_project(db, "Acme", "Build"),
                           datetime(2026, 3, 2, 9, tzinfo=timezone.utc), datetime(2026, 3, 2, 10))
+
+
+@pytest.mark.postgres
+def test_edit_finished_entry_takes_only_naive_times(db):
+    from datetime import datetime, timezone
+
+    entry = db.add_time_entry(_project(db, "Acme", "Build"), datetime(2026, 3, 2, 9),
+                              datetime(2026, 3, 2, 10))
+    with pytest.raises(ValueError):
+        db.edit_finished_entry(entry.time_id, datetime(2026, 3, 2, 9, tzinfo=timezone.utc),
+                               datetime(2026, 3, 2, 10))
+
+
+@pytest.mark.postgres
+def test_niceguis_manage_entries_is_as_it_was(db):
+    """NiceGUI's get_completed_entries, update_time_entry and
+    delete_time_entry keep today's behaviour (C5): no refusal of their own."""
+    from datetime import datetime
+
+    build = _project(db, "Acme", "Build")
+    customer = int(db.get_data_input_list().query("project_id == @build").iloc[0].customer_id)
+    entry = db.add_time_entry(build, datetime(2026, 3, 2, 9), datetime(2026, 3, 2, 10))
+
+    db.update_time_entry(entry.time_id, start_time="2026-03-02 09:00",
+                         end_time="2026-03-02 11:00", comment="Edited")
+    listed = db.get_completed_entries(customer, build, 20260302, 20260302)
+    assert [(int(r.time_id), float(r.total_time), r.comment) for r in listed.itertuples()] == [
+        (entry.time_id, 2.0, "Edited")]
+    db.delete_time_entry(entry.time_id)
+    assert _entries(db, build) == []

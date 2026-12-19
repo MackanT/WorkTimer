@@ -507,6 +507,48 @@
         "title": "Customers",
         "type": "object"
       },
+      "DeleteEntry": {
+        "description": "Delete a finished entry (POST /api/entries/{id}/delete): Manage\nentries' Delete. A running timer's entry is the stop dialog's to discard.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "DeleteEntry",
+        "type": "object"
+      },
+      "DeletedEntry": {
+        "description": "The finished entry a delete deleted.",
+        "properties": {
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it was logged under",
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id"
+        ],
+        "title": "DeletedEntry",
+        "type": "object"
+      },
       "Disable": {
         "description": "Disable a project or a customer: it leaves the Time Tracker, and the\nData Input page can enable it again. Refused while a timer runs on the\nproject, or on any of the customer's projects.",
         "properties": {
@@ -575,6 +617,55 @@
           "project_id"
         ],
         "title": "DiscardedTimer",
+        "type": "object"
+      },
+      "EditEntry": {
+        "description": "Change a finished entry's times and comment (PUT /api/entries/{id}):\nManage entries' Edit. Its project and work item stay as they are.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment; null or empty for none",
+            "title": "Comment"
+          },
+          "end": {
+            "description": "Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "start": {
+            "description": "Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. On another day, the entry belongs to that day and takes its rate and bonus",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "EditEntry",
         "type": "object"
       },
       "EnableCustomer": {
@@ -692,6 +783,23 @@
           "work_item_id"
         ],
         "title": "Project",
+        "type": "object"
+      },
+      "ProjectEntries": {
+        "description": "A project's finished entries in a range (GET /api/projects/{id}/entries),\nnewest first: Manage entries' list.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TimeEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "ProjectEntries",
         "type": "object"
       },
       "ProjectOption": {
@@ -1277,6 +1385,71 @@
           "projects"
         ],
         "title": "TimeCustomer",
+        "type": "object"
+      },
+      "TimeEntry": {
+        "description": "A finished time entry.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done; null for no comment",
+            "title": "Comment"
+          },
+          "end_local": {
+            "description": "Its end on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "Its start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item it is for; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours",
+          "comment",
+          "work_item_id"
+        ],
+        "title": "TimeEntry",
         "type": "object"
       },
       "TimeProject": {
@@ -2455,6 +2628,176 @@
         ]
       }
     },
+    "/api/entries/{entry_id}": {
+      "put": {
+        "description": "Change the finished entry's start, end and comment (on the user's\nclock), and answer it as saved, re-priced from its new times: at the new\nday's rate and bonus when it starts on another day, which it then belongs\nto. Its project and work item stay. 422 {\"detail\": \"The end is before the\nstart\"} for an end before the start; 409 for a running timer's entry. With\na request id, a repeat within 24 hours gets the first answer and changes\nnothing.",
+        "operationId": "edit_entry",
+        "parameters": [
+          {
+            "description": "The time entry's key",
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "description": "The time entry's key",
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The entry is a running timer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Entry",
+        "tags": [
+          "entries"
+        ]
+      }
+    },
+    "/api/entries/{entry_id}/delete": {
+      "post": {
+        "description": "Delete the finished entry. 409 for a running timer's entry: the stop\ndialog discards those. With a request id, a repeat within 24 hours gets\nthe first answer and deletes nothing (without one, a repeat finds it\ndeleted: 404).",
+        "operationId": "delete_entry",
+        "parameters": [
+          {
+            "description": "The time entry's key",
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "description": "The time entry's key",
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such entry, or it is deleted already"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The entry is a running timer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Entry",
+        "tags": [
+          "entries"
+        ]
+      }
+    },
     "/api/me": {
       "get": {
         "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
@@ -2789,6 +3132,95 @@
         "summary": "Disable Project",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/entries": {
+      "get": {
+        "description": "The project's finished entries dated in the range (the day each\nbelongs to: its start's), newest first. A running timer's entry is not\none of them. 422 {\"detail\": \"start is after end\"} for a range that ends\nbefore it starts.",
+        "operationId": "project_entries",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The range's first day on the user's calendar, YYYY-MM-DD: the span's",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "The range's first day on the user's calendar, YYYY-MM-DD: the span's",
+              "format": "date",
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The range's last day on the user's calendar, YYYY-MM-DD",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "The range's last day on the user's calendar, YYYY-MM-DD",
+              "format": "date",
+              "title": "End",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectEntries"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Entries",
+        "tags": [
+          "entries"
         ]
       }
     },

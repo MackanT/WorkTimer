@@ -13,6 +13,8 @@
  * page's FormHost (spec next-ui-build-2 C9), one at a time; a form that saves
  * loads the cards again. A dashed "Add customer" card after the last card
  * opens the customer form (decision 29), also when there is no customer yet.
+ * Manage entries lists a project's entries in the span and the days the cards
+ * show (ticket 08), which the page hands FormHost.
  */
 import {
   makeStyles,
@@ -152,9 +154,9 @@ export function TimePage() {
         </MessageBar>
       );
   } else {
-    const { customers } = time.data;
+    const { customers, span, start, end } = time.data;
     body = (
-      <FormHost>
+      <FormHost span={span} range={{ start, end }}>
         {(openForm) => (
           <>
             {customers.length === 0 && (

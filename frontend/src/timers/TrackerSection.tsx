@@ -11,9 +11,10 @@
  * user's first sync with the tracker runs, the list holds what was cached
  * before it and says so.
  *
- * The section shows the choice its form keeps (StopDialog's useTracker, and
- * the entry form's: spec next-ui-build-2, ticket 06): the options, the work
- * item chosen and the switch.
+ * The section shows the choice its form keeps, made with useTracker
+ * (frontend/src/timers/useTracker.ts) by the stop dialog and by the entry form
+ * (spec next-ui-build-2, tickets 06 and 07): the options, the work item chosen
+ * and the switch.
  */
 import {
   Combobox,

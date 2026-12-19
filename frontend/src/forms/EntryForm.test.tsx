@@ -11,6 +11,7 @@ import { theme } from "../theme";
 import { STORE_HINT, STORE_LABEL } from "../timers/TrackerSection";
 import {
   ADD_TITLE,
+  EDIT_TITLE,
   END_BEFORE_START_TEXT,
   EntryForm,
   PICK_TIMES_TEXT,
@@ -19,6 +20,7 @@ import {
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TrackerOptions = components["schemas"]["TrackerOptions"];
+type TimeEntry = components["schemas"]["TimeEntry"];
 
 /** Sunday 1 March 2026, 12:30 in Stockholm (00:30 on Monday in Auckland). */
 const NOW = new Date("2026-03-01T11:30:00Z");
@@ -73,15 +75,26 @@ interface Server {
   add?: (body: Record<string, unknown>) => Response;
   /** What POST /api/entries answers in `tracker` when storing was asked. */
   stored?: { stored: boolean; message: string };
+  /** PUT /api/entries/{id}'s answer; by default the entry as sent. */
+  edit?: (body: Record<string, unknown>) => Response;
+  /** POST /api/entries/{id}/delete's answer; by default it is deleted. */
+  remove?: () => Response;
 }
 
 /** The entries the form posted, with the JSON it sent. */
 let posts: Record<string, unknown>[] = [];
+/** Edit's saves and deletes: the path and the JSON sent. */
+let edits: { path: string; body: Record<string, unknown> }[] = [];
+let deletes: { path: string; body: Record<string, unknown> }[] = [];
+let trackerAsked = 0;
 let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
 function mockApi(server: Server = {}) {
   posts = [];
+  edits = [];
+  deletes = [];
+  trackerAsked = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
@@ -100,7 +113,23 @@ function mockApi(server: Server = {}) {
       }
       if (url.pathname === "/api/tracker/options") {
         expect(url.searchParams.get("project_id")).toBe("11");
+        trackerAsked += 1;
         return json(server.tracker ?? CONNECTED);
+      }
+      if (url.pathname === "/api/entries/70" && method === "PUT") {
+        edits.push({ path: url.pathname, body });
+        if (server.edit) return server.edit(body);
+        return json({
+          ...ENTRY,
+          start_local: `${String(body.start).replace("T", " ")}`.padEnd(19, ":00"),
+          end_local: `${String(body.end).replace("T", " ")}`.padEnd(19, ":00"),
+          hours: 2,
+          comment: body.comment,
+        });
+      }
+      if (url.pathname === "/api/entries/70/delete" && method === "POST") {
+        deletes.push({ path: url.pathname, body });
+        return server.remove ? server.remove() : json({ id: 70, project_id: 11 });
       }
       if (url.pathname === "/api/entries" && method === "POST") {
         posts.push(body);
@@ -139,16 +168,37 @@ function setup() {
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 }
 
-async function renderForm(customer: TimeCustomer = SHOP) {
+/** A finished entry of Checkout's, as Manage entries lists it. */
+const ENTRY: TimeEntry = {
+  id: 70,
+  project_id: 11,
+  start_local: "2026-02-27 09:00:30",
+  end_local: "2026-02-27 10:30:30",
+  hours: 1.5,
+  comment: "Built the summary",
+  work_item_id: 103,
+};
+
+async function renderForm(
+  customer: TimeCustomer = SHOP,
+  edit?: { entry: TimeEntry; onBack?: () => void },
+) {
   const onClose = vi.fn();
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={createQueryClient()}>
-        <EntryForm customer={customer} project={CHECKOUT} onClose={onClose} />
+        <EntryForm
+          customer={customer}
+          project={CHECKOUT}
+          entry={edit?.entry}
+          onClose={onClose}
+          onBack={edit?.onBack}
+          backLabel={edit?.onBack && "Back to the entries"}
+        />
       </QueryClientProvider>
     </FluentProvider>,
   );
-  const drawer = await findOverlay(ADD_TITLE);
+  const drawer = await findOverlay(edit ? EDIT_TITLE : ADD_TITLE);
   const q = within(drawer);
   const field = (label: string) => q.getByLabelText(label) as HTMLInputElement;
   return {
@@ -408,5 +458,178 @@ describe("Add time entry", () => {
     await user.clear(form.comment());
     await user.click(form.button("Close"));
     expect(form.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Edit entry", () => {
+  async function renderEdit(entry: TimeEntry = ENTRY) {
+    const onBack = vi.fn();
+    const form = await renderForm(SHOP, { entry, onBack });
+    return { ...form, onBack };
+  }
+
+  it("is filled in with the entry, without a tracker or a work item", async () => {
+    mockApi();
+    const form = await renderEdit();
+
+    expect(form.drawer).toHaveTextContent("Checkout – Shop AB");
+    expect(shown(form)).toEqual(["2026-02-27", "09:00", "2026-02-27", "10:30"]);
+    expect(form.comment()).toHaveValue("Built the summary");
+    await waitFor(() => expect(form.status()).toHaveTextContent("1.50 h"));
+    expect(within(form.drawer).queryByRole("region", { name: "Tracker", hidden: true })).toBeNull();
+    expect(form.workItem()).toBeNull();
+    expect(trackerAsked).toBe(0);
+    expect(form.button("Back to the entries")).toBeInTheDocument();
+  });
+
+  it("saves the times and comment, those unchanged with their seconds, and goes back", async () => {
+    const user = setup();
+    mockApi();
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    // Across midnight: it ends the next day.
+    fireEvent.change(form.endDate(), { target: { value: "2026-02-28" } });
+    fireEvent.change(form.endTime(), { target: { value: "00:15" } });
+    expect(form.status()).toHaveTextContent("15.25 h · ends the next day or later");
+    await user.clear(form.comment());
+    await user.type(form.comment(), "Night release");
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onBack).toHaveBeenCalledOnce());
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(edits).toEqual([
+      {
+        path: "/api/entries/70",
+        body: {
+          start: "2026-02-27T09:00:30",
+          end: "2026-02-28T00:15",
+          comment: "Night release",
+          request_id: expect.any(String),
+        },
+      },
+    ]);
+    expect(notifications).toEqual([
+      { text: "Entry saved: 2.00 h", intent: "success", sticky: false },
+    ]);
+  });
+
+  it("sends an emptied comment as none", async () => {
+    const user = setup();
+    mockApi();
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    await user.clear(form.comment());
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onBack).toHaveBeenCalledOnce());
+    expect(edits[0].body).toMatchObject({
+      start: "2026-02-27T09:00:30",
+      end: "2026-02-27T10:30:30",
+      comment: null,
+    });
+  });
+
+  it("waits for the user's zone before Save", async () => {
+    let answer: () => void = () => {};
+    mockApi({ meAnswered: new Promise<void>((resolve) => (answer = resolve)) });
+    const form = await renderEdit();
+
+    expect(shown(form)).toEqual(["2026-02-27", "09:00", "2026-02-27", "10:30"]);
+    expect(form.button("Save")).toBeDisabled();
+
+    answer();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+  });
+
+  it("refuses an end before the start, with Save disabled", async () => {
+    mockApi();
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    fireEvent.change(form.endTime(), { target: { value: "08:59" } });
+
+    expect(form.status()).toHaveTextContent(END_BEFORE_START_TEXT);
+    expect(form.endTime()).toHaveAttribute("aria-invalid", "true");
+    expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("keeps the form open with the server's refusal", async () => {
+    const user = setup();
+    mockApi({
+      edit: () => json({ detail: "The entry's timer is still running. Stop it first." }, 409),
+    });
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    await user.click(form.button("Save"));
+
+    expect(
+      await within(form.drawer).findByText("The entry's timer is still running. Stop it first."),
+    ).toBeInTheDocument();
+    expect(form.onBack).not.toHaveBeenCalled();
+    expect(notifications).toEqual([]);
+  });
+
+  it("Delete in the footer asks there, then deletes the entry and goes back", async () => {
+    const user = setup();
+    mockApi();
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    await user.click(form.button("Delete"));
+    const question = within(form.drawer).getByRole("alertdialog", { hidden: true });
+    expect(question).toHaveAccessibleName("Delete this entry?");
+    expect(question).toHaveTextContent("Fri 27 Feb09:00 → 10:30 · 1.50 h");
+    expect(deletes).toEqual([]);
+    await user.click(within(question).getByRole("button", { name: "Delete", hidden: true }));
+
+    await waitFor(() => expect(form.onBack).toHaveBeenCalledOnce());
+    expect(deletes).toEqual([
+      { path: "/api/entries/70/delete", body: { request_id: expect.any(String) } },
+    ]);
+    expect(edits).toEqual([]);
+    expect(notifications).toEqual([{ text: "Entry deleted", intent: "success", sticky: false }]);
+  });
+
+  it("Cancel on the question keeps the entry; a refused delete says why", async () => {
+    const user = setup();
+    mockApi({ remove: () => json({ detail: "No such entry" }, 404) });
+    const form = await renderEdit();
+    await waitFor(() => expect(form.button("Save")).toBeEnabled());
+
+    await user.click(form.button("Delete"));
+    await user.click(
+      within(within(form.drawer).getByRole("alertdialog", { hidden: true })).getByRole("button", {
+        name: "Cancel",
+        hidden: true,
+      }),
+    );
+    expect(within(form.drawer).queryByRole("alertdialog", { hidden: true })).toBeNull();
+    expect(deletes).toEqual([]);
+
+    await user.click(form.button("Delete"));
+    await user.click(
+      within(within(form.drawer).getByRole("alertdialog", { hidden: true })).getByRole("button", {
+        name: "Delete",
+        hidden: true,
+      }),
+    );
+
+    expect(await within(form.drawer).findByText("No such entry")).toBeInTheDocument();
+    expect(form.onBack).not.toHaveBeenCalled();
+  });
+
+  it("Cancel goes back without saving", async () => {
+    const user = setup();
+    mockApi();
+    const form = await renderEdit();
+
+    await user.type(form.comment(), " and more");
+    await user.click(form.button("Cancel"));
+
+    expect(form.onBack).toHaveBeenCalledOnce();
+    expect(edits).toEqual([]);
   });
 });

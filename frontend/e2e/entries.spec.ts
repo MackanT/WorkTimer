@@ -11,13 +11,22 @@
  * the user's clock; started an hour ago, the row is ticked and the rail's
  * timer shows the hour it has run; while it runs the form refuses another.
  *
+ * Manage entries (ticket 08): the row's ⋮ menu lists the project's finished
+ * entries this week (the seed's on Solberga Energi's Dashboards); an entry is
+ * edited to times of its own and deleted in its row, and the list's total and
+ * the card's hours follow each change. The list fits a phone.
+ *
  * The specs share one seeded database: the entries added here are on
- * Solberga Energi's Admin and Demo Webshop's Checkout, whose hours the other
- * specs compare only before and after their own changes. The timer started
- * here is discarded again.
+ * Solberga Energi's Admin and Demo Webshop's Checkout, and those edited and
+ * deleted on Solberga Energi's Dashboards, whose hours the other specs compare
+ * only before and after their own changes. The timer started here is
+ * discarded again.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { discardRunningTimers, noUpdateBadge, timeView } from "./global-setup";
+import type { components } from "../src/api/schema";
+import { discardRunningTimers, noUpdateBadge, projectId, timeView } from "./global-setup";
+
+type TimeEntry = components["schemas"]["TimeEntry"];
 
 const HOUR_MS = 3_600_000;
 
@@ -40,6 +49,15 @@ function projectRow(page: Page, customer: string, project: string) {
 /** A notification (the shell's toasts are list items named by their text). */
 function notification(page: Page, text: string | RegExp) {
   return page.getByRole("listitem", { name: text });
+}
+
+/**
+ * A notification shown while a drawer stays open: the toast is drawn above it, but
+ * the modal drawer hides the rest of the page from the accessibility tree (the
+ * Toaster's live region still announces it).
+ */
+function notificationBehind(page: Page, text: string | RegExp) {
+  return page.getByRole("listitem", { name: text, includeHidden: true });
 }
 
 function railTimers(page: Page) {
@@ -264,4 +282,151 @@ test("Start from past time starts the timer an hour ago, and the rail shows its 
   } finally {
     await discardRunningTimers(request);
   }
+});
+
+/**
+ * A project's row on the card behind an open drawer: the drawer is modal, so
+ * the page behind it is hidden from the accessibility tree meanwhile.
+ */
+function rowBehind(page: Page, customer: string, project: string) {
+  return page
+    .getByRole("region", { name: customer, includeHidden: true })
+    .getByRole("listitem", { includeHidden: true })
+    .filter({ has: page.getByTitle(project, { exact: true }) });
+}
+
+/** The row's ⋮ menu → Manage entries: the drawer. */
+async function openEntriesList(page: Page, customer: string, project: string) {
+  const row = projectRow(page, customer, project);
+  await row.getByRole("button", { name: `${project} menu` }).click();
+  await page.getByRole("menuitem", { name: "Manage entries" }).click();
+  const drawer = page.getByRole("dialog", { name: "Entries" });
+  await expect(drawer).toBeVisible();
+  return drawer;
+}
+
+/** A project's hours this week, as GET /api/time answers them. */
+async function hoursThisWeek(
+  request: APIRequestContext,
+  customer: string,
+  project: string,
+): Promise<number> {
+  const view = await timeView(request, { span: "Week" });
+  return view.customers.find((c) => c.name === customer)!.projects.find((p) => p.name === project)!
+    .hours;
+}
+
+/** The project's finished entries this week, newest first (GET /api/projects/{id}/entries). */
+async function entriesThisWeek(request: APIRequestContext, project: number): Promise<TimeEntry[]> {
+  const { start, end } = await timeView(request, { span: "Week" });
+  const response = await request.get(`/api/projects/${project}/entries`, {
+    params: { start, end },
+  });
+  expect(response.ok()).toBe(true);
+  return ((await response.json()) as { entries: TimeEntry[] }).entries;
+}
+
+/** The list's footer: "3 entries · 4.25 h", the hours summed as the list sums them. */
+function totalText(entries: TimeEntry[]): string {
+  const hours = entries.reduce((sum, entry) => sum + entry.hours, 0);
+  return `${entries.length} ${entries.length === 1 ? "entry" : "entries"} · ${hours.toFixed(2)} h`;
+}
+
+test("Manage entries edits an entry and deletes one, and the card's hours follow", async ({
+  page,
+  request,
+}) => {
+  const dashboards = await projectId(request, "Solberga Energi", "Dashboards");
+  const listed = await entriesThisWeek(request, dashboards);
+  // One of the seed's three entries this week (scripts/seed_demo.py, WEEK_PROJECT).
+  const target = listed.find((entry) => entry.comment === "Built the load chart")!;
+  expect(target).toBeDefined();
+  const day = target.start_local.slice(0, 10);
+  const before = await hoursThisWeek(request, "Solberga Energi", "Dashboards");
+  await openTimeTracker(page);
+  await page.getByRole("tab", { name: "Week" }).click();
+  const card = projectRow(page, "Solberga Energi", "Dashboards");
+  await expect(card).toContainText(`${before.toFixed(2)} h`);
+
+  const drawer = await openEntriesList(page, "Solberga Energi", "Dashboards");
+  await expect(drawer).toContainText("Dashboards – Solberga Energi · this week");
+  await expect(drawer.getByRole("listitem")).toHaveCount(listed.length);
+  await expect(drawer).toContainText(totalText(listed));
+
+  // Edit: the entry form filled in, with a back arrow to the list. The times
+  // are new ones (the seed's start at 06:00 or from Monday 00:00), so both are sent as picked.
+  await drawer
+    .getByRole("listitem")
+    .filter({ hasText: "Built the load chart" })
+    .getByRole("button", { name: /^Edit the entry of / })
+    .click();
+  const form = page.getByRole("dialog", { name: "Edit entry" });
+  await expect(form).toBeVisible();
+  await expect(form.getByRole("button", { name: "Back to the entries" })).toBeVisible();
+  await expect(form.getByLabel("Start date")).toHaveValue(day);
+  await expect(form.getByRole("textbox", { name: "Comment" })).toHaveValue("Built the load chart");
+  await form.getByLabel("Start time").fill("05:15");
+  await form.getByLabel("End date").fill(day);
+  await form.getByLabel("End time").fill("05:45");
+  await expect(form.getByRole("status")).toHaveText("0.50 h");
+  await form.getByRole("textbox", { name: "Comment" }).fill("Rebuilt the load chart");
+
+  const sent = page.waitForRequest(
+    (r) => r.method() === "PUT" && r.url().includes("/api/entries/"),
+  );
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+
+  expect((await sent).postDataJSON()).toMatchObject({
+    start: `${day}T05:15`,
+    end: `${day}T05:45`,
+    comment: "Rebuilt the load chart",
+  });
+  await expect(notificationBehind(page, "Entry saved: 0.50 h")).toBeVisible();
+  // Saving returns to the list, with the entry as saved.
+  const list = page.getByRole("dialog", { name: "Entries" });
+  await expect(list).toBeVisible();
+  const edited = list.getByRole("listitem").filter({ hasText: "Rebuilt the load chart" });
+  await expect(edited).toContainText("05:15 → 05:45");
+  await expect(edited).toContainText("0.50 h");
+  const afterEdit = await hoursThisWeek(request, "Solberga Energi", "Dashboards");
+  expect(afterEdit).toBeCloseTo(before - target.hours + 0.5, 2);
+  await expect(list).toContainText(totalText(await entriesThisWeek(request, dashboards)));
+  // The card behind the drawer has loaded again.
+  const behind = rowBehind(page, "Solberga Energi", "Dashboards");
+  await expect(behind).toContainText(`${afterEdit.toFixed(2)} h`);
+
+  // Delete: the row turns into its question.
+  await edited.getByRole("button", { name: /^Delete the entry of / }).click();
+  const question = list
+    .getByRole("listitem")
+    .getByRole("alertdialog", { name: /^Delete this entry\? 0\.50 h on \w{3} \d{1,2} \w{3}$/ });
+  await expect(question).toBeVisible();
+  await expect(list.getByRole("alertdialog")).toHaveCount(1);
+  await question.getByRole("button", { name: "Delete", exact: true }).click();
+
+  await expect(notificationBehind(page, "Entry deleted")).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(listed.length - 1);
+  await expect(list.getByText("Rebuilt the load chart")).toHaveCount(0);
+  const afterDelete = await hoursThisWeek(request, "Solberga Energi", "Dashboards");
+  expect(afterDelete).toBeCloseTo(before - target.hours, 2);
+  await expect(list).toContainText(totalText(await entriesThisWeek(request, dashboards)));
+  await expect(behind).toContainText(`${afterDelete.toFixed(2)} h`);
+  await list.getByRole("button", { name: "Close" }).click();
+  await expect(list).toBeHidden();
+  await expect(card).toContainText(`${afterDelete.toFixed(2)} h`);
+});
+
+test("Manage entries fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openTimeTracker(page);
+  await page.getByRole("tab", { name: "Week" }).click();
+
+  const drawer = await openEntriesList(page, "Solberga Energi", "Dashboards");
+  await expect.poll(async () => await drawer.boundingBox()).toMatchObject({ x: 0, width: 390 });
+  const row = drawer.getByRole("listitem").first();
+  await expect(row.getByRole("button", { name: /^Edit the entry of / })).toBeInViewport();
+  await expect(row.getByRole("button", { name: /^Delete the entry of / })).toBeInViewport();
+  await expect(drawer.getByRole("button", { name: "Add time entry" })).toBeInViewport();
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await expect(drawer).toBeHidden();
 });

@@ -22,8 +22,17 @@
  * undoes the entry, and the cards load again; a refusal keeps the form open
  * with its message.
  *
- * The times and the comment are a part of their own (EntryFields), ready for
- * ticket 08's Edit, which opens this form filled in with a back arrow.
+ * Edit (ticket 08, Manage entries' row): the same form filled in with the
+ * entry's start, end and comment, titled "Edit entry", with a back arrow to
+ * the list; its project and work item stay as they are, so it has no tracker
+ * section or work item. Save (PUT /api/entries/{id}, with a request id) sends
+ * a time left as it was with its seconds, so a comment-only edit re-prices
+ * nothing; it notifies "Entry saved: 1.50 h". The footer's Delete asks there
+ * ("Delete this entry?") and deletes it (POST /api/entries/{id}/delete).
+ *
+ * Opened from the list (a back arrow), Cancel and saving go back to it, also
+ * for Add time entry; else they close the drawer. Every change loads the
+ * cards and the list again.
  */
 import {
   Button,
@@ -37,7 +46,7 @@ import {
   Textarea,
   tokens,
 } from "@fluentui/react-components";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
@@ -50,14 +59,18 @@ import { COMMENT_PLACEHOLDER } from "../timers/StopDialog";
 import { TrackerSection } from "../timers/TrackerSection";
 import { useRequestId } from "../timers/useTimers";
 import { useTracker } from "../timers/useTracker";
-import { FormDrawer } from "./FormDrawer";
+import { DELETE_QUESTION, DELETED_TEXT, EntryWhen } from "./EntriesList";
+import { FormDrawer, type Confirmation } from "./FormDrawer";
 import { NOT_A_NUMBER } from "./ProjectForm";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
+type TimeEntry = components["schemas"]["TimeEntry"];
 
 export const ADD_TITLE = "Add time entry";
+export const EDIT_TITLE = "Edit entry";
 export const ADDED_TEXT = "Entry added";
+export const SAVED_TEXT = "Entry saved";
 export const END_BEFORE_START_TEXT = "The end is before the start.";
 export const PICK_TIMES_TEXT = "Pick a start and an end.";
 export const LATER_DAY_TEXT = "ends the next day or later";
@@ -90,6 +103,12 @@ const useStyles = makeStyles({
   },
   invalid: { color: tokens.colorPaletteRedForeground1 },
   workItemInput: { width: "170px" },
+  deleteButton: {
+    color: tokens.colorPaletteRedForeground1,
+    ":hover": { color: tokens.colorPaletteRedForeground1 },
+    ":hover:active": { color: tokens.colorPaletteRedForeground1 },
+  },
+  spacer: { flexGrow: 1 },
 });
 
 // ── The times and the comment ───────────────────────────────────────────────
@@ -110,6 +129,27 @@ function defaultTimes(now: number, zone: string): Times | undefined {
   const end = wallClockAt(now, zone);
   if (!start || !end) return undefined;
   return { startDate: start.date, startTime: start.time, endDate: end.date, endTime: end.time };
+}
+
+/** An entry's times, as they read on the user's clock ("YYYY-MM-DD HH:MM:SS"). */
+function timesOf(entry: TimeEntry): Times {
+  return {
+    startDate: entry.start_local.slice(0, 10),
+    startTime: entry.start_local.slice(11, 16),
+    endDate: entry.end_local.slice(0, 10),
+    endTime: entry.end_local.slice(11, 16),
+  };
+}
+
+/**
+ * A time to send, YYYY-MM-DDTHH:MM: the entry's own with its seconds while
+ * the field shows it unchanged, so saving re-prices nothing there.
+ */
+function sendable(date: string, time: string, original?: string): string {
+  if (original && original.slice(0, 10) === date && original.slice(11, 16) === time) {
+    return original.replace(" ", "T");
+  }
+  return `${date}T${time}`;
 }
 
 /** What the times say: complete or not, the end before the start, the duration's line. */
@@ -238,7 +278,65 @@ function useAddEntry() {
       }),
     onSettled: (_, error) => {
       requestId.settle(error);
-      return queryClient.invalidateQueries({ queryKey: ["time"] });
+      return invalidateEntries(queryClient);
+    },
+  });
+}
+
+/** The cards and Manage entries' lists load again. */
+function invalidateEntries(queryClient: QueryClient) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["time"] }),
+    queryClient.invalidateQueries({ queryKey: ["entries"] }),
+  ]);
+}
+
+/** What Save sends: the entry's new times and comment. */
+interface EditValues {
+  id: number;
+  start: string;
+  end: string;
+  comment: string;
+}
+
+/** Edit's Save, with the form's request id for it; then the cards and the list load again. */
+function useEditEntry() {
+  const queryClient = useQueryClient();
+  const requestId = useRequestId();
+  return useMutation({
+    mutationFn: (values: EditValues) =>
+      api.put("/api/entries/{entry_id}", {
+        path: { entry_id: values.id },
+        body: {
+          start: values.start,
+          end: values.end,
+          comment: values.comment.trim() ? values.comment : null,
+          request_id: requestId.take(),
+        },
+      }),
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return invalidateEntries(queryClient);
+    },
+  });
+}
+
+/**
+ * Edit's Delete, with the form's request id for it; then the cards and the
+ * list load again. The list's rows delete as EntriesList.tsx's does.
+ */
+function useDeleteEntry() {
+  const queryClient = useQueryClient();
+  const requestId = useRequestId();
+  return useMutation({
+    mutationFn: (entryId: number) =>
+      api.post("/api/entries/{entry_id}/delete", {
+        path: { entry_id: entryId },
+        body: { request_id: requestId.take() },
+      }),
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return invalidateEntries(queryClient);
     },
   });
 }
@@ -250,19 +348,41 @@ export interface EntryFormProps {
   customer: TimeCustomer;
   /** The project the entry is for. */
   project: TimeProject;
+  /** Edit this finished entry of the project's; Add a new one without. */
+  entry?: TimeEntry;
   onClose: () => void;
-  /** Opened from another form: its back arrow returns there. */
+  /** Opened from another form (Manage entries): its back arrow, Cancel and saving return there. */
   onBack?: () => void;
+  /** The back arrow's name, "Back" unless said. */
+  backLabel?: string;
 }
 
-export function EntryForm({ customer, project, onClose, onBack }: EntryFormProps) {
-  const styles = useStyles();
-  const formId = useId();
+export function EntryForm({ entry, ...props }: EntryFormProps) {
+  return entry ? <EditEntryForm {...props} entry={entry} /> : <AddEntryForm {...props} />;
+}
+
+/** The user's zone (/api/me), for the times; undefined until it is known. */
+function useZone() {
   const me = useQuery({
     queryKey: ["me"],
     queryFn: ({ signal }) => api.get("/api/me", { signal }),
   });
-  const zone = me.data?.timezone;
+  const loadError =
+    me.isError && !(me.error instanceof SignedOutError) ? errorMessage(me.error) : null;
+  return { zone: me.data?.timezone, loadError };
+}
+
+function AddEntryForm({
+  customer,
+  project,
+  onClose,
+  onBack,
+  backLabel,
+}: Omit<EntryFormProps, "entry">) {
+  const styles = useStyles();
+  const formId = useId();
+  const { zone, loadError } = useZone();
+  const leave = onBack ?? onClose;
 
   // An hour before the form opened and then, on the user's clock once their zone is known.
   const [opened] = useState(() => Date.now());
@@ -313,16 +433,13 @@ export function EntryForm({ customer, project, onClose, onBack }: EntryFormProps
         if (entry.tracker) {
           notify(entry.tracker.message, entry.tracker.stored ? "success" : "error");
         }
-        onClose();
+        leave();
       },
       // A signed-out tab says so in its banner.
       onError: (failure) =>
         setError(failure instanceof SignedOutError ? null : errorMessage(failure)),
     });
   };
-
-  const loadError =
-    me.isError && !(me.error instanceof SignedOutError) ? errorMessage(me.error) : null;
 
   return (
     <FormDrawer
@@ -333,9 +450,10 @@ export function EntryForm({ customer, project, onClose, onBack }: EntryFormProps
       busy={busy}
       onClose={onClose}
       onBack={onBack}
+      backLabel={backLabel}
       footer={
         <>
-          <Button disabled={busy} onClick={onClose}>
+          <Button disabled={busy} onClick={leave}>
             Cancel
           </Button>
           <Button appearance="primary" type="submit" form={formId} disabled={!canSave}>
@@ -382,6 +500,152 @@ export function EntryForm({ customer, project, onClose, onBack }: EntryFormProps
         ) : (
           <Spinner size="tiny" label="Loading the tracker…" />
         )}
+
+        {loadError && (
+          <MessageBar intent="error">
+            <MessageBarBody>{loadError}</MessageBarBody>
+          </MessageBar>
+        )}
+        {error && (
+          <MessageBar intent="error">
+            <MessageBarBody>{error}</MessageBarBody>
+          </MessageBar>
+        )}
+      </form>
+    </FormDrawer>
+  );
+}
+
+function EditEntryForm({
+  customer,
+  project,
+  entry,
+  onClose,
+  onBack,
+  backLabel,
+}: EntryFormProps & { entry: TimeEntry }) {
+  const styles = useStyles();
+  const formId = useId();
+  const { zone, loadError } = useZone();
+  const leave = onBack ?? onClose;
+
+  const [original] = useState(() => timesOf(entry));
+  const [times, setTimes] = useState<Times>(original);
+  const [comment, setComment] = useState(entry.comment ?? "");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const edit = useEditEntry();
+  const remove = useDeleteEntry();
+  const busy = edit.isPending || remove.isPending;
+
+  const judged = zone === undefined ? undefined : judge(times, zone);
+  const dirty =
+    (Object.keys(original) as (keyof Times)[]).some((key) => times[key] !== original[key]) ||
+    comment !== (entry.comment ?? "");
+  const canSave = judged?.valid === true && !busy;
+
+  // A signed-out tab says so in its banner.
+  const failed = (failure: unknown) =>
+    setError(failure instanceof SignedOutError ? null : errorMessage(failure));
+
+  const submit = () => {
+    if (!canSave) return;
+    setError(null);
+    const values: EditValues = {
+      id: entry.id,
+      start: sendable(times.startDate, times.startTime, entry.start_local),
+      end: sendable(times.endDate, times.endTime, entry.end_local),
+      comment,
+    };
+    edit.mutate(values, {
+      onSuccess: (saved) => {
+        notify(`${SAVED_TEXT}: ${formatHours(saved.hours)}`, "success");
+        leave();
+      },
+      onError: failed,
+    });
+  };
+
+  const confirmation: Confirmation | null = asking
+    ? {
+        title: DELETE_QUESTION,
+        children: (
+          <>
+            <EntryWhen entry={entry} /> · {formatHours(entry.hours)}
+          </>
+        ),
+        confirmLabel: "Delete",
+        danger: true,
+        busy: remove.isPending,
+        onCancel: () => setAsking(false),
+        onConfirm: () => {
+          setError(null);
+          remove.mutate(entry.id, {
+            onSuccess: () => {
+              notify(DELETED_TEXT, "success");
+              leave();
+            },
+            onError: (failure) => {
+              setAsking(false);
+              failed(failure);
+            },
+          });
+        },
+      }
+    : null;
+
+  return (
+    <FormDrawer
+      title={EDIT_TITLE}
+      sub={`${project.name} – ${customer.name}`}
+      dot={customer.color}
+      dirty={dirty}
+      busy={busy}
+      onClose={onClose}
+      onBack={onBack}
+      backLabel={backLabel}
+      confirmation={confirmation}
+      footer={
+        <>
+          <Button
+            appearance="subtle"
+            className={styles.deleteButton}
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              setAsking(true);
+            }}
+          >
+            Delete
+          </Button>
+          <span className={styles.spacer} />
+          <Button disabled={busy} onClick={leave}>
+            Cancel
+          </Button>
+          <Button appearance="primary" type="submit" form={formId} disabled={!canSave}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className={styles.form}
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <EntryFields
+          times={times}
+          judged={judged}
+          onTimes={(change) => setTimes((old) => ({ ...old, ...change }))}
+          comment={comment}
+          onComment={setComment}
+          disabled={busy}
+        />
 
         {loadError && (
           <MessageBar intent="error">

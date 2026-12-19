@@ -75,6 +75,7 @@ describe("a project row's menu", () => {
     expect(await items()).toEqual([
       "Add time entry",
       "Start from past time",
+      "Manage entries",
       "Update project",
       "Disable project",
     ]);
@@ -102,6 +103,7 @@ describe("a project row's menu", () => {
     expect(parts).toEqual([
       "Add time entry",
       "Start from past time",
+      "Manage entries",
       "—",
       "Update project",
       "Disable project",
@@ -119,6 +121,23 @@ describe("a project row's menu", () => {
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({
       kind: "pastStart",
+      customer: ACME,
+      project: BUILD,
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("has Manage entries third, which opens the project's entries", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Build menu" }));
+    expect((await items())[2]).toBe("Manage entries");
+    await user.click(screen.getByRole("menuitem", { name: "Manage entries" }));
+
+    expect(openForm).toHaveBeenCalledExactlyOnceWith({
+      kind: "entries",
       customer: ACME,
       project: BUILD,
     });

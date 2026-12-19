@@ -564,7 +564,7 @@ class TrackerProjects(BaseModel):
                     "it use")
 
 
-# ── Time entries (POST /api/entries) ────────────────────────────────────────
+# ── Time entries (/api/entries, /api/projects/{id}/entries) ─────────────────
 
 
 class AddEntry(BaseModel):
@@ -610,3 +610,46 @@ class AddedEntry(TimeEntry):
     tracker: TrackerStored | None = Field(
         None, description="Storing the comment to the tracker, only when the add asked for it: "
                           "the entry is saved whatever it answered")
+
+
+class ProjectEntries(BaseModel):
+    """A project's finished entries in a range (GET /api/projects/{id}/entries),
+    newest first: Manage entries' list."""
+
+    entries: list[TimeEntry]
+
+
+class EditEntry(BaseModel):
+    """Change a finished entry's times and comment (PUT /api/entries/{id}):
+    Manage entries' Edit. Its project and work item stay as they are."""
+
+    start: NaiveDatetime = Field(
+        description="Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. "
+                    "On another day, the entry belongs to that day and takes its rate and "
+                    "bonus")
+    end: NaiveDatetime = Field(
+        description="Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. "
+                    "Not before the start; a later day is fine")
+    comment: str | None = Field(
+        None, description="What work was done: the entry's comment; null or empty for none")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeleteEntry(BaseModel):
+    """Delete a finished entry (POST /api/entries/{id}/delete): Manage
+    entries' Delete. A running timer's entry is the stop dialog's to discard."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeletedEntry(BaseModel):
+    """The finished entry a delete deleted."""
+
+    id: int = Field(description="The time entry's key")
+    project_id: int = Field(description="The project it was logged under")

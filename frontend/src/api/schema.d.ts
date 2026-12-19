@@ -183,6 +183,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Edit Entry
+         * @description Change the finished entry's start, end and comment (on the user's
+         *     clock), and answer it as saved, re-priced from its new times: at the new
+         *     day's rate and bonus when it starts on another day, which it then belongs
+         *     to. Its project and work item stay. 422 {"detail": "The end is before the
+         *     start"} for an end before the start; 409 for a running timer's entry. With
+         *     a request id, a repeat within 24 hours gets the first answer and changes
+         *     nothing.
+         */
+        put: operations["edit_entry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/entries/{entry_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Entry
+         * @description Delete the finished entry. 409 for a running timer's entry: the stop
+         *     dialog discards those. With a request id, a repeat within 24 hours gets
+         *     the first answer and deletes nothing (without one, a repeat finds it
+         *     deleted: 404).
+         */
+        post: operations["delete_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -270,6 +319,29 @@ export interface paths {
          *     repeat within 24 hours gets the first answer and changes nothing.
          */
         post: operations["disable_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Entries
+         * @description The project's finished entries dated in the range (the day each
+         *     belongs to: its start's), newest first. A running timer's entry is not
+         *     one of them. 422 {"detail": "start is after end"} for a range that ends
+         *     before it starts.
+         */
+        get: operations["project_entries"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -796,6 +868,34 @@ export interface components {
             customers: components["schemas"]["CustomerSummary"][];
         };
         /**
+         * DeleteEntry
+         * @description Delete a finished entry (POST /api/entries/{id}/delete): Manage
+         *     entries' Delete. A running timer's entry is the stop dialog's to discard.
+         */
+        DeleteEntry: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * DeletedEntry
+         * @description The finished entry a delete deleted.
+         */
+        DeletedEntry: {
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it was logged under
+             */
+            project_id: number;
+        };
+        /**
          * Disable
          * @description Disable a project or a customer: it leaves the Time Tracker, and the
          *     Data Input page can enable it again. Refused while a timer runs on the
@@ -837,6 +937,35 @@ export interface components {
             id: number;
             /** Project Id */
             project_id: number;
+        };
+        /**
+         * EditEntry
+         * @description Change a finished entry's times and comment (PUT /api/entries/{id}):
+         *     Manage entries' Edit. Its project and work item stay as they are.
+         */
+        EditEntry: {
+            /**
+             * Comment
+             * @description What work was done: the entry's comment; null or empty for none
+             */
+            comment?: string | null;
+            /**
+             * End
+             * Format: date-time
+             * @description Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine
+             */
+            end: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             * @description Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. On another day, the entry belongs to that day and takes its rate and bonus
+             */
+            start: string;
         };
         /**
          * EnableCustomer
@@ -910,6 +1039,15 @@ export interface components {
              * @description Its default work item (Git ID), which the stop dialog's Tracker-ID preselects; null for none
              */
             work_item_id: number | null;
+        };
+        /**
+         * ProjectEntries
+         * @description A project's finished entries in a range (GET /api/projects/{id}/entries),
+         *     newest first: Manage entries' list.
+         */
+        ProjectEntries: {
+            /** Entries */
+            entries: components["schemas"]["TimeEntry"][];
         };
         /**
          * ProjectOption
@@ -1254,6 +1392,47 @@ export interface components {
             name: string;
             /** Projects */
             projects: components["schemas"]["TimeProject"][];
+        };
+        /**
+         * TimeEntry
+         * @description A finished time entry.
+         */
+        TimeEntry: {
+            /**
+             * Comment
+             * @description What work was done; null for no comment
+             */
+            comment: string | null;
+            /**
+             * End Local
+             * @description Its end on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            end_local: string;
+            /**
+             * Hours
+             * @description The exact duration in hours
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it is logged under
+             */
+            project_id: number;
+            /**
+             * Start Local
+             * @description Its start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
+            /**
+             * Work Item Id
+             * @description The tracker work item it is for; null for none
+             */
+            work_item_id: number | null;
         };
         /**
          * TimeProject
@@ -2051,6 +2230,132 @@ export interface operations {
             };
         };
     };
+    edit_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The time entry's key */
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such entry */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The entry is a running timer's */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The time entry's key */
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such entry, or it is deleted already */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The entry is a running timer's */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -2298,6 +2603,61 @@ export interface operations {
             };
             /** @description A timer runs on the project */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_entries: {
+        parameters: {
+            query: {
+                /** @description The range's first day on the user's calendar, YYYY-MM-DD: the span's */
+                start: string;
+                /** @description The range's last day on the user's calendar, YYYY-MM-DD */
+                end: string;
+            };
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectEntries"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

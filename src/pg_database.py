@@ -296,7 +296,13 @@ class InvalidStop(ValueError):
 
 
 class InvalidEntry(ValueError):
-    """add_time_entry refused the entry's times: an end before its start."""
+    """add_time_entry or edit_finished_entry refused the entry's times: an
+    end before its start."""
+
+
+class EntryConflict(ValueError):
+    """edit_finished_entry or delete_finished_entry refused: the entry is a
+    running timer's, which the stop dialog stops or discards."""
 
 
 class ProjectConflict(ValueError):
@@ -328,6 +334,7 @@ class RateConflict(ValueError):
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 END_BEFORE_START = "The end is before the start"
+ENTRY_TIMER_RUNS = "The entry's timer is still running. Stop it first."
 
 
 def _timer_runs_text(project_name: str) -> str:
@@ -855,16 +862,101 @@ class PgDatabase:
             key = self._start(conn, int(project_id), start, tz, git_id, comment or None)
             self._stop(conn, key, ended)
             self.log_engine.info(f"Added a time entry to project {project_id}")
-            time_id, project, start_time, end_time, hours, saved, work_item = conn.execute(
+            return self._time_entry_row(conn, key)
+
+    _TIME_ENTRY_ROW = (f"key_time_entry, fk_project, {_local('started_at')}, "
+                       f"{_local('ended_at')}, duration_hours::float8, comment, bk_work_item")
+    """The columns of a TimeEntryRow, in its order."""
+
+    @staticmethod
+    def _typed_entry(row) -> TimeEntryRow:
+        time_id, project, start_time, end_time, hours, comment, work_item = row
+        return TimeEntryRow(int(time_id), int(project), start_time, end_time, float(hours),
+                            comment, None if work_item is None else int(work_item))
+
+    def _time_entry_row(self, conn, key: int) -> TimeEntryRow:
+        return self._typed_entry(conn.execute(
+            f"select {self._TIME_ENTRY_ROW} from time_entries where key_time_entry = %s",
+            (key,)).fetchone())
+
+    @staticmethod
+    def _lock_finished_entry(conn, time_id: int) -> int:
+        """The finished entry `time_id`, locked against a stop or another edit
+        at the same time; its key. LookupError when the user has no such
+        entry (or it is deleted), EntryConflict when it is a running timer's."""
+        found = conn.execute(
+            "select key_time_entry, ended_at from time_entries "
+            "where key_time_entry = %s and deleted_at is null for update",
+            (int(time_id),)).fetchone()
+        if found is None:
+            raise LookupError(f"No time entry {time_id}")
+        key, ended = found
+        if ended is None:
+            raise EntryConflict(ENTRY_TIMER_RUNS)
+        return int(key)
+
+    def finished_entries(self, project_id: int, first: date, last: date) -> list[TimeEntryRow]:
+        """The project's finished entries dated from `first` to `last` (the
+        days they belong to: their starts' days), newest first: the new front
+        end's Manage entries (spec next-ui-build-2, ticket 08; decision 34),
+        typed (C5), so NiceGUI keeps get_completed_entries as it is. Any of
+        the user's projects, enabled or not; LookupError when the user has no
+        such project."""
+        with self._tx() as conn:
+            if not self._one(conn, "select exists (select from projects where key_project = %s)",
+                             (int(project_id),)):
+                raise LookupError(f"No project {project_id}")
+            rows = conn.execute(
                 f"""
-                select key_time_entry, fk_project, {_local('started_at')},
-                       {_local('ended_at')}, duration_hours::float8, comment, bk_work_item
-                from time_entries where key_time_entry = %s
+                select {self._TIME_ENTRY_ROW} from time_entries
+                where fk_project = %s and ended_at is not null and deleted_at is null
+                  and fk_date between %s and %s
+                order by started_at desc, key_time_entry desc
                 """,
-                (key,),
-            ).fetchone()
-            return TimeEntryRow(int(time_id), int(project), start_time, end_time, float(hours),
-                                saved, None if work_item is None else int(work_item))
+                (int(project_id), _date_key(first), _date_key(last))).fetchall()
+            return [self._typed_entry(row) for row in rows]
+
+    def edit_finished_entry(self, time_id: int, start: datetime, end: datetime,
+                            comment: str | None = None) -> TimeEntryRow:
+        """The finished entry `time_id` from `start` to `end` with `comment`
+        (empty or None: none), and the entry as saved: Manage entries' Edit
+        (spec next-ui-build-2, ticket 08; decision 34), typed and refusing
+        what NiceGUI's update_time_entry lets through (C5), which stays as it
+        is. `start` and `end` are naive times on the user's clock (C4), read
+        in their zone. Its project and work item stay; it is re-priced as
+        _edit_time_entry re-prices: from the new times at its own wage and
+        bonus, or at the new day's when the start moves to another day, which
+        the entry then belongs to. InvalidEntry for an end before the start;
+        EntryConflict for a running timer's entry; LookupError when the user
+        has no such entry."""
+        if start.tzinfo is not None or end.tzinfo is not None:
+            raise ValueError("start and end are naive times on the user's clock")
+        start, end = start.replace(microsecond=0), end.replace(microsecond=0)
+        with self._tx() as conn:
+            key = self._lock_finished_entry(conn, time_id)
+            tz = self._timezone(conn)
+            # As instants, as add_time_entry compares them (a clock change's hours).
+            if end.replace(tzinfo=tz).timestamp() < start.replace(tzinfo=tz).timestamp():
+                raise InvalidEntry(END_BEFORE_START)
+            self._edit_time_entry(conn, key, start_time=f"{start:%Y-%m-%d %H:%M:%S}",
+                                  end_time=f"{end:%Y-%m-%d %H:%M:%S}", comment=comment or "")
+            self.log_engine.info(f"Edited time entry {key}")
+            return self._time_entry_row(conn, key)
+
+    def delete_finished_entry(self, time_id: int) -> TimeEntryRow:
+        """Delete the finished entry `time_id`, and answer it as it was:
+        Manage entries' Delete (spec next-ui-build-2, ticket 08), typed and
+        refusing a running timer's entry (C5), so NiceGUI keeps
+        delete_time_entry as it is. EntryConflict for a running timer's entry
+        (the stop dialog discards those); LookupError when the user has no
+        such entry, or it is deleted already."""
+        with self._tx() as conn:
+            key = self._lock_finished_entry(conn, time_id)
+            row = self._time_entry_row(conn, key)
+            conn.execute("update time_entries set deleted_at = now() where key_time_entry = %s",
+                         (key,))
+            self.log_engine.info(f"Deleted time entry {key}")
+            return row
 
     def delete_time_row(self, customer_id: int, project_id: int) -> int | None:
         """Discard the project's running timer; returns its entry's key, or
