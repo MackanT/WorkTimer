@@ -18,6 +18,15 @@ changes here. They write through new typed data-layer methods (add_customer,
 change_customer, enable_customer_again: C5), so NiceGUI keeps its
 insert_customer, update_customer and enable_customer as they are.
 
+Its rates (ticket 05, decision 31): POST /api/customers/{customer_id}/rate-preview
+tells what a rate from a day would re-price (preview_rate_change, as NiceGUI's
+preview_customer_rate; nothing changes), the PUT's optional `rate` saves one
+with the rest in one transaction, and POST
+/api/customers/{customer_id}/rates/remove removes a rate change: the earlier
+period's rate from its day (remove_rate_change, as set_customer_rate sets it),
+409 for the first period or a day no period starts on. Both re-price the
+finished entries dated where the rate changes, and say how many.
+
 POST /api/customers/{customer_id}/disable (ticket 03, decision 33) takes the
 customer, and its projects with it, off the Time Tracker; the Data Input page
 enables it again. It is refused with 409 "A timer runs on <project>. Stop it
@@ -52,6 +61,8 @@ from ..pg_database import (
     CustomerInfo,
     DisableConflict,
     InvalidCustomer,
+    RateConflict,
+    RatePlan as RatePlanRow,
 )
 from .deps import ApiUser, CurrentUser
 from .models import (
@@ -62,9 +73,13 @@ from .models import (
     CustomerSummary,
     Disable,
     EnableCustomer,
+    RateChange,
     RatePeriod,
+    RatePlan,
+    RemoveRate,
     SavedCustomer,
     UpdateCustomer,
+    UpdatedCustomer,
 )
 from .requests import Answer, RequestIds
 from .routes_time import _color as card_color
@@ -72,7 +87,8 @@ from .routes_time import _color as card_color
 NO_SUCH_CUSTOMER = "No such customer"
 
 REQUESTS = RequestIds()
-"""The customer requests' ids (add, update, enable, disable), each user's, kept for 24 hours."""
+"""The customer requests' ids (add, update, a rate change's removal, enable,
+disable), each user's, kept for 24 hours."""
 
 router = APIRouter(tags=["customers"])
 
@@ -137,7 +153,7 @@ async def add_customer(user: CurrentUser, body: AddCustomer) -> JSONResponse:
 
 @router.put(
     "/customers/{customer_id}",
-    response_model=SavedCustomer,
+    response_model=UpdatedCustomer,
     responses={
         **_NOT_FOUND,
         409: {"model": ApiError, "description": "Another customer has the name"},
@@ -150,24 +166,85 @@ async def update_customer(
     body: UpdateCustomer,
 ) -> JSONResponse:
     """Rename the customer and set its settings, each as given (null clears
-    it); its currency and rates stay. When that touches the tracker
-    connection, it restarts in the background. With a request id, a repeat
-    within 24 hours gets the first answer and changes nothing."""
+    it), and with `rate` its hourly rate from a day, in one transaction: the
+    entries dated where the rate changes are re-priced. Its currency stays.
+    When that touches the tracker connection, it restarts in the background.
+    With a request id, a repeat within 24 hours gets the first answer and
+    changes nothing."""
+    rate = body.rate
 
     async def update() -> Answer:
         try:
             changed = await user.call(
                 "change_customer", customer_id, body.name, body.color, body.expected_work_pct,
-                body.tracker, body.tracker_project, body.extra_tracker_projects)
+                body.tracker, body.tracker_project, body.extra_tracker_projects,
+                wage=rate.wage if rate else None, rate_from=rate.valid_from if rate else None)
         except LookupError:
             return Answer(404, {"detail": NO_SUCH_CUSTOMER})
         except CustomerConflict as e:
             return Answer(409, {"detail": str(e)})
         except InvalidCustomer as e:
             return Answer(422, {"detail": str(e)})
-        return Answer(200, _saved(user, changed.customer, changed.tracker_changed))
+        saved = _saved(user, changed.customer, changed.tracker_changed)
+        return Answer(200, jsonable_encoder(UpdatedCustomer(
+            **saved, entries_repriced=changed.entries_repriced)))
 
     answer = await REQUESTS.answer(user.key, body.request_id, update)
+    return JSONResponse(answer.body, status_code=answer.status)
+
+
+@router.post(
+    "/customers/{customer_id}/rate-preview",
+    response_model=RatePlan,
+    responses={**_NOT_FOUND, 422: {"description": "A bad value: a negative rate, not a date"}},
+)
+async def rate_preview(
+    user: CurrentUser,
+    customer_id: Annotated[int, Path(description="The customer's key")],
+    body: RateChange,
+) -> JSONResponse:
+    """What the rate from its day would re-price, as the customer form tells
+    it before saving: the rate periods before and after, and the finished
+    entries re-priced with their cost before and after. Nothing changes."""
+    try:
+        plan = await user.call("preview_rate_change", customer_id, body.wage, body.valid_from)
+    except LookupError:
+        return JSONResponse({"detail": NO_SUCH_CUSTOMER}, status_code=404)
+    except InvalidCustomer as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    return JSONResponse(jsonable_encoder(_plan(plan)))
+
+
+@router.post(
+    "/customers/{customer_id}/rates/remove",
+    response_model=RatePlan,
+    responses={
+        **_NOT_FOUND,
+        409: {"model": ApiError,
+              "description": "The first rate period, or a day no period starts on"},
+    },
+)
+async def remove_rate(
+    user: CurrentUser,
+    customer_id: Annotated[int, Path(description="The customer's key")],
+    body: RemoveRate,
+) -> JSONResponse:
+    """Remove the rate change on its day, and answer what that did: the
+    earlier period's rate applies from then until the next change, the
+    entries dated in that span re-priced. 409 for the first period, which has
+    no earlier rate, and for a day no period starts on. With a request id, a
+    repeat within 24 hours gets the first answer and changes nothing."""
+
+    async def remove() -> Answer:
+        try:
+            plan = await user.call("remove_rate_change", customer_id, body.valid_from)
+        except LookupError:
+            return Answer(404, {"detail": NO_SUCH_CUSTOMER})
+        except RateConflict as e:
+            return Answer(409, {"detail": str(e)})
+        return Answer(200, jsonable_encoder(_plan(plan)))
+
+    answer = await REQUESTS.answer(user.key, body.request_id, remove)
     return JSONResponse(answer.body, status_code=answer.status)
 
 
@@ -251,5 +328,17 @@ def _details(row: CustomerRow) -> CustomerDetails:
         color=card_color(row.color), expected_work_pct=row.expected_work_pct,
         currency=row.currency, tracker=row.tracker_name, tracker_project=row.tracker_project,
         extra_tracker_projects=list(row.extra_tracker_projects),
-        rates=[RatePeriod(valid_from=p.valid_from, valid_to=p.valid_to, wage=p.wage)
-               for p in row.rates])
+        rates=_periods(row.rates))
+
+
+def _periods(periods) -> list[RatePeriod]:
+    return [RatePeriod(valid_from=p.valid_from, valid_to=p.valid_to, wage=p.wage)
+            for p in periods]
+
+
+def _plan(row: RatePlanRow) -> RatePlan:
+    return RatePlan(
+        currency=row.currency, wage=row.wage, valid_from=row.valid_from,
+        before=_periods(row.before), after=_periods(row.after), entries=row.entries,
+        first_day=row.first_day, last_day=row.last_day,
+        cost_before=round(float(row.cost_before), 2), cost_after=round(float(row.cost_after), 2))

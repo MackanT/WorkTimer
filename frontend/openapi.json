@@ -563,6 +563,30 @@
         "title": "ProjectOption",
         "type": "object"
       },
+      "RateChange": {
+        "description": "An hourly rate from a day until the next change after it, back-dated or\nnot: the time entries dated in that span are re-priced at it.",
+        "properties": {
+          "valid_from": {
+            "description": "Its first day, on the user's calendar",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "The hourly rate, in the customer's currency",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wage",
+          "valid_from"
+        ],
+        "title": "RateChange",
+        "type": "object"
+      },
       "RatePeriod": {
         "description": "A period of a customer's hourly rate.",
         "properties": {
@@ -597,6 +621,128 @@
           "wage"
         ],
         "title": "RatePeriod",
+        "type": "object"
+      },
+      "RatePlan": {
+        "description": "What an hourly rate from a day re-prices: the preview's answer (POST\n/api/customers/{id}/rate-preview, nothing changed), or what a removal did\n(POST /api/customers/{id}/rates/remove).",
+        "properties": {
+          "after": {
+            "description": "The rate periods after it, oldest first: the same as before when it is already the rate from then",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "before": {
+            "description": "The rate periods before the change, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "Before",
+            "type": "array"
+          },
+          "cost_after": {
+            "description": "Their cost after, to 2 decimals",
+            "title": "Cost After",
+            "type": "number"
+          },
+          "cost_before": {
+            "description": "The re-priced entries' cost before, to 2 decimals",
+            "title": "Cost Before",
+            "type": "number"
+          },
+          "currency": {
+            "description": "ISO 4217 code: the customer's, the rates' and costs'",
+            "title": "Currency",
+            "type": "string"
+          },
+          "entries": {
+            "description": "The finished time entries re-priced: those dated where the rate changes. A running timer takes the new rate and is priced at it when it stops",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first re-priced entry's date",
+            "title": "First Day"
+          },
+          "last_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last re-priced entry's date",
+            "title": "Last Day"
+          },
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "The hourly rate from valid_from",
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "wage",
+          "valid_from",
+          "before",
+          "after",
+          "entries",
+          "first_day",
+          "last_day",
+          "cost_before",
+          "cost_after"
+        ],
+        "title": "RatePlan",
+        "type": "object"
+      },
+      "RemoveRate": {
+        "description": "Remove a rate change (POST /api/customers/{id}/rates/remove): the\nearlier period's rate applies from its day, its entries re-priced.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "valid_from": {
+            "description": "The first day of the rate period to remove: not the first period's, which has no earlier rate",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid_from"
+        ],
+        "title": "RemoveRate",
         "type": "object"
       },
       "RunningTimer": {
@@ -1263,7 +1409,7 @@
         "type": "object"
       },
       "UpdateCustomer": {
-        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it. The currency and the rates stay as they are.",
+        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it, and with `rate` its hourly rate from a day.\nThe currency stays as it is.",
         "properties": {
           "color": {
             "anyOf": [
@@ -1306,6 +1452,17 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateChange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A new hourly rate from a day, saved with the rest in one transaction, as the preview showed it; null or left out: the rates stay as they are"
           },
           "request_id": {
             "anyOf": [
@@ -1452,6 +1609,44 @@
           "work_item_id"
         ],
         "title": "UpdateProject",
+        "type": "object"
+      },
+      "UpdatedCustomer": {
+        "description": "A customer an update saved, and what its rate change re-priced.",
+        "properties": {
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "entries_repriced": {
+            "description": "The finished time entries its rate change re-priced: the notification says so; 0 without a rate change",
+            "title": "Entries Repriced",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tracker_restarts": {
+            "description": "The change touched the user's tracker connection, which restarts in the background: the notification says so",
+            "title": "Tracker Restarts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "tracker_restarts",
+          "entries_repriced"
+        ],
+        "title": "UpdatedCustomer",
         "type": "object"
       },
       "ValidationError": {
@@ -1645,7 +1840,7 @@
         ]
       },
       "put": {
-        "description": "Rename the customer and set its settings, each as given (null clears\nit); its currency and rates stay. When that touches the tracker\nconnection, it restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
+        "description": "Rename the customer and set its settings, each as given (null clears\nit), and with `rate` its hourly rate from a day, in one transaction: the\nentries dated where the rate changes are re-priced. Its currency stays.\nWhen that touches the tracker connection, it restarts in the background.\nWith a request id, a repeat within 24 hours gets the first answer and\nchanges nothing.",
         "operationId": "update_customer",
         "parameters": [
           {
@@ -1675,7 +1870,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SavedCustomer"
+                  "$ref": "#/components/schemas/UpdatedCustomer"
                 }
               }
             },
@@ -1876,6 +2071,159 @@
           }
         },
         "summary": "Enable Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/rate-preview": {
+      "post": {
+        "description": "What the rate from its day would re-price, as the customer form tells\nit before saving: the rate periods before and after, and the finished\nentries re-priced with their cost before and after. Nothing changes.",
+        "operationId": "rate_preview",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RateChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "description": "A bad value: a negative rate, not a date"
+          }
+        },
+        "summary": "Rate Preview",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/rates/remove": {
+      "post": {
+        "description": "Remove the rate change on its day, and answer what that did: the\nearlier period's rate applies from then until the next change, the\nentries dated in that span re-priced. 409 for the first period, which has\nno earlier rate, and for a day no period starts on. With a request id, a\nrepeat within 24 hours gets the first answer and changes nothing.",
+        "operationId": "remove_rate",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveRate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The first rate period, or a day no period starts on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Rate",
         "tags": [
           "customers"
         ]

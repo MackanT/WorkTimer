@@ -47,9 +47,11 @@ export interface paths {
         /**
          * Update Customer
          * @description Rename the customer and set its settings, each as given (null clears
-         *     it); its currency and rates stay. When that touches the tracker
-         *     connection, it restarts in the background. With a request id, a repeat
-         *     within 24 hours gets the first answer and changes nothing.
+         *     it), and with `rate` its hourly rate from a day, in one transaction: the
+         *     entries dated where the rate changes are re-priced. Its currency stays.
+         *     When that touches the tracker connection, it restarts in the background.
+         *     With a request id, a repeat within 24 hours gets the first answer and
+         *     changes nothing.
          */
         put: operations["update_customer"];
         post?: never;
@@ -102,6 +104,52 @@ export interface paths {
          *     nothing.
          */
         post: operations["enable_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/rate-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rate Preview
+         * @description What the rate from its day would re-price, as the customer form tells
+         *     it before saving: the rate periods before and after, and the finished
+         *     entries re-priced with their cost before and after. Nothing changes.
+         */
+        post: operations["rate_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/rates/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Rate
+         * @description Remove the rate change on its day, and answer what that did: the
+         *     earlier period's rate applies from then until the next change, the
+         *     entries dated in that span re-priced. 409 for the first period, which has
+         *     no earlier rate, and for a day no period starts on. With a request id, a
+         *     repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["remove_rate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -760,6 +808,24 @@ export interface components {
             name: string;
         };
         /**
+         * RateChange
+         * @description An hourly rate from a day until the next change after it, back-dated or
+         *     not: the time entries dated in that span are re-priced at it.
+         */
+        RateChange: {
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar
+             */
+            valid_from: string;
+            /**
+             * Wage
+             * @description The hourly rate, in the customer's currency
+             */
+            wage: number;
+        };
+        /**
          * RatePeriod
          * @description A period of a customer's hourly rate.
          */
@@ -780,6 +846,83 @@ export interface components {
              * @description The hourly rate, in the customer's currency
              */
             wage: number;
+        };
+        /**
+         * RatePlan
+         * @description What an hourly rate from a day re-prices: the preview's answer (POST
+         *     /api/customers/{id}/rate-preview, nothing changed), or what a removal did
+         *     (POST /api/customers/{id}/rates/remove).
+         */
+        RatePlan: {
+            /**
+             * After
+             * @description The rate periods after it, oldest first: the same as before when it is already the rate from then
+             */
+            after: components["schemas"]["RatePeriod"][];
+            /**
+             * Before
+             * @description The rate periods before the change, oldest first
+             */
+            before: components["schemas"]["RatePeriod"][];
+            /**
+             * Cost After
+             * @description Their cost after, to 2 decimals
+             */
+            cost_after: number;
+            /**
+             * Cost Before
+             * @description The re-priced entries' cost before, to 2 decimals
+             */
+            cost_before: number;
+            /**
+             * Currency
+             * @description ISO 4217 code: the customer's, the rates' and costs'
+             */
+            currency: string;
+            /**
+             * Entries
+             * @description The finished time entries re-priced: those dated where the rate changes. A running timer takes the new rate and is priced at it when it stops
+             */
+            entries: number;
+            /**
+             * First Day
+             * @description The first re-priced entry's date
+             */
+            first_day: string | null;
+            /**
+             * Last Day
+             * @description The last re-priced entry's date
+             */
+            last_day: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+            /**
+             * Wage
+             * @description The hourly rate from valid_from
+             */
+            wage: number;
+        };
+        /**
+         * RemoveRate
+         * @description Remove a rate change (POST /api/customers/{id}/rates/remove): the
+         *     earlier period's rate applies from its day, its entries re-priced.
+         */
+        RemoveRate: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description The first day of the rate period to remove: not the first period's, which has no earlier rate
+             */
+            valid_from: string;
         };
         /**
          * RunningTimer
@@ -1178,7 +1321,8 @@ export interface components {
         /**
          * UpdateCustomer
          * @description Change a customer's name and settings (PUT /api/customers/{id}): each
-         *     as given, null clearing it. The currency and the rates stay as they are.
+         *     as given, null clearing it, and with `rate` its hourly rate from a day.
+         *     The currency stays as it is.
          */
         UpdateCustomer: {
             /**
@@ -1201,6 +1345,8 @@ export interface components {
              * @description Its name: no other customer's, enabled or not
              */
             name: string;
+            /** @description A new hourly rate from a day, saved with the rest in one transaction, as the preview showed it; null or left out: the rates stay as they are */
+            rate?: components["schemas"]["RateChange"] | null;
             /**
              * Request Id
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
@@ -1264,6 +1410,34 @@ export interface components {
              * @description Its default work item (Git ID); null clears it
              */
             work_item_id: number | null;
+        };
+        /**
+         * UpdatedCustomer
+         * @description A customer an update saved, and what its rate change re-priced.
+         */
+        UpdatedCustomer: {
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Entries Repriced
+             * @description The finished time entries its rate change re-priced: the notification says so; 0 without a rate change
+             */
+            entries_repriced: number;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Tracker Restarts
+             * @description The change touched the user's tracker connection, which restarts in the background: the notification says so
+             */
+            tracker_restarts: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -1433,7 +1607,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SavedCustomer"];
+                    "application/json": components["schemas"]["UpdatedCustomer"];
                 };
             };
             /** @description Not signed in */
@@ -1571,6 +1745,121 @@ export interface operations {
             };
             /** @description The user has no such customer */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rate_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatePlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a negative rate, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_rate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveRate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatePlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The first rate period, or a day no period starts on */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

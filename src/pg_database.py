@@ -209,11 +209,41 @@ class CustomerDetails:
 
 @dataclass(frozen=True)
 class ChangedCustomer:
-    """What change_customer did: the customer as it is then, and whether the
-    change touched what the user's tracker connection is made of."""
+    """What change_customer did: the customer as it is then, whether the
+    change touched what the user's tracker connection is made of, and how
+    many time entries its rate change re-priced."""
 
     customer: CustomerDetails
     tracker_changed: bool
+    entries_repriced: int = 0
+    """The finished time entries a rate change re-priced (0 without one)."""
+
+
+@dataclass(frozen=True)
+class RatePlan:
+    """What setting a customer's hourly rate from a day does, or did: a typed
+    row for the new front end's customer form (spec next-ui-build-2, ticket
+    05), from the plan preview_customer_rate and set_customer_rate work with."""
+
+    customer_id: int
+    currency: str
+    wage: int
+    valid_from: date
+    before: tuple[RatePeriod, ...]
+    """The rate periods as they are (or were), oldest first."""
+    after: tuple[RatePeriod, ...]
+    """The rate periods after the change, oldest first."""
+    entries: int
+    """The finished time entries re-priced: those dated where the rate
+    changes, whose own rate was another. A running timer has no cost yet: it
+    takes the new rate, and is priced at it when it stops."""
+    first_day: date | None
+    """The first re-priced entry's date, None without any."""
+    last_day: date | None
+    cost_before: Decimal
+    """The re-priced entries' cost before the change, in the customer's currency."""
+    cost_after: Decimal
+    """Their cost after it."""
 
 
 @dataclass(frozen=True)
@@ -265,8 +295,13 @@ class CustomerConflict(ValueError):
 
 
 class InvalidCustomer(ValueError):
-    """add_customer or change_customer refused a value: a tracker the user
-    does not have, or a negative rate."""
+    """add_customer, change_customer or preview_rate_change refused a value: a
+    tracker the user does not have, or a negative rate."""
+
+
+class RateConflict(ValueError):
+    """remove_rate_change refused: no rate period starts on that day, or it is
+    the customer's first, which has no earlier rate to take its place."""
 
 
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
@@ -380,7 +415,37 @@ def _money(started: datetime, ended: datetime, wage: int, bonus: Decimal):
 
 def _public(plan: dict) -> dict:
     """A rate plan without the internals only the write needs."""
-    return {k: v for k, v in plan.items() if k not in ("key", "changes")}
+    return {k: v for k, v in plan.items() if k not in ("key", "changes", "days")}
+
+
+def _typed_plan(plan: dict) -> RatePlan:
+    """A rate plan as the new front end gets it: the finished entries it
+    re-prices counted, a running timer (a change without a cost) not."""
+    days = [day for (_, cost, _, _), day in zip(plan["changes"], plan["days"])
+            if cost is not None]
+    return RatePlan(
+        customer_id=int(plan["key"]), currency=plan["currency"], wage=plan["wage"],
+        valid_from=plan["valid_from"],
+        before=tuple(RatePeriod(f, t, int(w)) for f, t, w in plan["before"]),
+        after=tuple(RatePeriod(f, t, int(w)) for f, t, w in plan["after"]),
+        entries=len(days), first_day=min(days, default=None), last_day=max(days, default=None),
+        cost_before=Decimal(plan["cost_before"]), cost_after=Decimal(plan["cost_after"]))
+
+
+def _rate_values(wage, valid_from, refusal=ValueError) -> tuple[int, date]:
+    """(wage, its first day) from a form's values; `refusal` for a negative rate."""
+    wage = int(round(float(wage)))
+    if wage < 0:
+        raise refusal("An hourly rate can't be negative")
+    return wage, date.fromisoformat(str(valid_from)[:10])
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _day_text(day: date) -> str:
+    """A day as the new front end shows one: "5 Nov 2026" (no locale involved)."""
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
 
 
 def _repriced(plan: dict) -> str:
@@ -943,15 +1008,21 @@ class PgDatabase:
         return _public(plan)
 
     def _rate_plan(self, conn, customer_name: str, wage, valid_from) -> dict:
-        wage = int(round(float(wage)))
-        if wage < 0:
-            raise ValueError("An hourly rate can't be negative")
-        start = date.fromisoformat(str(valid_from)[:10])
-        row = conn.execute("select key_customer, currency from customers where customer_name = %s",
-                           (customer_name,)).fetchone()
-        if row is None:
+        wage, start = _rate_values(wage, valid_from)
+        key = self._one(conn, "select key_customer from customers where customer_name = %s",
+                        (customer_name,))
+        if key is None:
             raise ValueError(f"No customer named '{customer_name}'")
-        key, currency = row
+        return self._rate_plan_for(conn, key, wage, start)
+
+    @staticmethod
+    def _rate_plan_for(conn, key: int, wage: int, start: date) -> dict:
+        """What `wage` from `start` changes for the customer `key`: its rate
+        periods before and after, and each time entry it re-prices (the
+        `changes` the write makes, with their `days`)."""
+        customer_name, currency = conn.execute(
+            "select customer_name, currency from customers where key_customer = %s",
+            (key,)).fetchone()
         before = [tuple(p) for p in conn.execute(
             "select valid_from, valid_to, wage from customer_wages where fk_customer = %s "
             "order by valid_from", (key,))]
@@ -983,7 +1054,7 @@ class PgDatabase:
         return {
             "key": key, "customer_name": customer_name, "currency": currency,
             "wage": wage, "valid_from": start, "before": before, "after": after,
-            "changes": changes, "entries": len(changes),
+            "changes": changes, "days": days, "entries": len(changes),
             "effects": [tuple(e) for e in effects],
             "first_day": min(days, default=None), "last_day": max(days, default=None),
             "cost_before": cost_before, "cost_after": cost_after,
@@ -1332,22 +1403,30 @@ class PgDatabase:
     def change_customer(self, customer_id: int, customer_name: str, color: str | None,
                         expected_work_pct: float | None, tracker_name: str | None,
                         tracker_project: str | None,
-                        extra_tracker_projects: list[str]) -> ChangedCustomer:
+                        extra_tracker_projects: list[str],
+                        wage: int | None = None, rate_from=None) -> ChangedCustomer:
         """The customer renamed and its colour, expected work %, tracker,
         tracker project and more tracker projects set, None clearing each (as
         update_customer's "" does; its None leaves a setting as it is). The
-        currency and the rates stay as they are. The more tracker projects are
-        kept each once, without the main one.
+        currency stays as it is. The more tracker projects are kept each once,
+        without the main one.
+
+        With `wage` and `rate_from`, that rate applies from that day until the
+        next change after it, in the same transaction, as set_customer_rate
+        sets it (the entries dated in that span re-priced; nothing when it is
+        already the rate then); without them the rates stay as they are.
 
         `tracker_changed` says the change touched the user's tracker
         connection: a customer with a tracker, before or after, whose tracker,
         tracker project or more tracker projects changed, or which was renamed
-        (the connections are per customer name). CustomerConflict when another
+        (the connections are per customer name); `entries_repriced` how many
+        finished entries the rate re-priced. CustomerConflict when another
         customer, enabled or not, has the name; InvalidCustomer for a tracker
-        the user does not have; LookupError when the user has no such
-        customer. Its row is locked first."""
+        the user does not have or a negative rate; LookupError when the user
+        has no such customer. Its row is locked first."""
         main = _tracker_project(tracker_project)
         extras = _extra_projects(extra_tracker_projects, main)
+        rate = None if wage is None else _rate_values(wage, rate_from, InvalidCustomer)
         with self._tx() as conn:
             old = conn.execute(
                 "select customer_name, fk_tracker, tracker_project, extra_tracker_projects "
@@ -1368,6 +1447,10 @@ class PgDatabase:
                 "where key_customer = %s",
                 (customer_name, color or None, expected_work_pct, tracker, main, extras,
                  int(customer_id)))
+            plan = None
+            if rate is not None:
+                plan = self._rate_plan_for(conn, int(customer_id), *rate)
+                self._apply_rate_plan(conn, plan)
             details = self._customer_details(conn, customer_id)
         old_name, old_tracker, old_main, old_extras = old
         on_a_tracker = old_tracker is not None or tracker is not None
@@ -1375,7 +1458,53 @@ class PgDatabase:
             (old_tracker, old_main, list(old_extras or ())) != (tracker, main, extras)
             or old_name != customer_name)
         self.log_engine.info(f"Updated customer {customer_name}")
-        return ChangedCustomer(details, tracker_changed)
+        repriced = 0
+        if plan is not None and (plan["after"] != plan["before"] or plan["entries"]):
+            repriced = _typed_plan(plan).entries
+            self.log_engine.info(f"Rate {plan['wage']} {plan['currency']} for '{customer_name}' "
+                                 f"from {plan['valid_from']}{_repriced(plan)}")
+        return ChangedCustomer(details, tracker_changed, repriced)
+
+    def preview_rate_change(self, customer_id: int, wage: int, valid_from) -> RatePlan:
+        """What change_customer's rate would do, without doing it, as
+        preview_customer_rate tells it (spec next-ui-build-2, ticket 05): the
+        rate periods before and after `wage` from `valid_from`, and the
+        finished entries it re-prices. InvalidCustomer for a negative rate;
+        LookupError when the user has no such customer."""
+        wage, start = _rate_values(wage, valid_from, InvalidCustomer)
+        with self._tx() as conn:
+            if self._one(conn, "select key_customer from customers where key_customer = %s",
+                         (int(customer_id),)) is None:
+                raise LookupError(f"No customer {customer_id}")
+            return _typed_plan(self._rate_plan_for(conn, int(customer_id), wage, start))
+
+    def remove_rate_change(self, customer_id: int, valid_from) -> RatePlan:
+        """The rate change on `valid_from` removed: the earlier period's rate
+        applies from that day until the next change, as set_customer_rate
+        sets it (the entries dated in that span re-priced), and what that did.
+        RateConflict when no period starts that day, or for the first period,
+        which has no earlier rate; LookupError when the user has no such
+        customer. Its row is locked first."""
+        start = date.fromisoformat(str(valid_from)[:10])
+        with self._tx() as conn:
+            name = self._one(conn, "select customer_name from customers "
+                                   "where key_customer = %s for update", (int(customer_id),))
+            if name is None:
+                raise LookupError(f"No customer {customer_id}")
+            starts = [tuple(p) for p in conn.execute(
+                "select valid_from, wage from customer_wages where fk_customer = %s "
+                "order by valid_from", (int(customer_id),))]
+            index = next((i for i, (first, _) in enumerate(starts) if first == start), None)
+            if index is None:
+                raise RateConflict(f"No rate change starts on {_day_text(start)}.")
+            if index == 0:
+                raise RateConflict("The first rate can't be removed: no earlier rate "
+                                   "takes its place.")
+            plan = self._rate_plan_for(conn, int(customer_id), starts[index - 1][1], start)
+            self._apply_rate_plan(conn, plan)
+        self.log_engine.info(f"Removed the rate change on {start} for '{name}': rate "
+                             f"{plan['wage']} {plan['currency']}{_repriced(plan)}")
+        return _typed_plan(plan)
 
     def enable_customer_again(self, customer_id: int) -> CustomerInfo:
         """The disabled customer back on the Time Tracker, with its projects,

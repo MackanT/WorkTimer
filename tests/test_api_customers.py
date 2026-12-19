@@ -429,7 +429,7 @@ def test_an_update_renames_and_sets_each_setting_and_keeps_currency_and_rates(
 
     assert response.status_code == 200
     assert response.json() == {"id": globex, "name": "Globex Corp", "enabled": True,
-                               "tracker_restarts": True}
+                               "tracker_restarts": True, "entries_repriced": 0}
     after = db.get_customer_details(globex)
     assert (after.customer_name, after.color, after.expected_work_pct, after.tracker_name,
             after.tracker_project) == ("Globex Corp", "#e879f9", 25.0, "Jira", "GLX")

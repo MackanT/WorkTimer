@@ -10,15 +10,18 @@ import { findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import {
   BAD_EXPECTED,
+  BAD_FROM,
   BAD_RATE,
   CustomerForm,
   ENABLE_NOTE,
   NAME_PLACEHOLDER,
   NEW_CURRENCY_NOTE,
 } from "./CustomerForm";
+import { HISTORY_AFTER, INVOICED_NOTE, NO_CHANGE, NOTHING_REPRICED } from "./RateSection";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type CustomerDetails = components["schemas"]["CustomerDetails"];
+type RatePlan = components["schemas"]["RatePlan"];
 
 /** The user's zone: 14 hours ahead of UTC, so its today is often not UTC's. */
 const ZONE = "Pacific/Kiritimati";
@@ -89,6 +92,47 @@ interface Answers {
   update?: (body: Record<string, unknown>) => Response;
 }
 
+/** Acme's rates after a change: the first period, June's until `end`, and `added` after it. */
+function acmeAfter(end: string | null, ...added: RatePlan["after"]): RatePlan["after"] {
+  return [DETAILS[1].rates[0], { valid_from: "2026-06-01", valid_to: end, wage: 1100 }, ...added];
+}
+
+/** Acme's rate preview (POST /api/customers/1/rate-preview), by the rate asked. */
+function acmePlan(body: { wage: number; valid_from: string }): RatePlan {
+  const plan: RatePlan = {
+    currency: "SEK",
+    wage: body.wage,
+    valid_from: body.valid_from,
+    before: DETAILS[1].rates,
+    after: DETAILS[1].rates, // 1 100 from any day since June: already the rate
+    entries: 0,
+    first_day: null,
+    last_day: null,
+    cost_before: 0,
+    cost_after: 0,
+  };
+  if (body.wage === 1200) {
+    // From 1 Jul 2026: two entries, 3.5 h, 350 SEK dearer.
+    return {
+      ...plan,
+      after: acmeAfter("2026-06-30", { valid_from: "2026-07-01", valid_to: null, wage: 1200 }),
+      entries: 2,
+      first_day: "2026-07-01",
+      last_day: "2026-07-15",
+      cost_before: 3850,
+      cost_after: 4200,
+    };
+  }
+  if (body.wage === 1150) {
+    // From a day no time is logged on or after.
+    const before = new Date(`${body.valid_from}T12:00Z`);
+    before.setUTCDate(before.getUTCDate() - 1);
+    const end = before.toISOString().slice(0, 10);
+    return { ...plan, after: acmeAfter(end, { valid_from: body.valid_from, valid_to: null, wage: 1150 }) };
+  }
+  return plan;
+}
+
 /** What the form asked, by method and path, with the JSON it sent. */
 interface Call {
   method: string;
@@ -133,7 +177,19 @@ function mockApi({ add, update }: Answers = {}) {
       if (method === "PUT" && path.startsWith("/api/customers/")) {
         return update
           ? update(body)
-          : json({ id: 1, name: body.name, enabled: true, tracker_restarts: false });
+          : json({
+              id: 1,
+              name: body.name,
+              enabled: true,
+              tracker_restarts: false,
+              entries_repriced: body.rate ? acmePlan(body.rate).entries : 0,
+            });
+      }
+      if (method === "POST" && path === "/api/customers/1/rate-preview") {
+        return json(acmePlan(body));
+      }
+      if (method === "POST" && path === "/api/customers/1/rates/remove") {
+        return json({ ...acmePlan({ wage: 1000, valid_from: body.valid_from }), entries: 3 });
       }
       return json({ detail: "Not found" }, 404);
     }),
@@ -141,7 +197,12 @@ function mockApi({ add, update }: Answers = {}) {
 }
 
 function writes(): Call[] {
-  return calls.filter((call) => call.method !== "GET");
+  return calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/rate-preview"));
+}
+
+/** The rates the form asked the preview of, in turn. */
+function previews(): Record<string, unknown>[] {
+  return calls.filter((call) => call.path.endsWith("/rate-preview")).map((call) => call.body!);
 }
 
 beforeEach(() => {
@@ -177,6 +238,10 @@ async function renderForm(customer?: TimeCustomer) {
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
     queryButton: (name: string) => q.queryByRole("button", { name, hidden: true }),
     more: () => within(q.getByRole("group", { name: "More tracker projects", hidden: true })),
+    newRate: () => q.getByRole("spinbutton", { name: "New rate", hidden: true }),
+    status: () => q.getByRole("status", { hidden: true }),
+    question: () => q.getByRole("alertdialog", { hidden: true }),
+    queryQuestion: () => q.queryByRole("alertdialog", { hidden: true }),
   };
   // Loaded: an add has today's date from the user's zone, an update its customer.
   if (customer) await waitFor(() => expect(form.name().value).toBe(customer.name));
@@ -542,5 +607,214 @@ describe("Update customer", () => {
       await within(form.drawer).findByText("Another customer is named Initech."),
     ).toBeInTheDocument();
     expect(form.onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("Update customer: the rate", () => {
+  /** Opens Change rate and types `rate` from `from`; waits for its preview. */
+  async function changeRate(
+    form: Awaited<ReturnType<typeof renderForm>>,
+    user: ReturnType<typeof userEvent.setup>,
+    rate: string,
+    from: string,
+  ) {
+    await user.click(form.button("Change rate"));
+    await user.clear(form.newRate());
+    await user.type(form.newRate(), rate);
+    fireEvent.change(within(form.drawer).getByLabelText("From"), { target: { value: from } });
+  }
+
+  it("shows the rate in force since its day over the rate history", async () => {
+    mockApi();
+    const form = await renderForm(ACME);
+
+    expect(form.drawer).toHaveTextContent("1 100 SEK/h");
+    expect(form.drawer).toHaveTextContent("since 1 Jun 2026");
+    expect(within(form.drawer).getByRole("table", { name: "Rate history", hidden: true }))
+      .toHaveTextContent("1 Jan 202531 May 2026");
+    expect(form.button("Remove the rate change on 1 Jun 2026")).toBeEnabled();
+    expect(previews()).toEqual([]);
+  });
+
+  it("starts Change rate from the rate in force today: nothing changes, Save waits", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("Change rate"));
+
+    expect(form.newRate()).toHaveValue(1100);
+    expect(within(form.drawer).getByLabelText("From")).toHaveValue(today());
+    await waitFor(() => expect(form.status()).toHaveTextContent(NO_CHANGE));
+    expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("asks the preview once the typing pauses and says what saving re-prices", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await changeRate(form, user, "1200", "2026-07-01");
+
+    await waitFor(() =>
+      expect(form.status()).toHaveTextContent(
+        "Saving re-prices 2 entries (1 Jul 2026 – 15 Jul 2026): +350 SEK.",
+      ),
+    );
+    expect(within(form.drawer).getByRole("table", { name: HISTORY_AFTER, hidden: true }))
+      .toHaveTextContent("1 Jul 2026NEWongoing1 200 SEK/h");
+    // Asked of the typed rate, not of each keystroke on the way.
+    const wages = previews().map((body) => body.wage);
+    expect(wages).toContain(1200);
+    expect(wages).not.toContain(1);
+    expect(wages).not.toContain(12);
+    expect(wages).not.toContain(120);
+    expect(form.button("Save")).toBeEnabled();
+  });
+
+  it("asks before saving a rate that re-prices entries, then saves it with the rest", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await user.click(form.button("Teal"));
+    await changeRate(form, user, "1200", "2026-07-01");
+    await waitFor(() => expect(form.status()).toHaveTextContent("+350 SEK"));
+
+    await user.click(form.button("Save"));
+
+    const question = form.question();
+    expect(question).toHaveAccessibleName("Change the hourly rate of Acme?");
+    expect(question).toHaveTextContent("New rate1 200 SEK/h from 1 Jul 2026");
+    expect(question).toHaveTextContent("Re-priced2 entries, 1 Jul 2026 – 15 Jul 2026");
+    expect(question).toHaveTextContent("Change+350 SEK");
+    expect(question).toHaveTextContent(INVOICED_NOTE);
+    expect(writes()).toEqual([]);
+    expect(form.newRate()).toBeDisabled(); // the form waits for the answer
+
+    await user.click(within(question).getByRole("button", { name: "Change rate", hidden: true }));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: "/api/customers/1",
+        body: {
+          name: "Acme",
+          color: "#2dd4bf",
+          expected_work_pct: 40,
+          tracker: "Board",
+          tracker_project: "Web",
+          extra_tracker_projects: ["Shared"],
+          rate: { wage: 1200, valid_from: "2026-07-01" },
+          request_id: expect.any(String),
+        },
+      },
+    ]);
+    expect(notifications).toEqual([
+      { text: "Acme updated · 2 entries re-priced", intent: "success", sticky: false },
+    ]);
+  });
+
+  it("saves nothing when the question is cancelled", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await changeRate(form, user, "1200", "2026-07-01");
+    await waitFor(() => expect(form.status()).toHaveTextContent("+350 SEK"));
+
+    await user.click(form.button("Save"));
+    await user.click(within(form.question()).getByRole("button", { name: "Cancel", hidden: true }));
+
+    expect(form.queryQuestion()).toBeNull();
+    expect(writes()).toEqual([]);
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.button("Save")).toBeEnabled();
+    expect(form.newRate()).toBeEnabled();
+  });
+
+  it("saves a rate that re-prices nothing without asking", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await changeRate(form, user, "1150", today());
+    await waitFor(() => expect(form.status()).toHaveTextContent(NOTHING_REPRICED));
+
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({ rate: { wage: 1150, valid_from: today() } });
+    expect(notifications.map((n) => n.text)).toEqual(["Acme updated"]);
+  });
+
+  it("Keep the rate saves the rest without a rate", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await changeRate(form, user, "1200", "2026-07-01");
+    await user.click(form.button("Keep the rate"));
+    await user.click(form.button("Teal"));
+
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).not.toHaveProperty("rate");
+  });
+
+  it("waits for a rate and a day that are ones", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await user.click(form.button("Teal")); // something to save
+    await changeRate(form, user, "1200", "2026-07-01");
+
+    fireEvent.change(form.newRate(), { target: { value: "-5" } });
+    expect(form.drawer).toHaveTextContent(BAD_RATE);
+    expect(form.button("Save")).toBeDisabled();
+
+    fireEvent.change(form.newRate(), { target: { value: "1200" } });
+    fireEvent.change(within(form.drawer).getByLabelText("From"), { target: { value: "" } });
+    expect(form.drawer).toHaveTextContent(BAD_FROM);
+    expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("asks before closing once a new rate is typed", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+    await changeRate(form, user, "1200", "2026-07-01");
+
+    await user.click(form.button("Close"));
+
+    expect(form.question()).toHaveAccessibleName("Discard your changes?");
+    expect(form.onClose).not.toHaveBeenCalled();
+  });
+
+  it("removes a change after asking, at once, and stays open", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.click(form.button("Remove the rate change on 1 Jun 2026"));
+    await waitFor(() => expect(form.question()).toHaveTextContent("the earlier rate"));
+    expect(previews()).toEqual([{ wage: 1000, valid_from: "2026-06-01" }]);
+    await user.click(within(form.question()).getByRole("button", { name: "Remove", hidden: true }));
+
+    await waitFor(() =>
+      expect(notifications.map((n) => n.text)).toEqual([
+        "Rate change on 1 Jun 2026 removed · 3 entries re-priced",
+      ]),
+    );
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/customers/1/rates/remove",
+        body: { valid_from: "2026-06-01", request_id: expect.any(String) },
+      },
+    ]);
+    expect(form.onClose).not.toHaveBeenCalled();
+    // Its rates load again.
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path === "/api/customers/1")).toHaveLength(2),
+    );
   });
 });

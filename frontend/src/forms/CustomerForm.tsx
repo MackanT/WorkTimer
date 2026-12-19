@@ -6,8 +6,15 @@
  *
  * Adding takes a rate and its first day, "From", today in the user's zone
  * (/api/me: Save waits for it, C4); a new customer is in SEK, as today.
- * Updating shows the customer's currency beside its rate, never editable;
- * changing the rate is ticket 05's.
+ * Updating shows the rate in force and its history (RateSection, ticket 05),
+ * in the customer's currency, never editable. "Change rate" takes a new rate
+ * and its first day; the server's preview of it (POST
+ * /api/customers/{id}/rate-preview) is asked as you type, once the typing
+ * pauses, and Save waits for the preview of what is typed. A change saves
+ * with the rest (PUT's `rate`); one that re-prices entries asks first in the
+ * footer, with today's note about invoiced time, and the notification adds
+ * "· N entries re-priced". While a question shows, the form waits for its
+ * answer.
  *
  * Every customer, enabled or not (GET /api/customers), says as you type
  * whether the name is taken: adding an enabled customer's name is refused
@@ -37,21 +44,33 @@ import {
   Spinner,
   tokens,
 } from "@fluentui/react-components";
-import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { useEffect, useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
+import { isPickedDay } from "../time/format";
 import { useRequestId } from "../timers/useTimers";
-import { FormDrawer } from "./FormDrawer";
+import { FormDrawer, type Confirmation } from "./FormDrawer";
+import { RateChangeSummary, RateSection, type RateDraft } from "./RateSection";
 import { TrackerFields, type TrackerValue } from "./TrackerFields";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type CustomerSummary = components["schemas"]["CustomerSummary"];
 type CustomerDetails = components["schemas"]["CustomerDetails"];
 type SavedCustomer = components["schemas"]["SavedCustomer"];
+type UpdatedCustomer = components["schemas"]["UpdatedCustomer"];
+type RatePeriod = components["schemas"]["RatePeriod"];
+type RatePlan = components["schemas"]["RatePlan"];
+type RateChange = components["schemas"]["RateChange"];
 
 export const ADD_TITLE = "Add customer";
 export const UPDATE_TITLE = "Update customer";
@@ -64,6 +83,13 @@ export const ENABLE_NOTE =
 export const RESTARTS = " · your tracker connection restarts";
 export const BAD_EXPECTED = "Expected work is a percentage from 0 to 100.";
 export const BAD_RATE = "A rate is a whole number, 0 or more.";
+export const BAD_FROM = "Pick the day the rate starts.";
+
+/** How long the typing pauses before the rate's preview is asked, in ms. */
+const PREVIEW_DELAY_MS = 300;
+
+/** No rate change typed. */
+const CLOSED: RateDraft = { open: false, rate: "", from: "" };
 
 /** The eight colours to pick from (the mockup's). */
 const SWATCHES: readonly { color: string; name: string }[] = [
@@ -147,19 +173,42 @@ function parseRate(text: string): number | "bad" {
   return Number.isSafeInteger(rate) && rate <= 2 ** 31 - 1 ? rate : "bad";
 }
 
-/** "1050" → "1 050": thousands apart by a thin space, as the mockup shows rates. */
-function groupThousands(value: number): string {
-  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-}
-
-/** The rate in force on `today`, from the periods (oldest first); the last without a day. */
-function rateOn(details: CustomerDetails, today: string): number | null {
+/** The period in force on `today`, from the periods (oldest first); the last without a day. */
+function periodOn(details: CustomerDetails, today: string): RatePeriod | undefined {
   const periods = details.rates;
-  if (!periods.length) return null;
   const current = today
     ? periods.find((p) => p.valid_from <= today && (p.valid_to === null || today <= p.valid_to))
     : undefined;
-  return (current ?? periods[periods.length - 1]).wage;
+  return current ?? periods[periods.length - 1];
+}
+
+/** The plan changes the rate periods: saving it changes a rate. */
+function changesRates(plan: RatePlan): boolean {
+  return (
+    plan.before.length !== plan.after.length ||
+    plan.before.some(
+      (p, i) =>
+        p.valid_from !== plan.after[i].valid_from ||
+        p.valid_to !== plan.after[i].valid_to ||
+        p.wage !== plan.after[i].wage,
+    )
+  );
+}
+
+/** The notification's "· 26 entries re-priced"; nothing for none. */
+function repricedText(count: number): string {
+  if (!count) return "";
+  return ` · ${count} ${count === 1 ? "entry" : "entries"} re-priced`;
+}
+
+/** `value` once it has stayed the same for `ms`: the typing paused. */
+function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
@@ -284,17 +333,6 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
   },
-  rateNow: {
-    display: "flex",
-    alignItems: "baseline",
-    flexWrap: "wrap",
-    gap: "4px 8px",
-  },
-  rateValue: {
-    fontSize: tokens.fontSizeBase400,
-    fontWeight: tokens.fontWeightSemibold,
-    fontVariantNumeric: "tabular-nums",
-  },
 });
 
 /** Save: an add, an update or an enable, with the form's request id. */
@@ -305,9 +343,9 @@ function useSaveCustomer(customerId: number | undefined) {
     mutationFn: async (
       save:
         | { kind: "add"; values: Values }
-        | { kind: "update"; values: Values }
+        | { kind: "update"; values: Values; rate?: RateChange }
         | { kind: "enable"; id: number },
-    ): Promise<SavedCustomer> => {
+    ): Promise<SavedCustomer | UpdatedCustomer> => {
       if (save.kind === "enable") {
         return api.post("/api/customers/{customer_id}/enable", {
           path: { customer_id: save.id },
@@ -341,12 +379,12 @@ function useSaveCustomer(customerId: number | undefined) {
       }
       return api.put("/api/customers/{customer_id}", {
         path: { customer_id: customerId ?? 0 },
-        body: { ...common, request_id: requestId.take() },
+        body: { ...common, rate: save.rate, request_id: requestId.take() },
       });
     },
     onSettled: (saved, error) => {
       requestId.settle(error);
-      const keys: QueryKey[] = [["time"], CUSTOMERS_KEY, ["tracker-projects"]];
+      const keys: QueryKey[] = [["time"], CUSTOMERS_KEY, ["tracker-projects"], ["rate-preview"]];
       const id = saved?.id ?? customerId;
       if (id !== undefined) keys.push(customerKey(id));
       return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
@@ -398,7 +436,14 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
   const edit = (changes: Partial<Values>) => setEdits((current) => ({ ...current, ...changes }));
   const [error, setError] = useState<string | null>(null);
   const save = useSaveCustomer(customer?.id);
-  const busy = save.isPending;
+  // The rate change being typed, and the questions in the footer: Save's
+  // (it re-prices entries) and the rate history's (removing a change).
+  const [draft, setDraft] = useState<RateDraft>(CLOSED);
+  const [askingSave, setAskingSave] = useState(false);
+  const [rateQuestion, setRateQuestion] = useState<Confirmation | null>(null);
+  const busy = save.isPending || (rateQuestion?.busy ?? false);
+  // While a question shows, the form waits for its answer.
+  const frozen = busy || askingSave || rateQuestion !== null;
 
   const trimmed = values.name.trim();
   const clash = trimmed
@@ -429,13 +474,49 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
           values.tracker.extras.filter((extra) => extra !== project),
           own.extra_tracker_projects,
         )));
+  // Updating: the rate typed, its preview once the typing pauses, and
+  // whether that preview is of what is typed now.
+  const current = own ? periodOn(own, today) : undefined;
+  const newRate = parseRate(draft.rate);
+  const draftFromOk = isPickedDay(draft.from);
+  const asked = !adding && draft.open && newRate !== "bad" && draftFromOk;
+  const askedKey = asked ? `${newRate} ${draft.from}` : "";
+  const settledKey = useSettled(askedKey, PREVIEW_DELAY_MS);
+  const [settledWage, settledFrom] = settledKey.split(" ");
+  const preview = useQuery({
+    queryKey: ["rate-preview", customer?.id ?? 0, Number(settledWage), settledFrom],
+    queryFn: ({ signal }) =>
+      api.post("/api/customers/{customer_id}/rate-preview", {
+        path: { customer_id: customer?.id ?? 0 },
+        body: { wage: Number(settledWage), valid_from: settledFrom },
+        signal,
+      }),
+    enabled: !adding && settledKey !== "",
+    // The line keeps the last answer while the next is asked.
+    placeholderData: keepPreviousData,
+  });
+  const plan = asked ? preview.data : undefined;
+  const planNow =
+    plan && plan.wage === newRate && plan.valid_from === draft.from ? plan : undefined;
+  const rateChange = planNow && changesRates(planNow) ? planNow : undefined;
+  const planError =
+    asked && preview.isError && !(preview.error instanceof SignedOutError)
+      ? errorMessage(preview.error)
+      : null;
+  // An open Change rate saves only a rate that is one, once its preview is known.
+  const rateReady = !draft.open || planNow !== undefined;
+
   const valid =
     trimmed !== "" && !taken && expected !== "bad" && (!adding || (rate !== "bad" && fromOk));
-  const canSave = loaded && valid && changed && !offer && !busy;
-  const dirty = Object.entries(edits).some(([key, value]) => {
-    const start = initial[key as keyof Values];
-    return JSON.stringify(value) !== JSON.stringify(start);
-  });
+  const canSave =
+    loaded && valid && (changed || rateChange !== undefined) && rateReady && !offer && !frozen;
+  const startRate = current ? String(current.wage) : "";
+  const dirty =
+    Object.entries(edits).some(([key, value]) => {
+      const start = initial[key as keyof Values];
+      return JSON.stringify(value) !== JSON.stringify(start);
+    }) ||
+    (draft.open && (draft.rate !== startRate || draft.from !== today));
 
   const done = (saved: SavedCustomer, text: string) => {
     notify(text + (saved.tracker_restarts ? RESTARTS : ""), "success");
@@ -445,14 +526,47 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
     // A signed-out tab says so in its banner.
     setError(failure instanceof SignedOutError ? null : errorMessage(failure));
 
+  const store = () => {
+    setError(null);
+    if (adding) {
+      save.mutate(
+        { kind: "add", values },
+        { onSuccess: (saved) => done(saved, `${saved.name} added`), onError: failed },
+      );
+      return;
+    }
+    const rateSaved = rateChange && { wage: rateChange.wage, valid_from: rateChange.valid_from };
+    save.mutate(
+      { kind: "update", values, rate: rateSaved },
+      {
+        onSuccess: (saved) => {
+          const repriced = "entries_repriced" in saved ? saved.entries_repriced : 0;
+          done(saved, `${saved.name} updated${repricedText(repriced)}`);
+        },
+        onError: (failure) => {
+          setAskingSave(false);
+          failed(failure);
+        },
+      },
+    );
+  };
   const submit = () => {
     if (!canSave) return;
-    setError(null);
-    save.mutate(adding ? { kind: "add", values } : { kind: "update", values }, {
-      onSuccess: (saved) => done(saved, `${saved.name} ${adding ? "added" : "updated"}`),
-      onError: failed,
-    });
+    // Re-pricing logged time asks first.
+    if (rateChange && rateChange.entries > 0) setAskingSave(true);
+    else store();
   };
+  const saveQuestion: Confirmation | null =
+    askingSave && rateChange
+      ? {
+          title: `Change the hourly rate of ${own?.name ?? customer?.name}?`,
+          children: <RateChangeSummary plan={rateChange} />,
+          confirmLabel: "Change rate",
+          busy: save.isPending,
+          onCancel: () => setAskingSave(false),
+          onConfirm: store,
+        }
+      : null;
   const enable = () => {
     if (!offer || busy) return;
     setError(null);
@@ -470,7 +584,6 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
   const custom = values.color !== null && !known;
   const colourName = values.color === null ? "none" : (known?.name ?? values.color);
   const currency = own?.currency ?? customer?.currency ?? "SEK";
-  const rateNow = own ? rateOn(own, today) : null;
 
   return (
     <FormDrawer
@@ -482,6 +595,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
       busy={busy}
       onClose={onClose}
       onBack={onBack}
+      confirmation={saveQuestion ?? rateQuestion}
       footer={
         <>
           <Button disabled={busy} onClick={onClose}>
@@ -517,7 +631,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
             value={values.name}
             placeholder={NAME_PLACEHOLDER}
             autoFocus
-            disabled={busy || (!adding && own === undefined)}
+            disabled={frozen || (!adding && own === undefined)}
             onChange={(_, data) => edit({ name: data.value })}
           />
         </Field>
@@ -550,7 +664,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                     aria-label={swatch.name}
                     aria-pressed={values.color === swatch.color}
                     title={swatch.name}
-                    disabled={busy}
+                    disabled={frozen}
                     onClick={() => edit({ color: swatch.color })}
                   />
                 ))}
@@ -563,7 +677,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                   aria-label="No colour"
                   aria-pressed={values.color === null}
                   title="No colour"
-                  disabled={busy}
+                  disabled={frozen}
                   onClick={() => edit({ color: null })}
                 >
                   <Icon name="block" size={22} strokeWidth={1.5} />
@@ -579,7 +693,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                     className={styles.customInput}
                     aria-label="Custom colour"
                     value={values.color ?? CUSTOM_START}
-                    disabled={busy}
+                    disabled={frozen}
                     onChange={(event) => edit({ color: event.target.value.toLowerCase() })}
                   />
                 </label>
@@ -602,7 +716,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                     inputMode="decimal"
                     placeholder="0"
                     value={values.expected}
-                    disabled={busy || (!adding && own === undefined)}
+                    disabled={frozen || (!adding && own === undefined)}
                     onChange={(_, data) => edit({ expected: data.value })}
                   />
                   <span className={styles.after}>% of your time</span>
@@ -627,7 +741,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                         inputMode="numeric"
                         placeholder="e.g. 1000"
                         value={values.rate}
-                        disabled={busy}
+                        disabled={frozen}
                         onChange={(_, data) => edit({ rate: data.value })}
                       />
                     </Field>
@@ -636,7 +750,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                         className={styles.dateInput}
                         type="date"
                         value={values.from}
-                        disabled={busy}
+                        disabled={frozen}
                         onChange={(_, data) => edit({ from: data.value })}
                       />
                     </Field>
@@ -644,12 +758,24 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                   <div className={styles.note}>{NEW_CURRENCY_NOTE}</div>
                 </>
               ) : (
-                <div className={styles.rateNow}>
-                  {rateNow !== null && (
-                    <span className={styles.rateValue}>{groupThousands(rateNow)}</span>
-                  )}
-                  <span>{`${currency}/h`}</span>
-                </div>
+                own && (
+                  <RateSection
+                    customerId={own.id}
+                    currency={currency}
+                    periods={own.rates}
+                    current={current}
+                    draft={draft}
+                    onOpen={() => setDraft({ open: true, rate: startRate, from: today })}
+                    onDraft={setDraft}
+                    plan={plan}
+                    planError={planError}
+                    rateError={draft.rate !== "" && newRate === "bad" ? BAD_RATE : undefined}
+                    fromError={draft.open && !draftFromOk ? BAD_FROM : undefined}
+                    disabled={frozen}
+                    onAsk={setRateQuestion}
+                    onError={setError}
+                  />
+                )
               )}
             </div>
 
@@ -658,7 +784,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
               value={values.tracker}
               onChange={(tracker) => edit({ tracker })}
               trackers={trackers.data?.trackers}
-              disabled={busy || (!adding && own === undefined)}
+              disabled={frozen || (!adding && own === undefined)}
             />
           </>
         )}

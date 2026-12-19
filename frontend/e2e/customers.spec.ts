@@ -8,6 +8,10 @@
  * its more tracker projects (chips), saying the tracker connection restarts.
  * At phone width the drawer covers the screen.
  *
+ * Its rates (ticket 05): Change rate says what saving re-prices as you type,
+ * Save asks first and re-prices the logged time, and the Time Tracker's
+ * totals follow; ✕ removes a rate change after asking.
+ *
  * The specs share one seeded database: the customers added here are this
  * spec's own (made-up names), and each is disabled again through the API at
  * the end, as is Norrby Media after it is enabled, so the other specs find the
@@ -15,7 +19,7 @@
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
-import { noUpdateBadge } from "./global-setup";
+import { noUpdateBadge, startTimer, timeView } from "./global-setup";
 
 type CustomerDetails = components["schemas"]["CustomerDetails"];
 type CustomerSummary = components["schemas"]["CustomerSummary"];
@@ -79,6 +83,55 @@ async function disableAgain(request: APIRequestContext, name: string) {
   if (!found?.enabled) return;
   const response = await request.post(`/api/customers/${found.id}/disable`, { data: {} });
   expect(response.ok()).toBe(true);
+}
+
+/** Days from a `YYYY-MM-DD` day, as one. */
+function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-11-05" → "5 Nov 2026", as the form shows days. */
+function dayText(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return `${date} ${MONTHS[month - 1]} ${year}`;
+}
+
+/**
+ * A customer of this spec's own at 1 000 SEK/h from 20 days ago, with a
+ * project and one entry of two hours, logged through a timer started ten days
+ * ago and stopped two hours later. Its id and the entry's day.
+ */
+async function customerWithEntry(
+  request: APIRequestContext,
+  name: string,
+): Promise<{ id: number; project: number; day: string }> {
+  await addCustomer(request, { name, valid_from: addDays(await today(request), -20) });
+  const id = await customerId(request, name);
+  const added = await request.post("/api/projects", {
+    data: { customer_id: id, name: "Analysis", work_item_id: null },
+  });
+  expect(added.status()).toBe(201);
+  const project = ((await added.json()) as { id: number }).id;
+  const started = new Date(Date.now() - 10 * 24 * 3_600_000);
+  const timer = await startTimer(request, project, started);
+  const stopped = await request.post("/api/timers/stop", {
+    data: {
+      project_id: project,
+      device_time: new Date(started.getTime() + 2 * 3_600_000).toISOString(),
+    },
+  });
+  expect(stopped.ok()).toBe(true);
+  return { id, project, day: timer.start_local.slice(0, 10) };
+}
+
+/** The project's bonus on `day`, as the Time Tracker shows it (GET /api/time). */
+async function bonusOn(request: APIRequestContext, customer: string, day: string) {
+  const view = await timeView(request, { start: day, end: day });
+  return view.customers.find((c) => c.name === customer)?.projects[0]?.bonus;
 }
 
 async function openUpdate(page: Page, customer: string) {
@@ -248,6 +301,109 @@ test("Update customer changes the tracker project and the more tracker projects"
     await expect(again.getByRole("button", { name: /^Tracker/ })).toContainText(
       "Demo · Demo tracker · Data Platform · +1",
     );
+  } finally {
+    await disableAgain(request, name);
+  }
+});
+
+test("Change rate says what saving re-prices, asks, and the totals follow", async ({
+  page,
+  request,
+}) => {
+  const name = "Fjordvik Konsult";
+  const { id, day } = await customerWithEntry(request, name);
+  try {
+    // Two hours at 1 000 SEK/h, the seed's 10 % bonus on it.
+    expect(await bonusOn(request, name, day)).toBe(200);
+    await openTimeTracker(page);
+
+    const drawer = await openUpdate(page, name);
+    await expect(drawer).toContainText("1 000 SEK/h");
+    await expect(drawer).toContainText(`since ${dayText(addDays(await today(request), -20))}`);
+    await expect(drawer.getByRole("table", { name: "Rate history" })).toBeVisible();
+    await drawer.getByRole("button", { name: "Change rate" }).click();
+    await expect(drawer.getByRole("status")).toHaveText(
+      "That is already the rate from then: nothing changes.",
+    );
+    await drawer.getByRole("spinbutton", { name: "New rate" }).fill("1300");
+    await drawer.getByLabel("From").fill(day);
+
+    await expect(drawer.getByRole("status")).toHaveText(
+      `Saving re-prices 1 entry (${dayText(day)}): +600 SEK.`,
+    );
+    const after = drawer.getByRole("table", { name: "Rate history after saving" });
+    await expect(after.getByRole("row")).toHaveCount(3); // the header, then two periods
+    await expect(after.getByRole("row").last()).toContainText(`${dayText(day)}NEWongoing1 300 SEK/h`);
+
+    await drawer.getByRole("button", { name: "Save" }).click();
+    const question = drawer.getByRole("alertdialog", { name: `Change the hourly rate of ${name}?` });
+    await expect(question).toContainText("Re-priced1 entry");
+    await expect(question).toContainText("Change+600 SEK");
+    await expect(question).toContainText(
+      "Reports and the Time Tracker show the new amounts, also for time already invoiced.",
+    );
+    await question.getByRole("button", { name: "Change rate" }).click();
+
+    await expect(notification(page, `${name} updated · 1 entry re-priced`)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    expect((await details(request, name)).rates).toEqual([
+      { valid_from: addDays(await today(request), -20), valid_to: addDays(day, -1), wage: 1000 },
+      { valid_from: day, valid_to: null, wage: 1300 },
+    ]);
+    // The Time Tracker's totals follow: 10 % of two hours at 1 300.
+    expect(await bonusOn(request, name, day)).toBe(260);
+    expect(id).toBeGreaterThan(0);
+  } finally {
+    await disableAgain(request, name);
+  }
+});
+
+test("✕ removes a rate change after asking, and the form stays open", async ({
+  page,
+  request,
+}) => {
+  const name = "Ekholm Studio";
+  const { id, day } = await customerWithEntry(request, name);
+  const raised = await request.put(`/api/customers/${id}`, {
+    data: {
+      name,
+      color: null,
+      expected_work_pct: null,
+      tracker: null,
+      tracker_project: null,
+      extra_tracker_projects: [],
+      rate: { wage: 1300, valid_from: day },
+    },
+  });
+  expect(raised.ok()).toBe(true);
+  try {
+    expect(await bonusOn(request, name, day)).toBe(260);
+    await openTimeTracker(page);
+
+    const drawer = await openUpdate(page, name);
+    await expect(drawer).toContainText(`1 300 SEK/h since ${dayText(day)}`);
+    await drawer.getByRole("button", { name: `Remove the rate change on ${dayText(day)}` }).click();
+
+    const question = drawer.getByRole("alertdialog", {
+      name: `Remove the rate change on ${dayText(day)}?`,
+    });
+    await expect(question).toContainText(`From ${dayText(day)}1 000 SEK/h, the earlier rate`);
+    await expect(question).toContainText(`Re-priced1 entry, ${dayText(day)}`);
+    await expect(question).toContainText("Change−600 SEK");
+    await question.getByRole("button", { name: "Remove" }).click();
+
+    await expect(
+      notification(page, `Rate change on ${dayText(day)} removed · 1 entry re-priced`),
+    ).toBeVisible();
+    await expect(drawer).toBeVisible(); // saved at once; the form stays open
+    await expect(drawer.getByRole("table", { name: "Rate history" }).getByRole("row")).toHaveCount(2);
+    await expect(drawer).toContainText("1 000 SEK/h since");
+    expect((await details(request, name)).rates).toEqual([
+      { valid_from: addDays(await today(request), -20), valid_to: null, wage: 1000 },
+    ]);
+    expect(await bonusOn(request, name, day)).toBe(200);
+    await drawer.getByRole("button", { name: "Cancel" }).click();
+    await expect(drawer).toBeHidden();
   } finally {
     await disableAgain(request, name);
   }

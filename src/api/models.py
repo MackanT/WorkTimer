@@ -430,9 +430,53 @@ class AddCustomer(BaseModel):
                     "within 24 hours gets the first answer and changes nothing")
 
 
+class RateChange(BaseModel):
+    """An hourly rate from a day until the next change after it, back-dated or
+    not: the time entries dated in that span are re-priced at it."""
+
+    wage: Wage = Field(description="The hourly rate, in the customer's currency")
+    valid_from: date = Field(description="Its first day, on the user's calendar")
+
+
+class RatePlan(BaseModel):
+    """What an hourly rate from a day re-prices: the preview's answer (POST
+    /api/customers/{id}/rate-preview, nothing changed), or what a removal did
+    (POST /api/customers/{id}/rates/remove)."""
+
+    currency: str = Field(description="ISO 4217 code: the customer's, the rates' and costs'")
+    wage: int = Field(description="The hourly rate from valid_from")
+    valid_from: date = Field(description="Its first day")
+    before: list[RatePeriod] = Field(description="The rate periods before the change, oldest "
+                                                 "first")
+    after: list[RatePeriod] = Field(
+        description="The rate periods after it, oldest first: the same as before when it is "
+                    "already the rate from then")
+    entries: int = Field(
+        description="The finished time entries re-priced: those dated where the rate changes. "
+                    "A running timer takes the new rate and is priced at it when it stops")
+    first_day: date | None = Field(description="The first re-priced entry's date")
+    last_day: date | None = Field(description="The last re-priced entry's date")
+    cost_before: float = Field(description="The re-priced entries' cost before, to 2 decimals")
+    cost_after: float = Field(description="Their cost after, to 2 decimals")
+
+
+class RemoveRate(BaseModel):
+    """Remove a rate change (POST /api/customers/{id}/rates/remove): the
+    earlier period's rate applies from its day, its entries re-priced."""
+
+    valid_from: date = Field(
+        description="The first day of the rate period to remove: not the first period's, "
+                    "which has no earlier rate")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
 class UpdateCustomer(BaseModel):
     """Change a customer's name and settings (PUT /api/customers/{id}): each
-    as given, null clearing it. The currency and the rates stay as they are."""
+    as given, null clearing it, and with `rate` its hourly rate from a day.
+    The currency stays as it is."""
 
     name: CustomerName = Field(description="Its name: no other customer's, enabled or not")
     color: HexColor | None = Field(description="Its colour, #rrggbb; null for none")
@@ -446,6 +490,10 @@ class UpdateCustomer(BaseModel):
     extra_tracker_projects: list[TrackerProjectName] = Field(
         description="The tracker projects it links beyond the main one (Azure DevOps); each "
                     "kept once, the main one left out")
+    rate: RateChange | None = Field(
+        None, description="A new hourly rate from a day, saved with the rest in one "
+                          "transaction, as the preview showed it; null or left out: the rates "
+                          "stay as they are")
     request_id: str | None = Field(
         None, min_length=1, max_length=100,
         description="An id the device made for this request (crypto.randomUUID()): a repeat "
@@ -471,6 +519,14 @@ class SavedCustomer(BaseModel):
     tracker_restarts: bool = Field(
         description="The change touched the user's tracker connection, which restarts in "
                     "the background: the notification says so")
+
+
+class UpdatedCustomer(SavedCustomer):
+    """A customer an update saved, and what its rate change re-priced."""
+
+    entries_repriced: int = Field(
+        description="The finished time entries its rate change re-priced: the notification "
+                    "says so; 0 without a rate change")
 
 
 # ── Trackers (GET /api/trackers, GET /api/trackers/{name}/projects) ─────────
