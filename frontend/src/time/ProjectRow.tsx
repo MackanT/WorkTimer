@@ -12,12 +12,15 @@
  * list (not loaded yet, or the request failed) loads them again and opens the
  * dialog from the answer; when that fails too, a notification says so and the
  * box stays ticked.
+ *
+ * At its end the row's ⋮ menu (menus.tsx, spec next-ui-build-2 C10).
  */
 import { Checkbox, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
+import type { OpenForm } from "../forms/FormHost";
 import { notify } from "../shell/notify";
 import { ElapsedChip } from "../timers/RunningTimers";
 import { StopDialog } from "../timers/StopDialog";
@@ -28,7 +31,9 @@ import {
   type RunningTimer,
 } from "../timers/useTimers";
 import { formatValue } from "./format";
+import { ProjectMenu } from "./menus";
 
+type TimeCustomer = components["schemas"]["TimeCustomer"];
 export type TimeProject = components["schemas"]["TimeProject"];
 
 /** Unticking found no running timer to stop: the timers did not load. */
@@ -45,7 +50,7 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "4px",
     minHeight: "40px",
-    padding: "0 16px 0 6px",
+    padding: "0 6px 0 6px",
   },
   name: {
     flexGrow: 1,
@@ -57,6 +62,7 @@ const useStyles = makeStyles({
   chip: { display: "flex", flexShrink: 0, marginRight: "8px" },
   value: {
     flexShrink: 0,
+    marginRight: "2px",
     whiteSpace: "nowrap",
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
@@ -65,13 +71,15 @@ const useStyles = makeStyles({
 });
 
 export interface ProjectRowProps {
+  /** The project's customer: the bonus is in its currency; its forms show it. */
+  customer: TimeCustomer;
   project: TimeProject;
   showBonus: boolean;
-  /** The customer's currency: the bonus is in it. */
-  currency: string;
+  /** Opens a form (the page's FormHost): the row's menu uses it. */
+  onOpenForm: OpenForm;
 }
 
-export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
+export function ProjectRow({ customer, project, showBonus, onOpenForm }: ProjectRowProps) {
   const styles = useStyles();
   const queryClient = useQueryClient();
   const timer = useProjectTimer(project.id);
@@ -134,8 +142,9 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
         </span>
       )}
       <span className={mergeClasses(styles.value, zero && styles.zero)}>
-        {formatValue(project, showBonus, currency)}
+        {formatValue(project, showBonus, customer.currency)}
       </span>
+      <ProjectMenu customer={customer} project={project} onOpenForm={onOpenForm} />
       {stopping && (
         <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />
       )}

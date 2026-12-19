@@ -1,0 +1,314 @@
+/**
+ * The drawer every Time Tracker form opens in (spec next-ui-build-2 C9,
+ * decision 30; the mockup's Drawer mode): Fluent's OverlayDrawer from the
+ * right, 440 px wide (480 px for the customer form and Manage entries), full
+ * screen on a phone; the page behind it dimmed lightly and not clickable.
+ *
+ * A header with the title, a sub-line with the customer's dot (none without a
+ * colour) and ✕, and a back arrow when the form was opened from another; a
+ * body that scrolls; a footer with the form's buttons. A question the form
+ * asks (a confirmation) shows in the footer in their place, under an amber
+ * line, with its text and two buttons, so nothing stacks.
+ *
+ * ✕, Esc and a click beside the drawer close it at once while nothing
+ * changed. With changes they ask "Discard your changes?" in the footer (Keep
+ * editing / Discard); the back arrow asks the same before it goes back. While
+ * the form saves (busy) the drawer stays open.
+ */
+import {
+  Button,
+  DrawerBody,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerHeaderTitle,
+  makeStyles,
+  mergeClasses,
+  OverlayDrawer,
+  tokens,
+} from "@fluentui/react-components";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Icon } from "../shell/icons";
+import { usePhoneLayout } from "../shell/nav";
+import { amber, slate } from "../theme";
+
+export const DISCARD_TITLE = "Discard your changes?";
+export const KEEP_EDITING = "Keep editing";
+export const DISCARD = "Discard";
+
+/** The drawer's width on a desktop, in px: 480 for the customer form and Manage entries. */
+export type DrawerWidth = 440 | 480;
+
+/** A question in the footer, in place of the form's buttons. */
+export interface Confirmation {
+  title: string;
+  /** What confirming does, under the title. */
+  children?: ReactNode;
+  confirmLabel: string;
+  /** "Cancel" unless the question has a word of its own. */
+  cancelLabel?: string;
+  /** The confirm button is red (a delete, a discard); else the primary, amber. */
+  danger?: boolean;
+  /** Its action runs: both buttons wait. */
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+const useStyles = makeStyles({
+  drawer: {
+    maxWidth: "100vw",
+    borderLeft: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+    boxShadow: "-16px 0 40px rgba(0, 0, 0, 0.45)",
+  },
+  phone: { borderLeft: "none" },
+  backdrop: { backgroundColor: "rgba(2, 6, 23, 0.35)" },
+  header: {
+    padding: "14px 12px 12px 20px",
+    borderBottom: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+  },
+  headerBack: { paddingLeft: "8px" },
+  headerRow: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: "4px",
+    width: "100%",
+  },
+  back: { transform: "rotate(180deg)" },
+  titles: { flexGrow: 1, minWidth: 0 },
+  title: {
+    margin: 0,
+    fontSize: tokens.fontSizeBase500,
+    lineHeight: tokens.lineHeightBase500,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  sub: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground3,
+  },
+  dot: {
+    flexShrink: 0,
+    width: "8px",
+    height: "8px",
+    borderRadius: "50%",
+  },
+  subText: {
+    minWidth: 0,
+    overflow: "hidden",
+    whiteSpace: "nowrap",
+    textOverflow: "ellipsis",
+  },
+  body: {
+    display: "flex",
+    flexDirection: "column",
+    gap: tokens.spacingVerticalL,
+    padding: "16px 20px 20px",
+  },
+  footer: {
+    display: "block",
+    padding: "12px 20px",
+    borderTop: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+  },
+  asking: {
+    borderTopColor: amber[70],
+    backgroundColor: slate[900],
+  },
+  buttons: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: tokens.spacingHorizontalS,
+  },
+  question: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+  },
+  questionTitle: {
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  questionText: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
+  danger: {
+    backgroundColor: tokens.colorPaletteRedBackground3,
+    color: tokens.colorNeutralForegroundOnBrand,
+    ":hover": {
+      backgroundColor: tokens.colorPaletteRedForeground1,
+      color: tokens.colorNeutralForegroundOnBrand,
+    },
+    ":hover:active": {
+      backgroundColor: tokens.colorPaletteRedForeground1,
+      color: tokens.colorNeutralForegroundOnBrand,
+    },
+  },
+});
+
+export interface FormDrawerProps {
+  title: string;
+  /** Under the title: the customer, or "Project – Customer". */
+  sub?: string;
+  /** The customer's colour: a dot before the sub-line, none without one. */
+  dot?: string | null;
+  /** Its width on a desktop (440 px unless said); a phone's is the screen's. */
+  width?: DrawerWidth;
+  /** Something changed: closing asks "Discard your changes?" first. */
+  dirty: boolean;
+  /** The form saves: the drawer does not close meanwhile. */
+  busy?: boolean;
+  /** Closes it: ✕, Esc, a click beside it, Discard. */
+  onClose: () => void;
+  /** Opened from another form: a back arrow returns there. */
+  onBack?: () => void;
+  /** The back arrow's name, "Back" unless said. */
+  backLabel?: string;
+  /** The footer's buttons. */
+  footer: ReactNode;
+  /** A question the form asks, shown in the footer in place of its buttons. */
+  confirmation?: Confirmation | null;
+  children: ReactNode;
+}
+
+type Leaving = "close" | "back";
+
+export function FormDrawer({
+  title,
+  sub,
+  dot,
+  width = 440,
+  dirty,
+  busy = false,
+  onClose,
+  onBack,
+  backLabel = "Back",
+  footer,
+  confirmation,
+  children,
+}: FormDrawerProps) {
+  const styles = useStyles();
+  const phone = usePhoneLayout();
+  // Leaving with changes: the discard question waits for an answer.
+  const [leaving, setLeaving] = useState<Leaving | null>(null);
+
+  const leave = (how: Leaving) => (how === "back" && onBack ? onBack() : onClose());
+  const request = (how: Leaving) => {
+    if (busy || leaving) return;
+    if (dirty) setLeaving(how);
+    else leave(how);
+  };
+
+  const discard: Confirmation | null = leaving && {
+    title: DISCARD_TITLE,
+    cancelLabel: KEEP_EDITING,
+    confirmLabel: DISCARD,
+    danger: true,
+    onCancel: () => setLeaving(null),
+    onConfirm: () => {
+      setLeaving(null);
+      leave(leaving);
+    },
+  };
+  const question = discard ?? confirmation ?? null;
+
+  return (
+    <OverlayDrawer
+      open
+      position="end"
+      size={phone ? "full" : "small"}
+      className={mergeClasses(styles.drawer, phone && styles.phone)}
+      style={{ width: phone ? "100vw" : `${width}px` }}
+      backdrop={{ className: styles.backdrop }}
+      onOpenChange={(_, data) => {
+        if (!data.open) request("close");
+      }}
+    >
+      <DrawerHeader className={mergeClasses(styles.header, onBack && styles.headerBack)}>
+        <div className={styles.headerRow}>
+          {onBack && (
+            <Button
+              appearance="subtle"
+              icon={<Icon name="chevron" className={styles.back} />}
+              aria-label={backLabel}
+              title={backLabel}
+              disabled={busy}
+              onClick={() => request("back")}
+            />
+          )}
+          <div className={styles.titles}>
+            <DrawerHeaderTitle heading={{ className: styles.title }}>{title}</DrawerHeaderTitle>
+            {sub && (
+              <div className={styles.sub}>
+                {dot && (
+                  <span
+                    className={styles.dot}
+                    style={{ backgroundColor: dot }}
+                    aria-hidden="true"
+                    data-dot=""
+                  />
+                )}
+                <span className={styles.subText} title={sub}>
+                  {sub}
+                </span>
+              </div>
+            )}
+          </div>
+          <Button
+            appearance="subtle"
+            icon={<Icon name="close" />}
+            aria-label="Close"
+            title="Close"
+            disabled={busy}
+            onClick={() => request("close")}
+          />
+        </div>
+      </DrawerHeader>
+      <DrawerBody className={styles.body}>{children}</DrawerBody>
+      <DrawerFooter className={mergeClasses(styles.footer, question ? styles.asking : undefined)}>
+        {question ? (
+          <Question key={question.title} confirmation={question} />
+        ) : (
+          <div className={styles.buttons}>{footer}</div>
+        )}
+      </DrawerFooter>
+    </OverlayDrawer>
+  );
+}
+
+/** A confirmation in the footer: its title, its text and its two buttons; Cancel focused. */
+function Question({ confirmation }: { confirmation: Confirmation }) {
+  const styles = useStyles();
+  const titleId = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => cancel.current?.focus(), []);
+  const { busy = false } = confirmation;
+  return (
+    <div role="alertdialog" aria-labelledby={titleId} className={styles.question}>
+      <div id={titleId} className={styles.questionTitle}>
+        {confirmation.title}
+      </div>
+      {confirmation.children && (
+        <div className={styles.questionText}>{confirmation.children}</div>
+      )}
+      <div className={styles.buttons}>
+        <Button ref={cancel} disabled={busy} onClick={confirmation.onCancel}>
+          {confirmation.cancelLabel ?? "Cancel"}
+        </Button>
+        <Button
+          appearance="primary"
+          className={mergeClasses(confirmation.danger && styles.danger)}
+          disabled={busy}
+          onClick={confirmation.onConfirm}
+        >
+          {confirmation.confirmLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}

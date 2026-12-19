@@ -145,6 +145,27 @@ class ProjectChoice:
     project_name: str
 
 
+@dataclass(frozen=True)
+class ProjectInfo:
+    """One of a customer's projects, enabled or not: a typed row for the new
+    front end's project form (spec next-ui-build-2, ticket 02)."""
+
+    project_id: int
+    customer_id: int
+    project_name: str
+    enabled: bool
+    work_item_id: int | None
+    """Its default work item (Git ID), or None."""
+
+
+@dataclass(frozen=True)
+class AddedProject:
+    """What add_project did: added a project, or enabled a disabled one again."""
+
+    project_id: int
+    enabled_again: bool
+
+
 class TimerConflict(ValueError):
     """start_timer or stop_timer refused: start_timer when the project has a
     running timer or it (or its customer) is disabled, stop_timer when no
@@ -155,6 +176,12 @@ class TimerConflict(ValueError):
 class InvalidStop(ValueError):
     """stop_timer refused the stop's values: a stop before the timer's start,
     or a move to a project that is not another of the same customer's."""
+
+
+class ProjectConflict(ValueError):
+    """add_project or change_project refused: the name is another project's
+    of the same customer (for add_project an enabled one's: a disabled one is
+    enabled again), or add_project's customer is disabled."""
 
 
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
@@ -924,6 +951,95 @@ class PgDatabase:
 
     def enable_project(self, customer_name: str, project_name: str):
         self._set_project_enabled(customer_name, project_name, True)
+
+    # The new front end's project form (spec next-ui-build-2, ticket 02): by
+    # key and typed (C5), so NiceGUI keeps calling insert_project and
+    # update_project as they are.
+
+    _PROJECT_INFO = "key_project, fk_customer, project_name, is_enabled, bk_work_item"
+
+    @staticmethod
+    def _project_info(row) -> ProjectInfo:
+        key, customer, name, enabled, work_item = row
+        return ProjectInfo(int(key), int(customer), name, bool(enabled),
+                           None if work_item is None else int(work_item))
+
+    def get_customer_projects(self, customer_id: int) -> list[ProjectInfo]:
+        """Every project of the customer, enabled or not, in the Time
+        Tracker's order: the names the project form checks as you type, and
+        each one's default work item. LookupError when the user has no such
+        customer."""
+        with self._tx() as conn:
+            if self._one(conn, "select key_customer from customers where key_customer = %s",
+                         (int(customer_id),)) is None:
+                raise LookupError(f"No customer {customer_id}")
+            rows = conn.execute(
+                f"select {self._PROJECT_INFO} from projects where fk_customer = %s "
+                'order by sort_order, project_name collate "C"', (int(customer_id),)).fetchall()
+        return [self._project_info(row) for row in rows]
+
+    def add_project(self, customer_id: int, project_name: str,
+                    work_item_id: int | None = None) -> AddedProject:
+        """A new project of the enabled customer, with its default work item,
+        or the customer's disabled project of that name enabled again, its own
+        default work item kept (as insert_project). ProjectConflict "<name>
+        already exists" for an enabled project of that name, and when the
+        customer is disabled; LookupError when the user has no such customer.
+        The customer's row is locked first, so two adds of one name at once
+        cannot both add it."""
+        with self._tx() as conn:
+            found = conn.execute("select customer_name, is_enabled from customers "
+                                 "where key_customer = %s for update",
+                                 (int(customer_id),)).fetchone()
+            if found is None:
+                raise LookupError(f"No customer {customer_id}")
+            customer_name, enabled = found
+            if not enabled:
+                raise ProjectConflict(f"{customer_name} is disabled")
+            existing = conn.execute(
+                "select key_project, is_enabled from projects "
+                "where fk_customer = %s and project_name = %s",
+                (int(customer_id), project_name)).fetchone()
+            if existing is None:
+                key = self._one(conn, "insert into projects (fk_customer, project_name, "
+                                      "bk_work_item) values (%s, %s, %s) returning key_project",
+                                (int(customer_id), project_name, _work_item(work_item_id)))
+                self.log_engine.info(f"Added project {project_name} to {customer_name}")
+                return AddedProject(int(key), enabled_again=False)
+            key, project_enabled = existing
+            if project_enabled:
+                raise ProjectConflict(f"{project_name} already exists")
+            conn.execute("update projects set is_enabled = true where key_project = %s", (key,))
+            self.log_engine.info(f"Enabled project {project_name} of {customer_name} again")
+            return AddedProject(int(key), enabled_again=True)
+
+    def change_project(self, project_id: int, project_name: str,
+                       work_item_id: int | None) -> ProjectInfo:
+        """The project renamed and its default work item set, None clearing
+        it (update_project leaves it as it is on None), and the project as it
+        is then. ProjectConflict when another project of its customer, enabled
+        or not, has the name; LookupError when the user has no such project.
+        Its customer's row is locked first, as add_project's."""
+        with self._tx() as conn:
+            customer = self._one(conn, "select fk_customer from projects where key_project = %s",
+                                 (int(project_id),))
+            if customer is None:
+                raise LookupError(f"No project {project_id}")
+            customer_name = self._one(conn, "select customer_name from customers "
+                                            "where key_customer = %s for update", (customer,))
+            taken = conn.execute(
+                "select is_enabled from projects "
+                "where fk_customer = %s and project_name = %s and key_project <> %s",
+                (customer, project_name, int(project_id))).fetchone()
+            if taken is not None:
+                raise ProjectConflict(f"{project_name} already exists" if taken[0] else
+                                      f"A disabled project of {customer_name} is named "
+                                      f"{project_name}")
+            row = conn.execute(
+                f"update projects set project_name = %s, bk_work_item = %s "
+                f"where key_project = %s returning {self._PROJECT_INFO}",
+                (project_name, _work_item(work_item_id), int(project_id))).fetchone()
+            return self._project_info(row)
 
     # ── bonuses ─────────────────────────────────────────────────────────────
 

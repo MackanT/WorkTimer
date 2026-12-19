@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { anyOverlay, findOverlay } from "../test/overlays";
 import { MIDNIGHT_MARGIN_MS, NEW_DAY_TEXT, RUNNING_REFRESH_MS } from "../pages/TimePage";
 
 /** What /api/time gives for each span, as on Sunday 1 March 2026. */
@@ -50,7 +51,7 @@ function timeView(url: URL, running: boolean) {
 }
 
 function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
-  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     if (url.pathname === "/api/me") {
       return json({
@@ -62,6 +63,20 @@ function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
       });
     }
     if (url.pathname === "/api/time") return json(timeView(url, running));
+    if (url.pathname === "/api/projects" && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: 99, enabled_again: false }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.pathname === "/api/projects") {
+      return json({
+        projects: [
+          { id: 11, customer_id: 1, name: "Build", enabled: true, work_item_id: null },
+          { id: 12, customer_id: 1, name: "Support", enabled: true, work_item_id: null },
+        ],
+      });
+    }
     return new Response(JSON.stringify({ detail: "Not found" }), {
       status: 404,
       headers: { "content-type": "application/json" },
@@ -200,5 +215,56 @@ describe("refreshing", () => {
 
     await waitFor(() => expect(timeRequests(fetchMock)).toHaveLength(2));
     expect(await screen.findByText(NEW_DAY_TEXT)).toBeInTheDocument();
+  });
+});
+
+describe("the forms", () => {
+  it("opens the project form from a card's menu and its Add project, one at a time", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Acme menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Add project" }));
+    const drawer = await findOverlay("Add project");
+    expect(drawer).toHaveTextContent("Acme");
+    await user.click(within(drawer).getByRole("button", { name: "Close", hidden: true }));
+    await waitFor(() => expect(anyOverlay()).toBeNull());
+
+    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    expect(await findOverlay("Add project")).toHaveTextContent("Globex");
+    expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
+  });
+
+  it("opens Update project from a row's menu", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Support menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Update project" }));
+
+    const drawer = await findOverlay("Update project");
+    expect(within(drawer).getByRole("textbox", { name: "Name", hidden: true })).toHaveValue(
+      "Support",
+    );
+  });
+
+  it("loads the cards again after a save", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    const drawer = await findOverlay("Add project");
+    const before = timeRequests(fetchMock).length;
+
+    await user.type(within(drawer).getByRole("textbox", { name: "Name", hidden: true }), "Ops");
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "Add", hidden: true })).toBeEnabled(),
+    );
+    await user.click(within(drawer).getByRole("button", { name: "Add", hidden: true }));
+
+    await waitFor(() => expect(anyOverlay()).toBeNull());
+    await waitFor(() => expect(timeRequests(fetchMock).length).toBeGreaterThan(before));
   });
 });

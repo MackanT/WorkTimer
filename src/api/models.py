@@ -8,7 +8,7 @@ layer's frames to these.
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime
+from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime, StringConstraints
 
 
 class ApiError(BaseModel):
@@ -256,3 +256,72 @@ class TrackerOptions(BaseModel):
     default_id: int | None = Field(
         description="The project's default work item, listed or not: the dialog's "
                     "\"Store to tracker\" starts on when there is one")
+
+
+# ── Projects (GET /api/projects, POST /api/projects, PUT /api/projects/{id}) ─
+
+MAX_WORK_ITEM_ID = 2**63 - 1
+"""The largest work item id the database holds (bigint)."""
+
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""A project's name, spaces around it dropped; never empty."""
+
+WorkItemId = Annotated[int, Field(gt=0, le=MAX_WORK_ITEM_ID)]
+"""A tracker work item's id (a Git ID): a whole number above 0."""
+
+
+class Project(BaseModel):
+    """One of a customer's projects, enabled or not."""
+
+    id: int = Field(description="The project's key")
+    customer_id: int
+    name: str
+    enabled: bool = Field(
+        description="On the Time Tracker. Adding a disabled one's name enables it again")
+    work_item_id: int | None = Field(
+        description="Its default work item (Git ID), which the stop dialog's Tracker-ID "
+                    "preselects; null for none")
+
+
+class CustomerProjects(BaseModel):
+    """A customer's projects (GET /api/projects), enabled or not, in the
+    user's order: the names the project form checks as you type."""
+
+    projects: list[Project]
+
+
+class AddProject(BaseModel):
+    """Add a project to a customer (POST /api/projects)."""
+
+    customer_id: int = Field(description="The customer it is for: an enabled one")
+    name: ProjectName = Field(
+        description="The project's name. A disabled project of the customer by that name is "
+                    "enabled again (its own default work item kept); an enabled one's is "
+                    "refused")
+    work_item_id: WorkItemId | None = Field(
+        None, description="Its default work item (Git ID); null or left out for none")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class AddedProject(BaseModel):
+    """The project an add made, or enabled again."""
+
+    id: int = Field(description="The project's key")
+    enabled_again: bool = Field(
+        description="A disabled project of that name was enabled again: none was added")
+
+
+class UpdateProject(BaseModel):
+    """Change a project's name and default work item (PUT /api/projects/{id})."""
+
+    name: ProjectName = Field(
+        description="Its name: not another project's of the same customer, enabled or not")
+    work_item_id: WorkItemId | None = Field(
+        description="Its default work item (Git ID); null clears it")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")

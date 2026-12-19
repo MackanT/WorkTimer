@@ -8,6 +8,10 @@
  * while a timer runs on any project; at the user's midnight (the next local
  * midnight in the zone /api/me gives), so Day moves to the new day; and when
  * the window gets focus (TanStack Query's default, decision 22).
+ *
+ * The cards' ⋮ menus and "Add project" open forms in a drawer through the
+ * page's FormHost (spec next-ui-build-2 C9), one at a time; a form that saves
+ * loads the cards again.
  */
 import {
   makeStyles,
@@ -23,6 +27,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { isSignedOut, pollWhileSignedIn, SignedOutError } from "../api/session";
+import { FormHost } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
@@ -126,12 +131,22 @@ export function TimePage() {
       </Text>
     );
   } else {
+    const { customers } = time.data;
     body = (
-      <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
-        {time.data.customers.map((customer) => (
-          <CustomerCard key={customer.id} customer={customer} showBonus={showBonus} />
-        ))}
-      </div>
+      <FormHost>
+        {(openForm) => (
+          <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
+            {customers.map((customer) => (
+              <CustomerCard
+                key={customer.id}
+                customer={customer}
+                showBonus={showBonus}
+                onOpenForm={openForm}
+              />
+            ))}
+          </div>
+        )}
+      </FormHost>
     );
   }
 

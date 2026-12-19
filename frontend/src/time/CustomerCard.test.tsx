@@ -1,8 +1,10 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
+import type { OpenForm } from "../forms/FormHost";
 import { theme } from "../theme";
 import { CustomerCard, type TimeCustomer } from "./CustomerCard";
 
@@ -31,11 +33,11 @@ beforeEach(() => {
   );
 });
 
-function renderCard(customer: TimeCustomer, showBonus = false) {
+function renderCard(customer: TimeCustomer, showBonus = false, openForm: OpenForm = vi.fn()) {
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={createQueryClient()}>
-        <CustomerCard customer={customer} showBonus={showBonus} />
+        <CustomerCard customer={customer} showBonus={showBonus} onOpenForm={openForm} />
       </QueryClientProvider>
     </FluentProvider>,
   );
@@ -114,11 +116,43 @@ describe("a customer's card", () => {
     },
   );
 
-  it("shows a customer without projects with no rows", () => {
+  it("shows a customer without projects with no rows: No projects yet, and Add project", () => {
     const card = renderCard({ id: 2, name: "Umbrella", currency: "USD", projects: [] }, true);
 
     expect(within(card).getByText("0 USD")).toBeInTheDocument();
     expect(rows(card)).toEqual([]);
     expect(within(card).queryByRole("list")).not.toBeInTheDocument();
+    expect(within(card).getByText("No projects yet")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Add project" })).toBeEnabled();
+  });
+
+  it("has Add project at its bottom, which opens the project form for the customer", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    const card = renderCard(ACME, false, openForm);
+
+    const add = within(card).getByRole("button", { name: "Add project" });
+    expect(within(card).queryByText("No projects yet")).not.toBeInTheDocument();
+    // Below the rows: the last of the card's buttons.
+    expect(within(card).getAllByRole("button").at(-1)).toBe(add);
+
+    await user.click(add);
+
+    expect(openForm).toHaveBeenCalledExactlyOnceWith({ kind: "project", customer: ACME });
+  });
+
+  it("has a menu in its header and one on each row", () => {
+    const card = renderCard(ACME);
+
+    expect(
+      within(card)
+        .getAllByRole("button", { name: / menu$/ })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Acme menu", "Build menu", "Support menu", "Idle menu"]);
+    expect(within(card).getByRole("button", { name: "Acme menu" }).closest("li")).toBeNull();
+    for (const project of ACME.projects) {
+      const row = within(card).getByRole("button", { name: `${project.name} menu` }).closest("li");
+      expect(row).toHaveTextContent(project.name);
+    }
   });
 });

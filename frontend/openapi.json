@@ -1,6 +1,77 @@
 {
   "components": {
     "schemas": {
+      "AddProject": {
+        "description": "Add a project to a customer (POST /api/projects).",
+        "properties": {
+          "customer_id": {
+            "description": "The customer it is for: an enabled one",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The project's name. A disabled project of the customer by that name is enabled again (its own default work item kept); an enabled one's is refused",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID); null or left out for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "customer_id",
+          "name"
+        ],
+        "title": "AddProject",
+        "type": "object"
+      },
+      "AddedProject": {
+        "description": "The project an add made, or enabled again.",
+        "properties": {
+          "enabled_again": {
+            "description": "A disabled project of that name was enabled again: none was added",
+            "title": "Enabled Again",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "enabled_again"
+        ],
+        "title": "AddedProject",
+        "type": "object"
+      },
       "ApiError": {
         "description": "An error answer, FastAPI's shape: {\"detail\": \"...\"}.",
         "properties": {
@@ -13,6 +84,23 @@
           "detail"
         ],
         "title": "ApiError",
+        "type": "object"
+      },
+      "CustomerProjects": {
+        "description": "A customer's projects (GET /api/projects), enabled or not, in the\nuser's order: the names the project form checks as you type.",
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "CustomerProjects",
         "type": "object"
       },
       "DiscardTimer": {
@@ -114,6 +202,50 @@
           "version"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "Project": {
+        "description": "One of a customer's projects, enabled or not.",
+        "properties": {
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "On the Time Tracker. Adding a disabled one's name enables it again",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID), which the stop dialog's Tracker-ID preselects; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "name",
+          "enabled",
+          "work_item_id"
+        ],
+        "title": "Project",
         "type": "object"
       },
       "ProjectOption": {
@@ -754,6 +886,51 @@
         "title": "UpdateInfo",
         "type": "object"
       },
+      "UpdateProject": {
+        "description": "Change a project's name and default work item (PUT /api/projects/{id}).",
+        "properties": {
+          "name": {
+            "description": "Its name: not another project's of the same customer, enabled or not",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID); null clears it",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "name",
+          "work_item_id"
+        ],
+        "title": "UpdateProject",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -824,6 +1001,226 @@
         "summary": "Me",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "description": "Every project of the customer, enabled or not, in the user's order,\neach with its default work item.",
+        "operationId": "customer_projects",
+        "parameters": [
+          {
+            "description": "The customer whose projects to list",
+            "in": "query",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer whose projects to list",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer Projects",
+        "tags": [
+          "projects"
+        ]
+      },
+      "post": {
+        "description": "Add a project to the customer, or enable its disabled project of that\nname again (`enabled_again`), and answer its key. With a request id, a\nrepeat within 24 hours gets the first answer and adds nothing.",
+        "operationId": "add_project",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The customer has an enabled project of that name, or it is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}": {
+      "put": {
+        "description": "Rename the project and set its default work item (null clears it),\nand answer it as it is then. With a request id, a repeat within 24 hours\ngets the first answer and changes nothing.",
+        "operationId": "update_project",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another project of the customer has the name"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Project",
+        "tags": [
+          "projects"
         ]
       }
     },

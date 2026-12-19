@@ -25,6 +25,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer Projects
+         * @description Every project of the customer, enabled or not, in the user's order,
+         *     each with its default work item.
+         */
+        get: operations["customer_projects"];
+        put?: never;
+        /**
+         * Add Project
+         * @description Add a project to the customer, or enable its disabled project of that
+         *     name again (`enabled_again`), and answer its key. With a request id, a
+         *     repeat within 24 hours gets the first answer and adds nothing.
+         */
+        post: operations["add_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Project
+         * @description Rename the project and set its default work item (null clears it),
+         *     and answer it as it is then. With a request id, a repeat within 24 hours
+         *     gets the first answer and changes nothing.
+         */
+        put: operations["update_project"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/time": {
         parameters: {
             query?: never;
@@ -219,12 +268,63 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AddProject
+         * @description Add a project to a customer (POST /api/projects).
+         */
+        AddProject: {
+            /**
+             * Customer Id
+             * @description The customer it is for: an enabled one
+             */
+            customer_id: number;
+            /**
+             * Name
+             * @description The project's name. A disabled project of the customer by that name is enabled again (its own default work item kept); an enabled one's is refused
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID); null or left out for none
+             */
+            work_item_id?: number | null;
+        };
+        /**
+         * AddedProject
+         * @description The project an add made, or enabled again.
+         */
+        AddedProject: {
+            /**
+             * Enabled Again
+             * @description A disabled project of that name was enabled again: none was added
+             */
+            enabled_again: boolean;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+        };
+        /**
          * ApiError
          * @description An error answer, FastAPI's shape: {"detail": "..."}.
          */
         ApiError: {
             /** Detail */
             detail: string;
+        };
+        /**
+         * CustomerProjects
+         * @description A customer's projects (GET /api/projects), enabled or not, in the
+         *     user's order: the names the project form checks as you type.
+         */
+        CustomerProjects: {
+            /** Projects */
+            projects: components["schemas"]["Project"][];
         };
         /**
          * DiscardTimer
@@ -291,6 +391,31 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * Project
+         * @description One of a customer's projects, enabled or not.
+         */
+        Project: {
+            /** Customer Id */
+            customer_id: number;
+            /**
+             * Enabled
+             * @description On the Time Tracker. Adding a disabled one's name enables it again
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID), which the stop dialog's Tracker-ID preselects; null for none
+             */
+            work_item_id: number | null;
         };
         /**
          * ProjectOption
@@ -667,6 +792,27 @@ export interface components {
              */
             whats_new?: string | null;
         };
+        /**
+         * UpdateProject
+         * @description Change a project's name and default work item (PUT /api/projects/{id}).
+         */
+        UpdateProject: {
+            /**
+             * Name
+             * @description Its name: not another project's of the same customer, enabled or not
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID); null clears it
+             */
+            work_item_id: number | null;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -710,6 +856,179 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    customer_projects: {
+        parameters: {
+            query: {
+                /** @description The customer whose projects to list */
+                customer_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerProjects"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddedProject"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The customer has an enabled project of that name, or it is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another project of the customer has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
