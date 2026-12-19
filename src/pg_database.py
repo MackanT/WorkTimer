@@ -139,6 +139,23 @@ class StoppedEntryRow:
 
 
 @dataclass(frozen=True)
+class TimeEntryRow:
+    """A finished time entry: a typed row for the new front end's API (spec
+    next-ui-build-2, ticket 06)."""
+
+    time_id: int
+    project_id: int
+    start_time: str
+    """The start on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    end_time: str
+    """The end on the user's clock, YYYY-MM-DD HH:MM:SS."""
+    hours: float
+    comment: str | None
+    work_item_id: int | None
+    """The tracker work item it is for, or None."""
+
+
+@dataclass(frozen=True)
 class ProjectChoice:
     """A project a running timer can be logged under when it stops."""
 
@@ -278,6 +295,10 @@ class InvalidStop(ValueError):
     or a move to a project that is not another of the same customer's."""
 
 
+class InvalidEntry(ValueError):
+    """add_time_entry refused the entry's times: an end before its start."""
+
+
 class ProjectConflict(ValueError):
     """add_project or change_project refused: the name is another project's
     of the same customer (for add_project an enabled one's: a disabled one is
@@ -306,6 +327,7 @@ class RateConflict(ValueError):
 
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
+END_BEFORE_START = "The end is before the start"
 
 
 def _timer_runs_text(project_name: str) -> str:
@@ -799,6 +821,50 @@ class PgDatabase:
             tz = self._timezone(conn)
             key = self._start(conn, project_id, _parse_local(start_time), tz, git_id, comment)
             self._stop(conn, key, _parse_local(end_time).replace(tzinfo=tz))
+
+    def add_time_entry(self, project_id: int, start: datetime, end: datetime,
+                       comment: str | None = None, git_id: int | None = None) -> TimeEntryRow:
+        """A finished entry on the enabled project from `start` to `end`, and
+        the entry as saved: the new front end's Add time entry (spec
+        next-ui-build-2, ticket 06; decision 34), typed and by key (C5), so
+        NiceGUI keeps insert_manual_time_row as it is. `start` and `end` are
+        naive times on the user's clock (C4), read in their zone. The entry
+        belongs to the start's date and takes that day's wage and bonus, also
+        when it ends on a later day, as insert_manual_time_row's; with
+        `comment` (empty: none) and for the work item `git_id`. No overlap
+        check (parity). InvalidEntry for an end before the start;
+        LookupError when the user has no such project, or it or its customer
+        is disabled."""
+        if start.tzinfo is not None or end.tzinfo is not None:
+            raise ValueError("start and end are naive times on the user's clock")
+        start, end = start.replace(microsecond=0), end.replace(microsecond=0)
+        with self._tx() as conn:
+            enabled = self._one(
+                conn,
+                "select p.is_enabled and c.is_enabled from projects p "
+                "join customers c on c.key_customer = p.fk_customer where p.key_project = %s",
+                (int(project_id),))
+            if not enabled:  # None: not the user's; False: it or its customer is disabled
+                raise LookupError(f"No project {project_id}")
+            tz = self._timezone(conn)
+            ended = end.replace(tzinfo=tz)
+            # As instants, between which the duration counts: on the night the
+            # clocks go forward, 02:30 (an hour that is skipped) lies after 03:10.
+            if ended.timestamp() < start.replace(tzinfo=tz).timestamp():
+                raise InvalidEntry(END_BEFORE_START)
+            key = self._start(conn, int(project_id), start, tz, git_id, comment or None)
+            self._stop(conn, key, ended)
+            self.log_engine.info(f"Added a time entry to project {project_id}")
+            time_id, project, start_time, end_time, hours, saved, work_item = conn.execute(
+                f"""
+                select key_time_entry, fk_project, {_local('started_at')},
+                       {_local('ended_at')}, duration_hours::float8, comment, bk_work_item
+                from time_entries where key_time_entry = %s
+                """,
+                (key,),
+            ).fetchone()
+            return TimeEntryRow(int(time_id), int(project), start_time, end_time, float(hours),
+                                saved, None if work_item is None else int(work_item))
 
     def delete_time_row(self, customer_id: int, project_id: int) -> int | None:
         """Discard the project's running timer; returns its entry's key, or

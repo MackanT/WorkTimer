@@ -156,6 +156,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Entry
+         * @description Add a finished entry to the project, from start to end on the user's
+         *     clock, with the comment, and answer it. 422 {"detail": "The end is
+         *     before the start"} for an end before the start. With work_item_id the
+         *     entry is for that work item; with store_to_tracker too, the comment is
+         *     posted to it and `tracker` says what the tracker answered ("Tracker not
+         *     connected yet" while the user's tracker has not connected: the add never
+         *     starts it). With a request id, a repeat within 24 hours gets the first
+         *     answer and adds nothing.
+         */
+        post: operations["add_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -540,6 +567,51 @@ export interface components {
             wage: number;
         };
         /**
+         * AddEntry
+         * @description Add a finished time entry to a project (POST /api/entries): Add time
+         *     entry. No overlap check: an entry may overlap others, as today.
+         */
+        AddEntry: {
+            /**
+             * Comment
+             * @description What work was done: the entry's comment
+             */
+            comment?: string | null;
+            /**
+             * End
+             * Format: date-time
+             * @description Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine
+             */
+            end: string;
+            /**
+             * Project Id
+             * @description The project it is for: an enabled one
+             */
+            project_id: number;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             * @description Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The entry belongs to its day, and takes that day's rate and bonus
+             */
+            start: string;
+            /**
+             * Store To Tracker
+             * @description Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry
+             * @default false
+             */
+            store_to_tracker: boolean;
+            /**
+             * Work Item Id
+             * @description The tracker work item the entry is for (the form's Tracker-ID, or its Work item without a tracker connection)
+             */
+            work_item_id?: number | null;
+        };
+        /**
          * AddProject
          * @description Add a project to a customer (POST /api/projects).
          */
@@ -564,6 +636,49 @@ export interface components {
              * @description Its default work item (Git ID); null or left out for none
              */
             work_item_id?: number | null;
+        };
+        /**
+         * AddedEntry
+         * @description The time entry an add saved, and what the tracker answered.
+         */
+        AddedEntry: {
+            /**
+             * Comment
+             * @description What work was done; null for no comment
+             */
+            comment: string | null;
+            /**
+             * End Local
+             * @description Its end on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            end_local: string;
+            /**
+             * Hours
+             * @description The exact duration in hours
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it is logged under
+             */
+            project_id: number;
+            /**
+             * Start Local
+             * @description Its start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
+            /** @description Storing the comment to the tracker, only when the add asked for it: the entry is saved whatever it answered */
+            tracker?: components["schemas"]["TrackerStored"] | null;
+            /**
+             * Work Item Id
+             * @description The tracker work item it is for; null for none
+             */
+            work_item_id: number | null;
         };
         /**
          * AddedProject
@@ -1860,6 +1975,57 @@ export interface operations {
             };
             /** @description The first rate period, or a day no period starts on */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddedEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project, or it is disabled */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

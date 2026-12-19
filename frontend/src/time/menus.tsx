@@ -9,12 +9,14 @@
  * time entry, Start from past time, Manage entries, a divider, Update
  * project, Disable project; the customer's: Update customer, Add project,
  * Disable customer. Ticket 02 has Update project and Add project, ticket 03
- * Disable project and Disable customer, ticket 04 Update customer.
+ * Disable project and Disable customer, ticket 04 Update customer, ticket 06
+ * Add time entry and the divider.
  */
 import {
   makeStyles,
   Menu,
   MenuButton,
+  MenuDivider,
   MenuItem,
   menuItemClassNames,
   MenuList,
@@ -31,6 +33,7 @@ import { Icon } from "../shell/icons";
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
 
+export const ADD_TIME_ENTRY = "Add time entry";
 export const UPDATE_PROJECT = "Update project";
 export const ADD_PROJECT = "Add project";
 export const UPDATE_CUSTOMER = "Update customer";
@@ -89,6 +92,13 @@ export function ProjectMenu({ customer, project, onOpenForm }: ProjectMenuProps)
         </MenuTrigger>
         <MenuPopover>
           <MenuList>
+            <MenuItem
+              icon={<Icon name="addCircle" size={18} />}
+              onClick={() => onOpenForm({ kind: "entry", customer, project })}
+            >
+              {ADD_TIME_ENTRY}
+            </MenuItem>
+            <MenuDivider />
             <MenuItem
               icon={<Icon name="edit" size={18} />}
               onClick={() => onOpenForm({ kind: "project", customer, project })}

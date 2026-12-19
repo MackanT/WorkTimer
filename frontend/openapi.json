@@ -108,6 +108,81 @@
         "title": "AddCustomer",
         "type": "object"
       },
+      "AddEntry": {
+        "description": "Add a finished time entry to a project (POST /api/entries): Add time\nentry. No overlap check: an entry may overlap others, as today.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment",
+            "title": "Comment"
+          },
+          "end": {
+            "description": "Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "The project it is for: an enabled one",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "start": {
+            "description": "Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The entry belongs to its day, and takes that day's rate and bonus",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "store_to_tracker": {
+            "default": false,
+            "description": "Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry",
+            "title": "Store To Tracker",
+            "type": "boolean"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item the entry is for (the form's Tracker-ID, or its Work item without a tracker connection)",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "project_id",
+          "start",
+          "end"
+        ],
+        "title": "AddEntry",
+        "type": "object"
+      },
       "AddProject": {
         "description": "Add a project to a customer (POST /api/projects).",
         "properties": {
@@ -156,6 +231,82 @@
           "name"
         ],
         "title": "AddProject",
+        "type": "object"
+      },
+      "AddedEntry": {
+        "description": "The time entry an add saved, and what the tracker answered.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done; null for no comment",
+            "title": "Comment"
+          },
+          "end_local": {
+            "description": "Its end on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "Its start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackerStored"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Storing the comment to the tracker, only when the add asked for it: the entry is saved whatever it answered"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item it is for; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours",
+          "comment",
+          "work_item_id"
+        ],
+        "title": "AddedEntry",
         "type": "object"
       },
       "AddedProject": {
@@ -2226,6 +2377,68 @@
         "summary": "Remove Rate",
         "tags": [
           "customers"
+        ]
+      }
+    },
+    "/api/entries": {
+      "post": {
+        "description": "Add a finished entry to the project, from start to end on the user's\nclock, with the comment, and answer it. 422 {\"detail\": \"The end is\nbefore the start\"} for an end before the start. With work_item_id the\nentry is for that work item; with store_to_tracker too, the comment is\nposted to it and `tracker` says what the tracker answered (\"Tracker not\nconnected yet\" while the user's tracker has not connected: the add never\nstarts it). With a request id, a repeat within 24 hours gets the first\nanswer and adds nothing.",
+        "operationId": "add_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project, or it is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Entry",
+        "tags": [
+          "entries"
         ]
       }
     },

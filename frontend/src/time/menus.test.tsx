@@ -1,4 +1,4 @@
-import { FluentProvider } from "@fluentui/react-components";
+import { FluentProvider, menuDividerClassNames } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -66,14 +66,44 @@ describe("a project row's menu", () => {
     expect(button).toHaveTextContent("");
   });
 
+  it("has Add time entry first, which opens the entry form for the project", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Build menu" }));
+    expect(await items()).toEqual(["Add time entry", "Update project", "Disable project"]);
+    await user.click(screen.getByRole("menuitem", { name: "Add time entry" }));
+
+    expect(openForm).toHaveBeenCalledExactlyOnceWith({
+      kind: "entry",
+      customer: ACME,
+      project: BUILD,
+    });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("has a divider before Update project", async () => {
+    const user = userEvent.setup();
+    inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Build menu" }));
+    const menu = await screen.findByRole("menu");
+    const divider = `.${menuDividerClassNames.root}`;
+    const parts = [...menu.querySelectorAll(`[role="menuitem"], ${divider}`)].map((part) =>
+      part.matches(divider) ? "—" : (part.textContent ?? ""),
+    );
+
+    expect(parts).toEqual(["Add time entry", "—", "Update project", "Disable project"]);
+  });
+
   it("has Update project, which opens the project form for the project", async () => {
     const user = userEvent.setup();
     const openForm = vi.fn<OpenForm>();
     inTheme(<ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} />);
 
     await user.click(screen.getByRole("button", { name: "Build menu" }));
-    expect(await items()).toEqual(["Update project", "Disable project"]);
-    await user.click(screen.getByRole("menuitem", { name: "Update project" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Update project" }));
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({
       kind: "project",

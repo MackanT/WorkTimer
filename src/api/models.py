@@ -558,3 +558,51 @@ class TrackerProjects(BaseModel):
         description="The projects a ready connection to the tracker lists; false: the "
                     "tracker projects (and more tracker projects) the user's customers on "
                     "it use")
+
+
+# ── Time entries (POST /api/entries) ────────────────────────────────────────
+
+
+class AddEntry(BaseModel):
+    """Add a finished time entry to a project (POST /api/entries): Add time
+    entry. No overlap check: an entry may overlap others, as today."""
+
+    project_id: int = Field(description="The project it is for: an enabled one")
+    start: NaiveDatetime = Field(
+        description="Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. "
+                    "The entry belongs to its day, and takes that day's rate and bonus")
+    end: NaiveDatetime = Field(
+        description="Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. "
+                    "Not before the start; a later day is fine")
+    comment: str | None = Field(None, description="What work was done: the entry's comment")
+    work_item_id: WorkItemId | None = Field(
+        None, description="The tracker work item the entry is for (the form's Tracker-ID, or "
+                          "its Work item without a tracker connection)")
+    store_to_tracker: bool = Field(
+        False, description="Also post the comment to the work item on the customer's tracker. "
+                           "Only with a work_item_id; a tracker that fails keeps the entry")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class TimeEntry(BaseModel):
+    """A finished time entry."""
+
+    id: int = Field(description="The time entry's key")
+    project_id: int = Field(description="The project it is logged under")
+    start_local: str = Field(description="Its start on the user's clock, YYYY-MM-DD HH:MM:SS")
+    end_local: str = Field(description="Its end on the user's clock, YYYY-MM-DD HH:MM:SS")
+    hours: float = Field(description="The exact duration in hours")
+    comment: str | None = Field(description="What work was done; null for no comment")
+    work_item_id: int | None = Field(
+        description="The tracker work item it is for; null for none")
+
+
+class AddedEntry(TimeEntry):
+    """The time entry an add saved, and what the tracker answered."""
+
+    tracker: TrackerStored | None = Field(
+        None, description="Storing the comment to the tracker, only when the add asked for it: "
+                          "the entry is saved whatever it answered")
