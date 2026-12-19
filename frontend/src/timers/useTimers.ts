@@ -4,16 +4,17 @@
  * `useRunningTimers()` is GET /api/timers, shared by the rail's list and the
  * project rows: every minute while signed in (the server decides which timers
  * are past the user's limit and which warnings are due), when the window gets
- * focus, and after a start. `useStartTimer()` starts a project's timer with a
- * request id made at the click (spec B6), so a repeat of the same click counts
- * once; then the timers and the Time Tracker load again.
+ * focus, and after a start; `fetchRunningTimers()` loads it again at once.
+ * `useStartTimer()` starts a project's timer with a request id (spec B6), kept
+ * by `useRequestId()`: a retry after a request that got no answer sends the
+ * same id, so it counts once; then the timers and the Time Tracker load again.
  *
  * A timer ticks from its start, an instant (epoch seconds), on this device's
  * clock: `useNow()`, one clock for the page, and `formatElapsed()`.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
-import { api, errorMessage } from "../api/client";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useState, useSyncExternalStore } from "react";
+import { api, ApiError, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { pollWhileSignedIn, SignedOutError } from "../api/session";
 import { notify } from "../shell/notify";
@@ -26,14 +27,27 @@ export const TIMERS_KEY = ["timers"] as const;
 /** The running timers load again this often (as NiceGUI's minute check). */
 export const TIMERS_REFRESH_MS = 60_000;
 
+const timersQuery = {
+  queryKey: TIMERS_KEY,
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.get("/api/timers", { signal }),
+};
+
 /** The user's running timers (GET /api/timers): undefined until loaded, and after a failure. */
 export function useRunningTimers() {
   return useQuery({
-    queryKey: TIMERS_KEY,
-    queryFn: ({ signal }) => api.get("/api/timers", { signal }),
+    ...timersQuery,
     select: (data) => data.timers,
     refetchInterval: pollWhileSignedIn(TIMERS_REFRESH_MS),
   });
+}
+
+/**
+ * The running timers loaded again now, for every view of them; rejects at
+ * once, without the queries' retries, when the request fails.
+ */
+export async function fetchRunningTimers(queryClient: QueryClient): Promise<RunningTimer[]> {
+  const data = await queryClient.fetchQuery({ ...timersQuery, retry: false, staleTime: 0 });
+  return data.timers;
 }
 
 /** The running timer of a project, if one runs. */
@@ -42,35 +56,74 @@ export function useProjectTimer(projectId: number): RunningTimer | undefined {
   return data?.find((timer) => timer.project_id === projectId);
 }
 
-/** A new request id for one click (spec B6). */
+// ── Request ids ─────────────────────────────────────────────────────────────
+
+/** A new request id (spec B6). */
 export function newRequestId(): string {
   return crypto.randomUUID();
 }
 
-export interface StartRequest {
-  projectId: number;
-  /** Made at the click: a retry of the same click sends the same id. */
-  requestId: string;
+/**
+ * Whether a request that ended with `error` got an answer: a success (no
+ * error), or any HTTP status. Not a network error (status 0): that request
+ * may or may not have reached the server.
+ */
+export function wasAnswered(error: unknown): boolean {
+  return !(error instanceof ApiError && error.status === 0);
+}
+
+/** One action's request id: the same for each try until one gets an answer. */
+export interface RequestId {
+  /** The id to send: the last try's when it got no answer, else a new one. */
+  take: () => string;
+  /** The try ended, with its error or none: an answer makes the next try's id new. */
+  settle: (error: unknown) => void;
+}
+
+/** A request id kept across the tries of one action (spec B6), outside React. */
+export function requestIdKeeper(): RequestId {
+  let pending: string | null = null;
+  return {
+    take: () => (pending ??= newRequestId()),
+    settle: (error) => {
+      if (wasAnswered(error)) pending = null;
+    },
+  };
 }
 
 /**
- * Starts a project's timer. Afterwards, also after a refusal (a timer another
- * tab started), the timers and the Time Tracker load again; a refusal shows
- * its reason.
+ * The request id of one of a component's actions (a start, the dialog's Save,
+ * its Delete): a retry after a network error sends the id the lost request
+ * had, so the server counts the two once; a new id after any answer.
+ */
+export function useRequestId(): RequestId {
+  const [keeper] = useState(requestIdKeeper);
+  return keeper;
+}
+
+/**
+ * Starts a project's timer, `mutate(projectId)`, with the row's request id.
+ * Afterwards, also after a refusal (a timer another tab started), the timers
+ * and the Time Tracker load again; a refusal shows its reason.
  */
 export function useStartTimer() {
   const queryClient = useQueryClient();
+  const requestId = useRequestId();
   return useMutation({
-    mutationFn: ({ projectId, requestId }: StartRequest) =>
-      api.post("/api/timers/start", { body: { project_id: projectId, request_id: requestId } }),
+    mutationFn: (projectId: number) =>
+      api.post("/api/timers/start", {
+        body: { project_id: projectId, request_id: requestId.take() },
+      }),
     onError: (error) => {
       if (!(error instanceof SignedOutError)) notify(errorMessage(error), "error");
     },
-    onSettled: () =>
-      Promise.all([
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return Promise.all([
         queryClient.invalidateQueries({ queryKey: TIMERS_KEY }),
         queryClient.invalidateQueries({ queryKey: ["time"] }),
-      ]),
+      ]);
+    },
   });
 }
 

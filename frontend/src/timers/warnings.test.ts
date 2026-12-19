@@ -2,7 +2,14 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setNotifier, type Notification } from "../shell/notify";
 import type { RunningTimer } from "./useTimers";
-import { checkWarnings, readWarned, resetWarned, useTimerWarnings, WARNED_KEY } from "./warnings";
+import {
+  checkWarnings,
+  readWarned,
+  resetWarned,
+  useTimerWarnings,
+  warnedKey,
+  WARNED_KEY,
+} from "./warnings";
 
 const LONG = "Timer Acme / Build has run for more than 9 h (since 02:00) — stop it if you're done.";
 const YESTERDAY =
@@ -24,6 +31,9 @@ function timer(id: number, warnings: RunningTimer["warnings"] = []): RunningTime
 }
 
 const longOnly = () => [timer(7, [{ id: "long:7", message: LONG }])];
+
+/** The signed-in user (/api/me's user_key). */
+const USER = 3;
 
 let shown: Notification[] = [];
 let stopListening: () => void = () => {};
@@ -55,7 +65,7 @@ describe("which warnings are due", () => {
 
 describe("the running timers' warnings", () => {
   it("are shown once each, as sticky warnings", () => {
-    const { rerender } = renderHook(({ timers }) => useTimerWarnings(timers), {
+    const { rerender } = renderHook(({ timers }) => useTimerWarnings(timers, USER), {
       initialProps: { timers: longOnly() },
     });
 
@@ -76,25 +86,56 @@ describe("the running timers' warnings", () => {
   });
 
   it("are remembered in this browser: a reload shows none of them again", () => {
-    const first = renderHook(() => useTimerWarnings(longOnly()));
+    const first = renderHook(() => useTimerWarnings(longOnly(), USER));
     first.unmount();
 
-    renderHook(() => useTimerWarnings(longOnly()));
+    renderHook(() => useTimerWarnings(longOnly(), USER));
 
     expect(shown).toHaveLength(1);
-    expect(JSON.parse(window.localStorage.getItem(WARNED_KEY) ?? "[]")).toEqual(["long:7"]);
+    expect(JSON.parse(window.localStorage.getItem(`${WARNED_KEY}.3`) ?? "[]")).toEqual([
+      "long:7",
+    ]);
+  });
+
+  it("are kept per user: two people on one browser are each warned once", () => {
+    const first = renderHook(({ user }) => useTimerWarnings(longOnly(), user), {
+      initialProps: { user: 3 },
+    });
+    first.rerender({ user: 4 }); // another person signed in on this browser
+    first.unmount();
+    renderHook(() => useTimerWarnings(longOnly(), 3)); // the first one again
+    renderHook(() => useTimerWarnings(longOnly(), 4));
+
+    expect(shown.map((n) => n.text)).toEqual([LONG, LONG]);
+    expect(warnedKey(4)).toBe(`${WARNED_KEY}.4`);
+    expect(readWarned(3)).toEqual(["long:7"]);
+    expect(readWarned(4)).toEqual(["long:7"]);
+    expect(window.localStorage.getItem(WARNED_KEY)).toBeNull();
+  });
+
+  it("are neither shown nor stored until /api/me has said who the user is", () => {
+    const { rerender } = renderHook(({ user }) => useTimerWarnings(longOnly(), user), {
+      initialProps: { user: undefined as number | undefined },
+    });
+
+    expect(shown).toEqual([]);
+    expect(window.localStorage.length).toBe(0);
+
+    rerender({ user: USER });
+    expect(shown.map((n) => n.text)).toEqual([LONG]);
+    expect(readWarned(USER)).toEqual(["long:7"]);
   });
 
   it("forget a stopped timer's warnings, but not while the timers are unknown", () => {
-    const { rerender } = renderHook(({ timers }) => useTimerWarnings(timers), {
+    const { rerender } = renderHook(({ timers }) => useTimerWarnings(timers, USER), {
       initialProps: { timers: longOnly() as RunningTimer[] | undefined },
     });
 
     rerender({ timers: undefined }); // a failed request
-    expect(readWarned()).toEqual(["long:7"]);
+    expect(readWarned(USER)).toEqual(["long:7"]);
 
     rerender({ timers: [] }); // stopped
-    expect(readWarned()).toEqual([]);
+    expect(readWarned(USER)).toEqual([]);
   });
 
   it("are shown once on this page when the browser's storage is blocked", () => {
@@ -104,12 +145,14 @@ describe("the running timers' warnings", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("blocked", "SecurityError");
     });
-    const { rerender } = renderHook(({ timers }) => useTimerWarnings(timers), {
-      initialProps: { timers: longOnly() },
+    const { rerender } = renderHook(({ timers, user }) => useTimerWarnings(timers, user), {
+      initialProps: { timers: longOnly(), user: USER },
     });
 
-    rerender({ timers: longOnly() });
-
+    rerender({ timers: longOnly(), user: USER });
     expect(shown).toHaveLength(1);
+
+    rerender({ timers: longOnly(), user: 4 }); // another user, on this page too
+    expect(shown).toHaveLength(2);
   });
 });

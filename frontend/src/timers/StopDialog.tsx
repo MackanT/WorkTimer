@@ -4,16 +4,19 @@
  * timers. Its title is "Project – Customer", under it when the timer started
  * and how long it has run. The move button shows the project select (the
  * customer's projects, GET /api/timers/projects): the entry is logged under
- * the one chosen. The clock button shows the stop time, a time today on the
- * user's clock (their zone from /api/me); without it the timer stops when
- * Save is pressed. Then the comment ("What work was done?"), and Delete (red,
- * on the left), Cancel and Save.
+ * the one chosen. The clock button shows the stop time, a date and a time on
+ * the user's clock (spec B16), starting at now there; it waits for their zone
+ * (/api/me), and the browser's own zone is never used. The stop may not be
+ * before the timer's start, and may be later than now (B17). Without it the
+ * timer stops when Save is pressed. Then the comment ("What work was
+ * done?"), and Delete (red, on the left), Cancel and Save.
  *
  * Save stops the timer (POST /api/timers/stop) and Delete discards it (POST
- * /api/timers/discard), each with a request id made for that click (spec
- * B6). Success closes the dialog and notifies "Entry saved" / "Entry
- * deleted"; a refusal keeps it open with its message. Cancel, Escape and the
- * close button leave the timer running.
+ * /api/timers/discard), each with its request id (spec B6): a retry after a
+ * network error sends the lost request's id, so the server counts both once;
+ * any answer makes the next one new. Success closes the dialog and notifies
+ * "Entry saved" / "Entry deleted"; a refusal keeps it open with its message.
+ * Cancel, Escape and the close button leave the timer running.
  *
  * Under the comment, the tracker section (TrackerSection.tsx, ticket 08) when
  * the customer has a connected tracker: Save logs the entry for the
@@ -46,7 +49,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { isSignedOut, SignedOutError } from "../api/session";
@@ -54,7 +57,7 @@ import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { AMBER } from "../theme";
 import { TrackerSection, type Tracker } from "./TrackerSection";
-import { elapsedSince, newRequestId, TIMERS_KEY, useNow, type RunningTimer } from "./useTimers";
+import { elapsedSince, TIMERS_KEY, useNow, useRequestId, type RunningTimer } from "./useTimers";
 
 type RunningTimers = components["schemas"]["RunningTimers"];
 type TimeView = components["schemas"]["TimeView"];
@@ -62,6 +65,9 @@ type TimeView = components["schemas"]["TimeView"];
 export const SAVED_TEXT = "Entry saved";
 export const DELETED_TEXT = "Entry deleted";
 export const COMMENT_PLACEHOLDER = "What work was done?";
+
+/** Said under a custom stop time before the timer's start, with the start. */
+export const BEFORE_START_TEXT = "The stop can't be before the timer's start";
 
 const useStyles = makeStyles({
   surface: { maxWidth: "min(480px, calc(100vw - 32px))" },
@@ -90,7 +96,23 @@ const useStyles = makeStyles({
     gap: "6px",
     fontVariantNumeric: "tabular-nums",
   },
-  time: { width: "140px" },
+  stopFields: {
+    display: "flex",
+    flexDirection: "column",
+    gap: tokens.spacingVerticalXS,
+  },
+  stopRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: tokens.spacingHorizontalM,
+  },
+  date: { width: "160px" },
+  time: { width: "120px" },
+  invalid: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorPaletteRedForeground1,
+  },
   actions: { width: "100%" },
   delete: {
     marginRight: "auto",
@@ -102,22 +124,26 @@ const useStyles = makeStyles({
 
 // ── Time on the user's clock ────────────────────────────────────────────────
 
-const clocks = new Map<string, Intl.DateTimeFormat>();
+const clocks = new Map<string, Intl.DateTimeFormat | null>();
 
-function clockOf(zone: string | undefined): Intl.DateTimeFormat {
-  const key = zone ?? "";
-  let format = clocks.get(key);
-  if (!format) {
-    format = new Intl.DateTimeFormat("en-US", {
-      timeZone: zone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    clocks.set(key, format);
+/** The clock of `zone` (an IANA name); null for a zone this browser does not know. */
+function clockOf(zone: string): Intl.DateTimeFormat | null {
+  let format = clocks.get(zone);
+  if (format === undefined) {
+    try {
+      format = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      format = null;
+    }
+    clocks.set(zone, format);
   }
   return format;
 }
@@ -129,16 +155,13 @@ interface WallClock {
 }
 
 /**
- * The day and time at `instant` (ms) on the clock of `zone` (an IANA name);
- * this browser's own clock without one, and for one it does not know.
+ * The day and time at `instant` (ms) on the clock of `zone` (an IANA name):
+ * undefined while the zone is not known, and for one this browser does not
+ * know. Never this browser's own clock.
  */
-function wallClockAt(instant: number, zone?: string): WallClock {
-  let format: Intl.DateTimeFormat;
-  try {
-    format = clockOf(zone);
-  } catch {
-    format = clockOf(undefined);
-  }
+function wallClockAt(instant: number, zone: string | undefined): WallClock | undefined {
+  const format = zone === undefined ? null : clockOf(zone);
+  if (!format) return undefined;
   const parts: Record<string, string> = {};
   for (const part of format.formatToParts(new Date(instant))) parts[part.type] = part.value;
   return {
@@ -147,8 +170,11 @@ function wallClockAt(instant: number, zone?: string): WallClock {
   };
 }
 
-/** "Started 11:27", or with its day when that is not today: "Started 2026-02-28 23:45". */
-function startedText(startLocal: string, today: string): string {
+/**
+ * "Started 11:27", or with its day when that is not today (or today is not
+ * known yet): "Started 2026-02-28 23:45".
+ */
+function startedText(startLocal: string, today: string | undefined): string {
   const day = startLocal.slice(0, 10);
   const time = startLocal.slice(11, 16);
   return day === today ? `Started ${time}` : `Started ${day} ${time}`;
@@ -199,10 +225,12 @@ function reload(queryClient: QueryClient) {
   ]);
 }
 
+/** Save: the stop, with the dialog's request id for it. */
 function useStopTimer() {
   const queryClient = useQueryClient();
+  const requestId = useRequestId();
   return useMutation({
-    mutationFn: (values: StopValues & { requestId: string }) =>
+    mutationFn: (values: StopValues) =>
       api.post("/api/timers/stop", {
         body: {
           project_id: values.projectId,
@@ -211,21 +239,31 @@ function useStopTimer() {
           end_time: values.endTime ?? null,
           work_item_id: values.workItemId,
           store_to_tracker: values.storeToTracker,
-          request_id: values.requestId,
+          request_id: requestId.take(),
         },
       }),
     onSuccess: (_, values) => forgetTimer(queryClient, values.projectId),
-    onSettled: () => reload(queryClient),
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return reload(queryClient);
+    },
   });
 }
 
+/** Delete: the discard, with the dialog's request id for it. */
 function useDiscardTimer() {
   const queryClient = useQueryClient();
+  const requestId = useRequestId();
   return useMutation({
-    mutationFn: ({ projectId, requestId }: { projectId: number; requestId: string }) =>
-      api.post("/api/timers/discard", { body: { project_id: projectId, request_id: requestId } }),
-    onSuccess: (_, values) => forgetTimer(queryClient, values.projectId),
-    onSettled: () => reload(queryClient),
+    mutationFn: (projectId: number) =>
+      api.post("/api/timers/discard", {
+        body: { project_id: projectId, request_id: requestId.take() },
+      }),
+    onSuccess: (_, projectId) => forgetTimer(queryClient, projectId),
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return reload(queryClient);
+    },
   });
 }
 
@@ -237,9 +275,13 @@ const TRACKER_SYNC_POLL_MS = 5_000;
 /**
  * The tracker section's options for a timer on the project (GET
  * /api/tracker/options), and the choice made: the work item chosen, or else
- * the default one the server preselects, and "Store to tracker", on when the
- * project has a default item until switched. Another tracker project lists its
- * own items; the item chosen stays when it is one of them.
+ * the default one the server preselects (`selected_id`). Another tracker
+ * project lists its own items; the item chosen stays when it is one of them.
+ *
+ * "Store to tracker" is never on without a work item: off (and disabled in
+ * the section) while Tracker-ID is empty, whether cleared, being searched or
+ * not in another tracker project's list. With an item chosen it is what the
+ * user switched it to, else on only when the server preselected an item.
  */
 function useTracker(projectId: number): Tracker {
   const [project, setProject] = useState<string | null>(null);
@@ -262,11 +304,12 @@ function useTracker(projectId: number): Tracker {
     id !== null && (options?.items ?? []).some((item) => item.id === id);
   const workItemId =
     picked === undefined ? (options?.selected_id ?? null) : listed(picked) ? picked : null;
+  const preselected = options !== undefined && options.selected_id !== null;
   return {
     options,
     project: project ?? options?.project ?? null,
     workItemId,
-    store: store ?? (options ? options.default_id !== null : false),
+    store: workItemId !== null && (store ?? preselected),
     setProject,
     pick: setPicked,
     setStore,
@@ -295,6 +338,7 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
   const [projectId, setProjectId] = useState(timer.project_id);
   const [custom, setCustom] = useState(false);
   const [end, setEnd] = useState<WallClock>({ date: "", time: "" });
+  const messageId = useId();
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -317,7 +361,15 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
     setError(failure instanceof SignedOutError ? null : errorMessage(failure));
   };
 
+  // The custom stop time counts once both its parts are set; else the timer stops now.
+  const customEnd = custom && end.date && end.time ? end : undefined;
+  // Both on the user's clock, YYYY-MM-DD HH:MM:SS: compared as text. The
+  // server's 422 still catches the rare stop this misjudges (a clock change).
+  const beforeStart =
+    customEnd !== undefined && `${customEnd.date} ${customEnd.time}:00` < timer.start_local;
+
   const save = () => {
+    if (beforeStart) return;
     setError(null);
     const values: StopValues = {
       projectId: timer.project_id,
@@ -326,34 +378,28 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
       storeToTracker: tracker.store,
     };
     if (projectId !== timer.project_id) values.newProjectId = projectId;
-    if (custom && end.time) values.endTime = `${end.date}T${end.time}`;
-    stop.mutate(
-      { ...values, requestId: newRequestId() },
-      {
-        onSuccess: (entry) => {
-          notify(SAVED_TEXT, "success");
-          if (entry.tracker) {
-            notify(entry.tracker.message, entry.tracker.stored ? "success" : "error");
-          }
-          onClose();
-        },
-        onError: failed,
+    if (customEnd) values.endTime = `${customEnd.date}T${customEnd.time}`;
+    stop.mutate(values, {
+      onSuccess: (entry) => {
+        notify(SAVED_TEXT, "success");
+        if (entry.tracker) {
+          notify(entry.tracker.message, entry.tracker.stored ? "success" : "error");
+        }
+        onClose();
       },
-    );
+      onError: failed,
+    });
   };
 
   const remove = () => {
     setError(null);
-    discard.mutate(
-      { projectId: timer.project_id, requestId: newRequestId() },
-      {
-        onSuccess: () => {
-          notify(DELETED_TEXT, "warning");
-          onClose();
-        },
-        onError: failed,
+    discard.mutate(timer.project_id, {
+      onSuccess: () => {
+        notify(DELETED_TEXT, "warning");
+        onClose();
       },
-    );
+      onError: failed,
+    });
   };
 
   const toggleMoving = () => {
@@ -361,13 +407,25 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
     setMoving(!moving);
   };
 
+  // The stop time is on the user's clock: nothing to show until their zone is known.
+  const zoneKnown = wallClockAt(0, zone) !== undefined;
   const toggleCustom = () => {
-    if (!custom) setEnd(wallClockAt(Date.now(), zone)); // today, on the user's clock
+    if (!custom) {
+      const nowThere = wallClockAt(Date.now(), zone);
+      if (!nowThere) return;
+      setEnd(nowThere); // now, on the user's clock
+    }
     setCustom(!custom);
   };
 
-  const today = wallClockAt(now * 1000, zone).date;
+  const today = wallClockAt(now * 1000, zone)?.date;
   const title = `${projectName} – ${timer.customer_name}`;
+  const stopText = !customEnd
+    ? "Stop: now"
+    : customEnd.date === today
+      ? `Stop: ${customEnd.time}`
+      : `Stop: ${customEnd.date} ${customEnd.time}`;
+  const invalid = beforeStart ? { "aria-invalid": true, "aria-describedby": messageId } : {};
 
   return (
     <Dialog
@@ -425,7 +483,7 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
             )}
 
             <div className={styles.stopLine}>
-              <span>{custom && end.time ? `Stop: ${end.time}` : "Stop: now"}</span>
+              <span>{stopText}</span>
               <Button
                 appearance="subtle"
                 size="small"
@@ -434,18 +492,39 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
                 aria-label="Set a custom stop time"
                 title="Set a custom stop time (defaults to when you save)"
                 aria-pressed={custom}
+                disabled={!zoneKnown}
                 onClick={toggleCustom}
               />
             </div>
             {custom && (
-              <Field label="Stop time">
-                <Input
-                  type="time"
-                  className={styles.time}
-                  value={end.time}
-                  onChange={(_, data) => setEnd({ ...end, time: data.value })}
-                />
-              </Field>
+              <div className={styles.stopFields}>
+                <div className={styles.stopRow}>
+                  <Field label="Stop date">
+                    <Input
+                      type="date"
+                      className={styles.date}
+                      value={end.date}
+                      min={timer.start_local.slice(0, 10)}
+                      onChange={(_, data) => setEnd({ ...end, date: data.value })}
+                      {...invalid}
+                    />
+                  </Field>
+                  <Field label="Stop time">
+                    <Input
+                      type="time"
+                      className={styles.time}
+                      value={end.time}
+                      onChange={(_, data) => setEnd({ ...end, time: data.value })}
+                      {...invalid}
+                    />
+                  </Field>
+                </div>
+                {beforeStart && (
+                  <div id={messageId} role="alert" className={styles.invalid}>
+                    {BEFORE_START_TEXT} ({timer.start_local.slice(0, 16)})
+                  </div>
+                )}
+              </div>
             )}
 
             <Field label="Comment">
@@ -473,7 +552,7 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
             <Button disabled={busy} onClick={onClose}>
               Cancel
             </Button>
-            <Button appearance="primary" disabled={busy} onClick={save}>
+            <Button appearance="primary" disabled={busy || beforeStart} onClick={save}>
               Save
             </Button>
           </DialogActions>

@@ -6,9 +6,10 @@
  * "Tracker-ID" is a searchable list of the open work items, the project's
  * default item and its subtree first (marked ★), then newest first, the
  * default item chosen; "Store to tracker" posts the comment to the chosen item
- * when the entry is saved, on from the start when the project has a default
- * item. While the user's first sync with the tracker runs, the list holds what
- * was cached before it and says so.
+ * when the entry is saved: off and disabled while no item is chosen, on from
+ * the start only when the server preselected one. While the user's first
+ * sync with the tracker runs, the list holds what was cached before it and
+ * says so.
  *
  * The section shows the choice the dialog keeps (StopDialog's useTracker): the
  * options, the work item chosen and the switch.
@@ -41,7 +42,7 @@ export interface Tracker {
   project: string | null;
   /** The Tracker-ID chosen: the work item the entry is for. */
   workItemId: number | null;
-  /** "Store to tracker": post the comment to the work item. */
+  /** "Store to tracker": post the comment to the work item. Never on without one. */
   store: boolean;
   setProject: (project: string) => void;
   pick: (workItemId: number | null) => void;
@@ -148,8 +149,8 @@ export function TrackerSection({ tracker, disabled = false }: TrackerSectionProp
       <Switch
         className={styles.store}
         label={STORE_LABEL}
-        checked={tracker.store}
-        disabled={disabled}
+        checked={tracker.store && tracker.workItemId !== null}
+        disabled={disabled || tracker.workItemId === null}
         onChange={(_, data) => tracker.setStore(data.checked)}
       />
     </section>

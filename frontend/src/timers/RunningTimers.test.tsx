@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { NETWORK_ERROR } from "../api/client";
 import { PHONE_QUERY, RAIL_COLLAPSED_KEY } from "../shell/nav";
 import { TIMERS_REFRESH_MS, type RunningTimer } from "./useTimers";
 
@@ -61,6 +62,10 @@ interface Server {
   timersStatus?: number;
   /** The bodies of POST /api/timers/start, in order. */
   starts: { project_id: number; request_id?: string | null }[];
+  /** How the next starts end, in order (then as usual): no answer, or this refusal's status. */
+  startOutcomes?: ("lost" | number)[];
+  /** The signed-in user's key (/api/me), 3 unless set. */
+  userKey?: number;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -75,7 +80,7 @@ function mockServer(server: Server) {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
-    if (url.pathname === "/api/me") return json(ME);
+    if (url.pathname === "/api/me") return json({ ...ME, user_key: server.userKey ?? ME.user_key });
     if (url.pathname === "/api/time") {
       const running = new Set(server.timers.map((t) => t.project_id));
       return json({
@@ -106,6 +111,9 @@ function mockServer(server: Server) {
       const body = JSON.parse(String(init?.body));
       server.starts.push(body);
       const project = PROJECTS.find((p) => p.id === body.project_id)!;
+      const outcome = server.startOutcomes?.shift();
+      if (outcome === "lost") throw new TypeError("Failed to fetch");
+      if (outcome !== undefined) return json({ detail: "Refused" }, outcome);
       if (server.timers.some((t) => t.project_id === project.id)) {
         return json({ detail: `A timer is already running on ${project.name}` }, 409);
       }
@@ -117,6 +125,11 @@ function mockServer(server: Server) {
       });
       server.timers.push(started);
       return json(started, 201);
+    }
+    if (url.pathname === "/api/timers/discard" && method === "POST") {
+      const body = JSON.parse(String(init?.body));
+      server.timers = server.timers.filter((t) => t.project_id !== body.project_id);
+      return json({ id: 1, project_id: body.project_id });
     }
     return json({ detail: "Not found" }, 404);
   });
@@ -210,6 +223,40 @@ describe("starting a timer", () => {
     for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it("sends the same request id again after a network error, a new one after an answer", async () => {
+    const server: Server = { timers: [], starts: [], startOutcomes: ["lost", 409] };
+    mockServer(server);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await renderApp();
+    const start = () => user.click(screen.getByRole("checkbox", { name: "Start timer: Build" }));
+
+    await start(); // lost on the way
+    expect(await screen.findByText(NETWORK_ERROR)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Start timer: Build" })).not.toBeChecked(),
+    );
+    await start(); // refused: 409
+    expect(await screen.findByText("Refused")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Start timer: Build" })).not.toBeChecked(),
+    );
+    await start(); // started: 201
+    const running = await screen.findByRole("checkbox", { name: "Timer running: Build" });
+    // Deleted through the dialog, then started once more.
+    await user.click(running);
+    const dialog = await screen.findByRole("dialog", { name: "Build – Acme" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await start();
+    await screen.findByRole("checkbox", { name: "Timer running: Build" });
+
+    const [lost, retry, afterRefusal, afterStart] = server.starts.map((s) => s.request_id);
+    expect(server.starts).toHaveLength(4);
+    expect(retry).toBe(lost);
+    expect(afterRefusal).not.toBe(retry);
+    expect(afterStart).not.toBe(afterRefusal);
+  });
+
   it("does not start a running timer again", async () => {
     const server: Server = { timers: [timer()], starts: [] };
     mockServer(server);
@@ -301,6 +348,27 @@ describe("the running timers in the open rail", () => {
     await within(rail()).findByRole("list", { name: "Running timers" });
 
     expect(screen.queryByText(LONG_WARNING)).not.toBeInTheDocument();
+  });
+
+  it("warns each user of this browser once: another user is warned too", async () => {
+    const server: Server = { timers: [longTimer()], starts: [] };
+    mockServer(server);
+    const first = await renderApp();
+    expect(await screen.findByText(LONG_WARNING)).toBeInTheDocument();
+    first.unmount();
+
+    server.userKey = 4; // another person signs in on this browser
+    const second = await renderApp();
+    expect(await screen.findByText(LONG_WARNING)).toBeInTheDocument();
+    second.unmount();
+
+    server.userKey = 3;
+    await renderApp();
+    await within(rail()).findByRole("list", { name: "Running timers" });
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(screen.queryByText(LONG_WARNING)).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("worktimer.timers.warned.3")).toBe('["long:8"]');
+    expect(window.localStorage.getItem("worktimer.timers.warned.4")).toBe('["long:8"]');
   });
 
   it.each([

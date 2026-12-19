@@ -5,7 +5,7 @@
  * phone's top bar a timer icon with their count that opens the same list. A
  * timer past the user's limit is red with a warning icon and says so in words
  * too; the count turns red when one is. Each warning the API gives is shown
- * once per browser (warnings.ts).
+ * once per browser and user (warnings.ts), once /api/me has said who that is.
  *
  * Nothing shows while no timer runs, and nothing when /api/timers fails: the
  * Time Tracker's own errors say what is wrong. Stop opens the stop dialog
@@ -20,7 +20,9 @@ import {
   PopoverTrigger,
   tokens,
 } from "@fluentui/react-components";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { api } from "../api/client";
 import { AMBER, slate } from "../theme";
 import { Icon } from "../shell/icons";
 import { StopDialog } from "./StopDialog";
@@ -145,7 +147,11 @@ export interface RunningTimersProps {
 
 export function RunningTimers({ place }: RunningTimersProps) {
   const { data: timers } = useRunningTimers();
-  useTimerWarnings(timers);
+  const me = useQuery({
+    queryKey: ["me"],
+    queryFn: ({ signal }) => api.get("/api/me", { signal }),
+  });
+  useTimerWarnings(timers, me.data?.user_key);
   // The timer as Stop found it: the dialog stays open if it ends elsewhere meanwhile.
   const [stopping, setStopping] = useState<RunningTimer | null>(null);
   const dialog = stopping && (

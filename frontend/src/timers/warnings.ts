@@ -6,32 +6,44 @@
  * "yesterday:42"). This browser shows each id once, as a sticky notification,
  * and remembers the ids it has shown in localStorage, as NiceGUI remembers
  * them per browser: a reload or another tab does not show them again. The
- * ids of timers no longer running are dropped, as NiceGUI drops them. When the
- * storage is blocked, this page remembers them for as long as it is open.
+ * list is the user's own (its key ends with their `user_key` from /api/me),
+ * as NiceGUI keys every browser preference by user: two people on one
+ * browser are each warned. Until /api/me answers nothing is checked or
+ * stored. The ids of timers no longer running are dropped, as NiceGUI drops
+ * them. When the storage is blocked, this page remembers them for as long as
+ * it is open.
  */
 import { useEffect } from "react";
 import { notify } from "../shell/notify";
 import type { RunningTimer, TimerWarning } from "./useTimers";
 
+/** The start of each user's key: `worktimer.timers.warned.<user_key>`. */
 export const WARNED_KEY = "worktimer.timers.warned";
 
-/** The ids shown before, while storage is blocked. */
-let unstored: string[] = [];
+/** The localStorage key of the warning ids shown to the user. */
+export function warnedKey(userKey: number): string {
+  return `${WARNED_KEY}.${userKey}`;
+}
 
-/** The warning ids this browser has shown. */
-export function readWarned(): string[] {
+/** The ids shown before, by key, while storage is blocked. */
+const unstored = new Map<string, string[]>();
+
+/** The warning ids this browser has shown the user. */
+export function readWarned(userKey: number): string[] {
+  const key = warnedKey(userKey);
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(WARNED_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
   } catch {
-    return unstored;
+    return unstored.get(key) ?? [];
   }
 }
 
-function writeWarned(ids: string[]): void {
-  unstored = ids;
+function writeWarned(userKey: number, ids: string[]): void {
+  const key = warnedKey(userKey);
+  unstored.set(key, ids);
   try {
-    window.localStorage.setItem(WARNED_KEY, JSON.stringify(ids));
+    window.localStorage.setItem(key, JSON.stringify(ids));
   } catch {
     // storage blocked: `unstored` keeps them for this page
   }
@@ -65,25 +77,35 @@ export function checkWarnings(
 }
 
 /**
- * Shows each warning of the running timers once, as a sticky notification.
- * Nothing while the timers are not known (loading, or a failed request):
- * the ids remembered stay.
+ * Shows each warning of the running timers once to the user (`userKey`, from
+ * /api/me), as a sticky notification. Nothing while the user or the timers
+ * are not known (loading, or a failed request): the ids remembered stay.
  */
-export function useTimerWarnings(timers: readonly RunningTimer[] | undefined): void {
+export function useTimerWarnings(
+  timers: readonly RunningTimer[] | undefined,
+  userKey: number | undefined,
+): void {
   useEffect(() => {
-    if (!timers) return;
-    const before = readWarned();
+    if (!timers || userKey === undefined) return;
+    const before = readWarned(userKey);
     const { due, warned } = checkWarnings(timers, before);
-    if (warned.join("\n") !== [...before].sort().join("\n")) writeWarned(warned);
+    if (warned.join("\n") !== [...before].sort().join("\n")) writeWarned(userKey, warned);
     for (const warning of due) notify(warning.message, "warning", { sticky: true });
-  }, [timers]);
+  }, [timers, userKey]);
 }
 
-/** Forget every warning shown: for tests only. */
+/** Forget every warning shown, every user's: for tests only. */
 export function resetWarned(): void {
-  unstored = [];
+  unstored.clear();
   try {
-    window.localStorage.removeItem(WARNED_KEY);
+    const keys = Array.from({ length: window.localStorage.length }, (_, i) =>
+      window.localStorage.key(i),
+    );
+    for (const key of keys) {
+      if (key === WARNED_KEY || key?.startsWith(`${WARNED_KEY}.`)) {
+        window.localStorage.removeItem(key);
+      }
+    }
   } catch {
     // storage blocked
   }

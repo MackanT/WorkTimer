@@ -2,9 +2,10 @@
  * Timers on /next/time (spec next-ui-build-1, decision 19 (c) and (g)):
  * ticking a project starts its timer, which then ticks in its row and in the
  * rail; the stop dialog moves the entry to another project, stops it at a
- * time of its own with a comment, stores the comment to the Demo tracker's
- * work item, deletes it, or, on Cancel, leaves it running; a timer past the
- * user's limit (9 h by default) is red, and each of its warnings shows once.
+ * date and time of its own (yesterday's) with a comment, stores the comment
+ * to the Demo tracker's work item, deletes it, or, on Cancel, leaves it
+ * running; a timer past the user's limit (9 h by default) is red, and each
+ * of its warnings shows once.
  *
  * Every test starts with no timer running; a timer that has to be old already
  * is started through the API at a device time in the past (spec B6).
@@ -73,6 +74,12 @@ async function userClock(request: APIRequestContext, instant: Date) {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
+/** The day before `day` (YYYY-MM-DD), counted in calendar days. */
+function dayBefore(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date - 1)).toISOString().slice(0, 10);
+}
+
 /** A project's hours over some days, as GET /api/time answers them. */
 async function hours(
   request: APIRequestContext,
@@ -108,18 +115,18 @@ test("ticking a project starts its timer, ticking in its row and in the rail", a
   );
 });
 
-test("the stop dialog moves the entry, stops it at a time of its own, with a comment", async ({
+test("the stop dialog moves the entry, stops it yesterday at noon, with a comment", async ({
   page,
   request,
 }) => {
   const from = await projectId(request, "Granvik Logistik", "Route planning");
   const to = await projectId(request, "Granvik Logistik", "Warehouse reports");
-  const started = new Date(Date.now() - 2 * HOUR_MS);
+  // Started two days ago, forgotten: stopped yesterday at noon on the user's clock.
+  const started = new Date(Date.now() - 48 * HOUR_MS);
   await startTimer(request, from, started);
-  // An hour ago on the user's clock; just after midnight, midnight (the start was yesterday).
   const now = await userClock(request, new Date());
-  const hourAgo = await userClock(request, new Date(Date.now() - HOUR_MS));
-  const stop = hourAgo.day === now.day ? hourAgo.time : "00:00";
+  const yesterday = dayBefore(now.day);
+  const stop = "12:00";
   const days = { start: (await userClock(request, started)).day, end: now.day };
   const before = await hours(request, days, "Granvik Logistik", "Warehouse reports");
 
@@ -133,8 +140,11 @@ test("the stop dialog moves the entry, stops it at a time of its own, with a com
   await dialog.getByLabel("Project", { exact: true }).selectOption({ label: "Warehouse reports" });
   await expect(dialog).toContainText("Warehouse reports – Granvik Logistik");
   await dialog.getByRole("button", { name: "Set a custom stop time" }).click();
+  // It starts at now on the user's clock.
+  await expect(dialog.getByLabel("Stop date", { exact: true })).toHaveValue(now.day);
+  await dialog.getByLabel("Stop date", { exact: true }).fill(yesterday);
   await dialog.getByLabel("Stop time", { exact: true }).fill(stop);
-  await expect(dialog).toContainText(`Stop: ${stop}`);
+  await expect(dialog).toContainText(`Stop: ${yesterday} ${stop}`);
   await dialog.getByPlaceholder("What work was done?").fill("Planned the routes for the new depot");
 
   const sent = page.waitForRequest("**/api/timers/stop");
@@ -144,11 +154,11 @@ test("the stop dialog moves the entry, stops it at a time of its own, with a com
   expect((await sent).postDataJSON()).toMatchObject({
     project_id: from,
     new_project_id: to,
-    end_time: `${now.day}T${stop}`,
+    end_time: `${yesterday}T${stop}`,
     comment: "Planned the routes for the new depot",
   });
   const entry = await (await answered).json();
-  expect(entry).toMatchObject({ project_id: to, end_local: `${now.day} ${stop}:00` });
+  expect(entry).toMatchObject({ project_id: to, end_local: `${yesterday} ${stop}:00` });
   await expect(notification(page, "Entry saved")).toBeVisible();
   await expect(dialog).toBeHidden();
   await expect(

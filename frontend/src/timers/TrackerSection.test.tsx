@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -170,6 +170,16 @@ function trackerId(dialog: HTMLElement) {
   return within(dialog).getByRole("combobox", { name: "Tracker-ID" });
 }
 
+function storeSwitch(dialog: HTMLElement) {
+  return within(dialog).getByRole("switch", { name: STORE_LABEL });
+}
+
+/** Tracker-ID's clear button (hidden from screen readers, as Fluent draws it). */
+function clearTrackerId(dialog: HTMLElement) {
+  const button = trackerId(dialog).parentElement!.querySelector(".fui-Combobox__clearIcon");
+  fireEvent.click(button!);
+}
+
 /** The Tracker-ID list's options as shown, once it is open. */
 async function listed(): Promise<string[]> {
   const listbox = await screen.findByRole("listbox");
@@ -285,9 +295,84 @@ describe("the stop dialog's tracker section", () => {
 
     expect(trackerId(dialog)).toHaveValue("");
     expect(within(tracker).getByRole("switch", { name: STORE_LABEL })).not.toBeChecked();
+    expect(within(tracker).getByRole("switch", { name: STORE_LABEL })).toBeDisabled();
     await save(user, dialog);
     expect(state.stops[0]).toEqual(
       expect.objectContaining({ work_item_id: null, store_to_tracker: false }),
+    );
+  });
+
+  it("Store is off and disabled while Tracker-ID is empty, also when the default item is not listed", async () => {
+    // The project's default item (103) is closed: the server preselects nothing.
+    const state = server({
+      tracker: () => options({ items: WEBSHOP.slice(3), selected_id: null, default_id: 103 }),
+    });
+    mockServer(state);
+    const user = setup();
+    const dialog = await openDialog(user);
+    await section(dialog);
+
+    expect(trackerId(dialog)).toHaveValue("");
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    expect(storeSwitch(dialog)).toBeDisabled();
+    await save(user, dialog);
+    expect(state.stops[0]).toEqual(
+      expect.objectContaining({ work_item_id: null, store_to_tracker: false }),
+    );
+  });
+
+  it("choosing an item lets Store be switched on; clearing the item turns it off", async () => {
+    const state = server({
+      tracker: () =>
+        options({
+          items: WEBSHOP.map((i) => ({ ...i, recommended: false })),
+          selected_id: null,
+          default_id: null,
+        }),
+    });
+    mockServer(state);
+    const user = setup();
+    const dialog = await openDialog(user);
+    await section(dialog);
+    expect(storeSwitch(dialog)).toBeDisabled();
+
+    await user.click(trackerId(dialog));
+    await user.click(await screen.findByRole("option", { name: /113/ }));
+
+    expect(storeSwitch(dialog)).toBeEnabled();
+    expect(storeSwitch(dialog)).not.toBeChecked(); // nothing was preselected
+    await user.click(storeSwitch(dialog));
+    expect(storeSwitch(dialog)).toBeChecked();
+
+    clearTrackerId(dialog);
+
+    await waitFor(() => expect(trackerId(dialog)).toHaveValue(""));
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    expect(storeSwitch(dialog)).toBeDisabled();
+    await save(user, dialog);
+    expect(state.stops[0]).toEqual(
+      expect.objectContaining({ work_item_id: null, store_to_tracker: false }),
+    );
+  });
+
+  it("Store is off while a search has cleared Tracker-ID, and as it was once an item is chosen", async () => {
+    const state = server();
+    mockServer(state);
+    const user = setup();
+    const dialog = await openDialog(user);
+    await section(dialog);
+    expect(storeSwitch(dialog)).toBeChecked(); // 103 preselected
+
+    await user.clear(trackerId(dialog));
+
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    expect(storeSwitch(dialog)).toBeDisabled();
+    await user.type(trackerId(dialog), "delivery");
+    await user.click(await screen.findByRole("option", { name: /106/ }));
+    expect(storeSwitch(dialog)).toBeChecked();
+    await save(user, dialog);
+    expect(state.stops[0]).toEqual(
+      expect.objectContaining({ work_item_id: 106, store_to_tracker: true }),
     );
   });
 
@@ -328,9 +413,14 @@ describe("the stop dialog's tracker section", () => {
     await waitFor(() => expect(state.optionRequests).toEqual(["", "Webshop"]));
     expect(project).toHaveValue("Webshop");
     await waitFor(() => expect(trackerId(dialog)).toHaveValue(""));
+    // Webshop preselects nothing: Store is off until an item is chosen and it is switched on.
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    expect(storeSwitch(dialog)).toBeDisabled();
     await user.click(trackerId(dialog));
     expect(await listed()).toHaveLength(WEBSHOP.length);
     await user.click(screen.getByRole("option", { name: /106/ }));
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    await user.click(storeSwitch(dialog));
     await save(user, dialog);
     expect(state.stops[0]).toEqual(
       expect.objectContaining({ work_item_id: 106, store_to_tracker: true }),
@@ -363,6 +453,9 @@ describe("the stop dialog's tracker section", () => {
     const dialog = await openDialog(user);
     const tracker = await section(dialog);
     expect(tracker).toHaveTextContent(SYNCING_HINT);
+    // No item yet, though the project has a default one: Store is off.
+    expect(storeSwitch(dialog)).not.toBeChecked();
+    expect(storeSwitch(dialog)).toBeDisabled();
     // Meanwhile the comment is written (the dialog keeps the focus).
     await user.type(within(dialog).getByRole("textbox", { name: "Comment" }), "Loaded");
 
@@ -374,5 +467,6 @@ describe("the stop dialog's tracker section", () => {
     );
     expect(tracker).not.toHaveTextContent(SYNCING_HINT);
     expect(tracker).not.toHaveTextContent(NO_ITEMS_HINT);
+    expect(storeSwitch(dialog)).toBeChecked(); // the preselected item is listed now
   });
 });
