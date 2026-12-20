@@ -22,6 +22,14 @@ comment posted to the work item off the event loop, the tracker's message
 answered; a tracker that fails never undoes the entry. It uses only an
 engine that is ready and never starts one: without one it answers "Tracker
 not connected yet".
+
+The customer form's tracker section (spec next-ui-build-2, ticket 04;
+decision 31): GET /api/trackers lists the user's trackers, and GET
+/api/trackers/{name}/projects the tracker projects it offers for one (C7):
+those a ready engine lists for one of the user's customers on that tracker
+(`live`), else the tracker projects and more tracker projects their
+customers on it use. It never connects and never waits (B18): a typed name
+works too.
 """
 
 import asyncio
@@ -29,16 +37,25 @@ import logging
 from typing import Annotated
 
 import pandas as pd
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Path, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 from ..tracker_options import default_item, tracker_choices
 from ..core import app as core_app
 from .deps import ApiUser, CurrentUser
-from .models import ApiError, TrackerItem, TrackerOptions, TrackerStored
+from .models import (
+    ApiError,
+    Tracker,
+    TrackerItem,
+    TrackerOptions,
+    TrackerProjects,
+    Trackers,
+    TrackerStored,
+)
 
 NO_SUCH_PROJECT = "No such project"
+NO_SUCH_TRACKER = "No such tracker"
 NOT_CONNECTED_YET = "Tracker not connected yet"
 
 logger = logging.getLogger(__name__)
@@ -88,6 +105,44 @@ async def tracker_options(
                for o in choices.items],
         selected_id=choices.selected_id, default_id=default_id)
     return JSONResponse(jsonable_encoder(options))
+
+
+@router.get("/trackers", response_model=Trackers)
+async def trackers(user: CurrentUser) -> JSONResponse:
+    """The user's trackers by name, each with its type: the customer form's
+    Tracker choices."""
+    rows = await user.call("get_tracker_list")
+    listed = Trackers(trackers=[Tracker(name=r.tracker_name, type=r.integration_type)
+                                for r in rows])
+    return JSONResponse(jsonable_encoder(listed))
+
+
+# {tracker_name:path}: a tracker's name may hold a "/", which the browser sends as %2F.
+@router.get(
+    "/trackers/{tracker_name:path}/projects",
+    response_model=TrackerProjects,
+    responses={404: {"model": ApiError, "description": "The user has no such tracker"}},
+)
+async def tracker_projects(
+    user: CurrentUser,
+    tracker_name: Annotated[str, Path(description="The tracker's name")],
+) -> JSONResponse:
+    """The tracker projects the customer form offers for the tracker: those
+    the user's ready tracker engine lists for one of their customers on it
+    (live), else those their customers on it use, main and more. Never
+    connects and never waits: a typed name works too."""
+    try:
+        use = await user.call("get_tracker_use", tracker_name)
+    except LookupError:
+        return JSONResponse({"detail": NO_SUCH_TRACKER}, status_code=404)
+    engine = core_app.get_tracker_engine(user.key)
+    listed = engine.get_available_projects() if engine is not None else {}
+    for customer in use.customers:
+        if listed.get(customer):
+            projects = TrackerProjects(projects=list(listed[customer]), live=True)
+            return JSONResponse(jsonable_encoder(projects))
+    projects = TrackerProjects(projects=list(use.projects), live=False)
+    return JSONResponse(jsonable_encoder(projects))
 
 
 async def project_tracker(user: ApiUser, project_id: int) -> tuple[str, int | None] | None:

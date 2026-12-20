@@ -12,12 +12,21 @@
  * list (not loaded yet, or the request failed) loads them again and opens the
  * dialog from the answer; when that fails too, a notification says so and the
  * box stays ticked.
+ *
+ * At its end the row's ⋮ menu (menus.tsx, spec next-ui-build-2 C10).
+ *
+ * In Edit order (ticket 09, decision 35) the box starts no timer and stops
+ * none (a running one stays ticked and keeps running), ↑ / ↓ before the menu
+ * move the row within its card, and on desktop the row drags (EditOrder.tsx's
+ * SortableRow hands it `drag`), its grip at its start. The menu is disabled
+ * meanwhile (C18).
  */
 import { Checkbox, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
+import type { OpenForm } from "../forms/FormHost";
 import { notify } from "../shell/notify";
 import { ElapsedChip } from "../timers/RunningTimers";
 import { StopDialog } from "../timers/StopDialog";
@@ -27,8 +36,11 @@ import {
   useStartTimer,
   type RunningTimer,
 } from "../timers/useTimers";
+import { DragHandle, ProjectMoves, type RowDrag, type RowEdit } from "./EditOrder";
 import { formatValue } from "./format";
+import { ProjectMenu } from "./menus";
 
+type TimeCustomer = components["schemas"]["TimeCustomer"];
 export type TimeProject = components["schemas"]["TimeProject"];
 
 /** Unticking found no running timer to stop: the timers did not load. */
@@ -45,7 +57,7 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "4px",
     minHeight: "40px",
-    padding: "0 16px 0 6px",
+    padding: "0 6px 0 6px",
   },
   name: {
     flexGrow: 1,
@@ -57,21 +69,40 @@ const useStyles = makeStyles({
   chip: { display: "flex", flexShrink: 0, marginRight: "8px" },
   value: {
     flexShrink: 0,
+    marginRight: "2px",
     whiteSpace: "nowrap",
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
   },
   zero: { color: tokens.colorNeutralForeground3 },
+  dragging: {
+    backgroundColor: tokens.colorNeutralBackground1Hover,
+    borderRadius: tokens.borderRadiusMedium,
+    boxShadow: tokens.shadow8,
+  },
 });
 
 export interface ProjectRowProps {
+  /** The project's customer: the bonus is in its currency; its forms show it. */
+  customer: TimeCustomer;
   project: TimeProject;
   showBonus: boolean;
-  /** The customer's currency: the bonus is in it. */
-  currency: string;
+  /** Opens a form (the page's FormHost): the row's menu uses it. */
+  onOpenForm: OpenForm;
+  /** Edit order: the row's arrows; its box starts no timer meanwhile. */
+  edit?: RowEdit;
+  /** Edit order on desktop: the row drags (SortableRow's parts). */
+  drag?: RowDrag;
 }
 
-export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
+export function ProjectRow({
+  customer,
+  project,
+  showBonus,
+  onOpenForm,
+  edit,
+  drag,
+}: ProjectRowProps) {
   const styles = useStyles();
   const queryClient = useQueryClient();
   const timer = useProjectTimer(project.id);
@@ -106,8 +137,9 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
   };
 
   const onChange = (checked: boolean) => {
-    // One start per click (a click while it is on its way), one lookup per untick.
-    if (start.isPending || finding) return;
+    // One start per click (a click while it is on its way), one lookup per untick;
+    // none in Edit order.
+    if (edit || start.isPending || finding) return;
     if (checked) {
       if (!running) start.mutate(project.id);
     } else if (timer) {
@@ -119,9 +151,16 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
   };
 
   return (
-    <li className={styles.row}>
+    <li
+      ref={drag?.ref}
+      style={drag?.style}
+      onPointerDown={drag?.onPointerDown}
+      className={mergeClasses(styles.row, drag?.dragging && styles.dragging)}
+    >
+      {drag && <DragHandle name={project.name} drag={drag} />}
       <Checkbox
         checked={running || start.isPending}
+        disabled={edit !== undefined}
         onChange={(_, data) => onChange(data.checked === true)}
         aria-label={running ? `Timer running: ${project.name}` : `Start timer: ${project.name}`}
       />
@@ -134,8 +173,23 @@ export function ProjectRow({ project, showBonus, currency }: ProjectRowProps) {
         </span>
       )}
       <span className={mergeClasses(styles.value, zero && styles.zero)}>
-        {formatValue(project, showBonus, currency)}
+        {formatValue(project, showBonus, customer.currency)}
       </span>
+      {edit && (
+        <ProjectMoves
+          name={project.name}
+          first={edit.first}
+          last={edit.last}
+          disabled={edit.busy}
+          onMove={edit.onMove}
+        />
+      )}
+      <ProjectMenu
+        customer={customer}
+        project={project}
+        onOpenForm={onOpenForm}
+        disabled={edit !== undefined}
+      />
       {stopping && (
         <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />
       )}

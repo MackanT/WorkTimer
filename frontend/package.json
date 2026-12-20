@@ -16,6 +16,8 @@
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
     "@fluentui/react-components": "^9.75.3",
     "@tanstack/react-query": "^5.108.7",
     "react": "^19.3.1",

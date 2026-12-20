@@ -9,12 +9,14 @@ change gave the customer a new ``customer_id``, but completed time entries
 kept the old one, while the page always asks with the current id. Postgres
 finds entries through the project, and a wage change keeps the customer's key
 — the reviewed diffs are marked in their tests. (A third, the running timer,
-was fixed early in 5.1.1; "sort by usage" in 5.1.2.)
+was fixed early in 5.1.1; "sort by usage" in 5.1.2.) Edit order's failed save
+is a reviewed diff of 6.6.0 (spec next-ui-build-2 decision 36).
 """
 
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
 
 from src import clock
@@ -86,6 +88,25 @@ def test_current_customers_follow_the_saved_sort_order(db):
 
     df = db.get_current_customers_in_sort_order()
     assert df["customer_name"].tolist() == ["Charlie", "Alpha", "Bravo"]
+
+
+def test_a_sort_order_that_cannot_be_saved_raises_and_saves_nothing(db):
+    """REVIEWED DIFF (6.6.0, spec next-ui-build-2 decision 36) — a bug fixed.
+
+    save_sort_order logged a failed save and returned False, which Edit
+    order never read: it said "Sort order saved successfully!". Now it
+    raises, so the page's except shows "Error saving sort order"; one
+    transaction, so no position of it is saved."""
+    for name in ["Alpha", "Bravo"]:
+        db.insert_customer(name, "2026-01-01", 1000)
+    order = [(_customer_id(db, "Bravo"), "Bravo"), ("no such key", "Alpha")]
+
+    with pytest.raises(psycopg.Error):
+        db.save_sort_order(order, {})
+
+    df = db.get_current_customers_in_sort_order()
+    assert df["customer_name"].tolist() == ["Alpha", "Bravo"]  # Bravo's move is not saved
+    assert df["so"].tolist() == [999, 999]
 
 
 def test_current_projects_exclude_disabled_and_are_ordered_by_name(db):

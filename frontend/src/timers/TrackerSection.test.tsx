@@ -5,6 +5,7 @@ import App from "../App";
 import { SAVED_TEXT } from "./StopDialog";
 import {
   NO_ITEMS_HINT,
+  STORE_HINT,
   STORE_LABEL,
   SYNCING_HINT,
   type TrackerItem,
@@ -222,6 +223,16 @@ describe("the stop dialog's tracker section", () => {
       "User Story: 113 - Suggest products while typing",
       "User Story: 106 - Save the delivery address",
     ]);
+  });
+
+  it("says under Store to tracker that it posts the comment", async () => {
+    mockServer(server());
+    const user = setup();
+    const dialog = await openDialog(user);
+    await section(dialog);
+
+    expect(storeSwitch(dialog)).toHaveAccessibleDescription(STORE_HINT);
+    expect(STORE_HINT).toBe("Posts the comment to the work item when you save.");
   });
 
   it("Save logs the entry for the item and stores the comment: both notified", async () => {

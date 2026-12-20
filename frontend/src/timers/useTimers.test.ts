@@ -7,6 +7,7 @@ import {
   newRequestId,
   requestIdKeeper,
   wasAnswered,
+  type RequestId,
 } from "./useTimers";
 
 describe("the ticking time", () => {
@@ -42,17 +43,66 @@ describe("request ids", () => {
   });
 
   const network = () => new ApiError(NETWORK_ERROR, 0);
+  const START = "POST /api/timers/start";
+  /** The id a try of the start of project 11 is sent with. */
+  const startId = (keeper: RequestId) => keeper.stamp(START, { project_id: 11 }).request_id;
+
+  it("go with the request's body", () => {
+    const keeper = requestIdKeeper();
+
+    const body = keeper.stamp(START, { project_id: 11, start_time: "2026-03-01T09:00" });
+
+    expect(body).toEqual({
+      project_id: 11,
+      start_time: "2026-03-01T09:00",
+      request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+  });
 
   it("are kept for a retry after a network error: the request may have arrived", () => {
     const keeper = requestIdKeeper();
-    const first = keeper.take();
+    const first = startId(keeper);
 
     keeper.settle(network());
-    const retry = keeper.take();
+    const retry = startId(keeper);
     keeper.settle(network());
 
     expect(retry).toBe(first);
-    expect(keeper.take()).toBe(first);
+    expect(startId(keeper)).toBe(first);
+  });
+
+  it("are kept for the same body however its keys are ordered", () => {
+    const keeper = requestIdKeeper();
+    const first = keeper.stamp("PUT /api/order", {
+      customers: [2, 1],
+      projects: { "1": [12, 11], "2": [] },
+    }).request_id;
+    keeper.settle(network());
+
+    const retry = keeper.stamp("PUT /api/order", {
+      projects: { "2": [], "1": [12, 11] },
+      customers: [2, 1],
+    }).request_id;
+
+    expect(retry).toBe(first);
+  });
+
+  it.each([
+    ["another body", START, { project_id: 12 }],
+    ["a changed value in it", START, { project_id: 11, start_time: "2026-03-01T09:00" }],
+    ["another kind", "POST /api/timers/discard", { project_id: 11 }],
+    ["another item's path", "POST /api/customers/3/enable", {}],
+  ])("are new after a lost answer for another request: %s", (_, kind, body) => {
+    const keeper = requestIdKeeper();
+    const first = startId(keeper);
+    keeper.settle(network());
+
+    const other = keeper.stamp(kind, body).request_id;
+
+    expect(other).not.toBe(first);
+    keeper.settle(network());
+    expect(keeper.stamp(kind, body).request_id).toBe(other); // its own retry keeps it
+    expect(startId(keeper)).not.toBe(first); // the first one's is gone
   });
 
   it.each([
@@ -63,15 +113,15 @@ describe("request ids", () => {
     ["a signed-out tab", new SignedOutError()],
   ])("are new after an answer: %s", (_, error) => {
     const keeper = requestIdKeeper();
-    const first = keeper.take();
+    const first = startId(keeper);
     keeper.settle(network());
-    expect(keeper.take()).toBe(first);
+    expect(startId(keeper)).toBe(first);
 
     keeper.settle(error);
 
-    const next = keeper.take();
+    const next = startId(keeper);
     expect(next).not.toBe(first);
-    expect(keeper.take()).toBe(next); // until that one ends
+    expect(startId(keeper)).toBe(next); // until that one ends
   });
 
   it("tell a request without an answer (status 0) from one with any status", () => {
@@ -85,6 +135,6 @@ describe("request ids", () => {
     const save = requestIdKeeper();
     const remove = requestIdKeeper();
 
-    expect(save.take()).not.toBe(remove.take());
+    expect(startId(save)).not.toBe(startId(remove));
   });
 });

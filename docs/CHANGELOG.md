@@ -7,6 +7,15 @@ A modern web-based time tracking application with Azure DevOps and Jira integrat
 ---
 
 ## Changelog
+### 6.6.0 (2026-12-20)
+- **Minor improvements** (nothing changes for users but the two fixes below: the hosted WorkTimer otherwise works as in 6.5.0)
+  - ad **the rest of the new Time Tracker, behind the switch.** The new front end's Time Tracker at `/next/time` gets a ⋮ menu on every project and every customer card, with everything behind them: *Add time entry*, *Start from past time*, *Manage entries*, and adding, updating and disabling projects and customers, in forms that slide in from the side. Every card gets *Add project*, an *Add customer* card follows the last one, each card shows its customer's colour, and *Edit order* moves the cards and projects. Like 6.5.0's part, it exists only with the switch, `WORKTIMER_NEXT_UI=1`, which is off on the hosted WorkTimer: nobody there sees any of it, and it changes nothing else.
+- **Bug Fixes**
+  - fx **Save Order says when saving failed.** Leaving *Edit Order* on the Time Tracker said "Sort order saved successfully!" even when the order wasn't saved. Now it says "Error saving sort order", and the order you saved before stays.
+  - fx **adding a project with a name the customer already has says so.** Adding one — *Data Input → Projects*, or *Add project* on a Time Tracker card — with the name of one of the customer's projects said "… added!" and added nothing; now it says "Error: … already exists". A disabled project's name still brings that project back, as before.
+- **Upgrading**
+  - up **the hosted server** (`docs/staging.md`, Every release: the test copy first): `scripts/test-copy.sh up <this branch> --my-tokens`, then compare http://localhost:18081/next/time with http://localhost:18081/time; with `--my-tokens` the copy's tracker writes are real, so *Store to tracker* in *Add time entry* posts to your board. If live still runs 6.4.3, 6.5.0's one-off step below comes first. Merge, then `scripts/staging.sh up`: no migration and no new `.env` value, and live's `.env` stays without the switch until 7.0.0. That step reaches users: they get the two fixes above.
+
 ### 6.5.0 (2026-12-18)
 - **Minor improvements** (nothing changes for users: the hosted WorkTimer works exactly as in 6.4.3)
   - ad **the first page of WorkTimer's new front end, behind a switch.** WorkTimer's pages are moving, one at a time, to a new front end. This release lays its foundations and brings the Time Tracker's core to `/next/time`: the spans, the customer cards with their totals, and starting and stopping a timer with the stop dialog. The switch, `WORKTIMER_NEXT_UI=1`, is off on the hosted WorkTimer, so nobody there sees any of it: without the switch neither `/next` nor the new `/api` exists, and every page is as before. On your own install it is off too unless your `.env` sets it (`.env.template` has the line commented out, for development); with it on, the nav bar has one more entry, *Time Tracker (new)*.

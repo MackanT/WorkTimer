@@ -598,6 +598,82 @@ async def test_an_api_start_that_raises_starts_the_pause(monkeypatch):
     assert not core_app.start_tracker_engine_in_background(USER, None)
 
 
+# ── The API's restart (spec next-ui-build-2 C8) ─────────────────────────────
+
+
+async def test_the_apis_restart_drops_the_users_engine_and_connects_a_new_one(new_engines):
+    """Disabling a customer from the API: the user's ready engine goes at
+    once, its syncs stopped, and a new one connects in the background. A tab
+    that adopted the old one is not told (decision 22)."""
+    old, new = _connects(), _connects()
+    new_engines.extend([old, new])
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await core_app._tracker_background_starts[USER]
+    tab = _tab()
+    await tab.initialize_trackers()
+    await asyncio.sleep(0.05)  # the old engine's syncs have started
+    assert tab.tracker_engine is old and old._scheduled_started
+
+    core_app.restart_tracker_engine_in_background(USER, None)
+    try:
+        assert core_app.get_tracker_engine(USER) is None  # gone at once, never waited for
+        assert not old._scheduled_started  # its syncs stopped
+        await core_app._tracker_background_starts[USER]
+
+        assert core_app.get_tracker_engine(USER) is new and new.attempts == 1
+        assert tab.tracker_engine is old and tab._tracker_initialized
+    finally:
+        await _stop(old, new)
+
+
+async def test_the_apis_restart_ends_the_pause_so_the_new_start_runs_at_once(new_engines):
+    failing, connecting = _connects(delay=1.0), _connects()
+    new_engines.extend([failing, connecting])
+    assert core_app.start_tracker_engine_in_background(USER, None)
+    await core_app._tracker_background_starts[USER]
+    assert core_app.tracker_paused(USER, core_app.API_PAUSE)
+
+    core_app.restart_tracker_engine_in_background(USER, None)
+    try:
+        assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+        await core_app._tracker_background_starts[USER]
+
+        assert core_app.get_tracker_engine(USER) is connecting
+    finally:
+        await _stop(connecting)
+
+
+@pytest.mark.parametrize("starter", ["api", "tab"])
+async def test_the_apis_restart_replaces_a_start_still_connecting(new_engines, monkeypatch,
+                                                                  starter):
+    """The connection being made when the customer was disabled is never
+    used: once it has connected, the new start runs and connects again."""
+    monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 5.0)
+    old, new = _connects(delay=0.2), _connects()
+    new_engines.extend([old, new])
+    tab = _tab()
+    first = None
+    if starter == "api":
+        assert core_app.start_tracker_engine_in_background(USER, None)
+        first = core_app._tracker_background_starts[USER]
+    else:
+        first = asyncio.create_task(tab.initialize_trackers())
+    await _until(lambda: old.attempts == 1)  # connecting
+
+    core_app.restart_tracker_engine_in_background(USER, None)
+    try:
+        restart = core_app._tracker_background_starts[USER]
+        assert restart is not first
+        await restart
+
+        assert core_app.get_tracker_engine(USER) is new and new.attempts == 1
+        assert not old.syncing and old._first_sync_task is None  # dropped, never synced
+        assert not core_app.tracker_paused(USER, core_app.API_PAUSE)
+    finally:
+        await first
+        await _stop(old, new)
+
+
 # ── one customer's fetch fails: the real TrackerManager ─────────────────────
 
 

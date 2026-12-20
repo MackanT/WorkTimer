@@ -6,13 +6,15 @@
  * "Tracker-ID" is a searchable list of the open work items, the project's
  * default item and its subtree first (marked ★), then newest first, the
  * default item chosen; "Store to tracker" posts the comment to the chosen item
- * when the entry is saved: off and disabled while no item is chosen, on from
- * the start only when the server preselected one. While the user's first
- * sync with the tracker runs, the list holds what was cached before it and
- * says so.
+ * when the entry is saved, as its hint says: off and disabled while no item is
+ * chosen, on from the start only when the server preselected one. While the
+ * user's first sync with the tracker runs, the list holds what was cached
+ * before it and says so.
  *
- * The section shows the choice the dialog keeps (StopDialog's useTracker): the
- * options, the work item chosen and the switch.
+ * The section shows the choice its form keeps, made with useTracker
+ * (frontend/src/timers/useTracker.ts) by the stop dialog and by the entry form
+ * (spec next-ui-build-2, tickets 06 and 07): the options, the work item chosen
+ * and the switch.
  */
 import {
   Combobox,
@@ -30,6 +32,7 @@ export type TrackerOptions = components["schemas"]["TrackerOptions"];
 export type TrackerItem = components["schemas"]["TrackerItem"];
 
 export const STORE_LABEL = "Store to tracker";
+export const STORE_HINT = "Posts the comment to the work item when you save.";
 export const SYNCING_HINT = "Syncing with the tracker: newer items show when it is done";
 export const NO_ITEMS_HINT = "No open work items";
 export const SEARCH_PLACEHOLDER = "Search by number or title";
@@ -146,13 +149,15 @@ export function TrackerSection({ tracker, disabled = false }: TrackerSectionProp
           ))}
         </Combobox>
       </Field>
-      <Switch
-        className={styles.store}
-        label={STORE_LABEL}
-        checked={tracker.store && tracker.workItemId !== null}
-        disabled={disabled || tracker.workItemId === null}
-        onChange={(_, data) => tracker.setStore(data.checked)}
-      />
+      <Field hint={STORE_HINT}>
+        <Switch
+          className={styles.store}
+          label={STORE_LABEL}
+          checked={tracker.store && tracker.workItemId !== null}
+          disabled={disabled || tracker.workItemId === null}
+          onChange={(_, data) => tracker.setStore(data.checked)}
+        />
+      </Field>
     </section>
   );
 }

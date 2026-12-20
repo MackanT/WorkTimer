@@ -1,7 +1,9 @@
 """Starting a timer and the running timers (spec next-ui-build-1, ticket 06):
 POST /api/timers/start (now or at the device's time, starting only, request
-ids that make a repeat count once, per user) and GET /api/timers (each running
-timer's state for the user's limit and zone, from timers.check_running_timers).
+ids that make a repeat count once, per user; and Start from past time's
+start_time on the user's clock, spec next-ui-build-2 ticket 07) and GET
+/api/timers (each running timer's state for the user's limit and zone, from
+timers.check_running_timers).
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -237,6 +239,174 @@ def test_a_device_time_without_an_offset_is_refused(client, app_db, tmp_path, fr
 
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], list)  # FastAPI's validation errors
+    assert _entries(db, build) == 0
+
+
+# ── Start from past time: start_time (spec next-ui-build-2, ticket 07) ──────
+
+
+@pytest.mark.postgres
+def test_a_start_from_past_time_runs_the_timer_from_then(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T09:15", "request_id": "past-1"})
+
+    assert response.status_code == 201, response.text
+    timer = response.json()
+    # 09:15 on the user's clock (Stockholm), 3 h 15 min before now.
+    assert (timer["start_local"], timer["start_epoch"]) == (
+        "2026-03-01 09:15:00", _epoch("2026-03-01 09:15:00"))
+    assert client.get("/api/timers").json() == {"timers": [timer]}
+    dates = db.fetch_query("select fk_date from time_entries where fk_project = %s", (build,))
+    assert list(dates["fk_date"]) == [20260301]
+
+
+@pytest.mark.postgres
+def test_a_start_from_past_time_is_on_the_users_clock(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+    db.set_user_timezone("Pacific/Auckland")  # 00:30 on Monday 2 March there
+
+    timer = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T23:45:00"}).json()
+
+    auckland = ZoneInfo("Pacific/Auckland")
+    assert (timer["start_local"], timer["start_epoch"]) == (
+        "2026-03-01 23:45:00", _epoch("2026-03-01 23:45:00", auckland))
+    assert timer["since_yesterday"] is True  # yesterday on that clock
+    dates = db.fetch_query("select fk_date from time_entries where fk_project = %s", (build,))
+    assert list(dates["fk_date"]) == [20260301]  # the date it started on, the user's
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("ahead, status", [(timedelta(minutes=2, seconds=1), 422),
+                                            (timedelta(hours=3), 422),
+                                            (timedelta(minutes=1, seconds=50), 201)])
+def test_a_start_time_ahead_of_now(client, app_db, tmp_path, frozen, ahead, status):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+    local = (INSTANT + ahead).astimezone(STOCKHOLM).replace(tzinfo=None)
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": local.isoformat()})
+
+    assert response.status_code == status
+    if status == 422:
+        assert response.json() == {"detail": routes_timers.START_IN_THE_FUTURE}
+        assert _entries(db, build) == 0
+    else:
+        assert response.json()["start_epoch"] == (INSTANT + ahead).timestamp()
+
+
+@pytest.mark.postgres
+def test_a_start_from_past_time_while_the_timer_runs_is_a_conflict(client, app_db, tmp_path,
+                                                                  frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+    first = client.post("/api/timers/start", json={"project_id": build}).json()
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T09:15"})
+
+    assert (response.status_code, response.json()) == (
+        409, {"detail": "A timer is already running on Build"})
+    running = db.get_running_timer_rows()
+    assert [(r.time_id, r.start_time) for r in running] == [
+        (first["id"], "2026-03-01 12:30:00")]  # the running one, as it was
+
+
+@pytest.mark.postgres
+def test_the_start_time_wins_over_the_device_time(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T10:00",
+        "device_time": "2026-03-01T08:15:00Z"})
+
+    assert response.status_code == 201
+    assert response.json()["start_local"] == "2026-03-01 10:00:00"
+
+
+@pytest.mark.postgres
+def test_a_device_time_ahead_is_refused_with_a_start_time_too(client, app_db, tmp_path, frozen):
+    """As for a stop: start_time picks the time, device_time is still held
+    to 2 minutes ahead."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T10:00",
+        "device_time": (INSTANT + timedelta(minutes=5)).isoformat()})
+
+    assert (response.status_code, response.json()) == (
+        422, {"detail": routes_timers.IN_THE_FUTURE})
+    assert _entries(db, build) == 0
+
+
+@pytest.mark.postgres
+def test_a_start_time_with_an_offset_is_refused(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-03-01T09:15:00+01:00"})
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list)  # FastAPI's validation errors
+    assert _entries(db, build) == 0
+
+
+@pytest.mark.postgres
+def test_a_repeated_start_from_past_time_starts_once(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+    body = {"project_id": build, "start_time": "2026-03-01T09:15", "request_id": "past-2"}
+
+    first = client.post("/api/timers/start", json=body)
+    again = client.post("/api/timers/start", json=body)
+
+    assert (first.status_code, again.status_code) == (201, 201)
+    assert again.json() == first.json()  # the first answer, not a 409
+    assert _entries(db, build) == 1
+
+
+@pytest.mark.postgres
+def test_a_start_from_past_time_on_another_users_project_finds_no_project(client, app_db,
+                                                                          hosted, tmp_path,
+                                                                          frozen):
+    _seed(_data_layer(1, tmp_path))
+    _, build = _ids(_data_layer(1, tmp_path), "Acme", "Build")
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+
+    response = client.post("/api/timers/start", headers=ada, json={
+        "project_id": build, "start_time": "2026-03-01T09:15"})
+
+    assert (response.status_code, response.json()) == (404, {"detail": "No such project"})
+    assert _data_layer(1, tmp_path).get_running_timer_rows() == []
+
+
+@pytest.mark.postgres
+def test_a_cross_site_start_from_past_time_is_refused(client, app_db, tmp_path, frozen):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start",
+                           json={"project_id": build, "start_time": "2026-03-01T09:15"},
+                           headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert response.status_code == 403
     assert _entries(db, build) == 0
 
 

@@ -4,6 +4,256 @@
  */
 
 export interface paths {
+    "/api/customers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customers
+         * @description Every customer of the user's, enabled or not, in the user's order.
+         */
+        get: operations["customers"];
+        put?: never;
+        /**
+         * Add Customer
+         * @description Add a customer in SEK with its first hourly rate, and answer its key.
+         *     With a tracker, the user's tracker connection restarts in the
+         *     background. With a request id, a repeat within 24 hours gets the first
+         *     answer and adds nothing.
+         */
+        post: operations["add_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer
+         * @description The customer as the customer form shows it: its settings, its tracker
+         *     and its rate periods.
+         */
+        get: operations["customer"];
+        /**
+         * Update Customer
+         * @description Rename the customer and set its settings, each as given (null clears
+         *     it; the colour left out stays as stored), and with `rate` its hourly rate
+         *     from a day, in one transaction: the entries dated where the rate changes
+         *     are re-priced. Its currency stays. When that touches the tracker
+         *     connection, it restarts in the background. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
+         */
+        put: operations["update_customer"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Customer
+         * @description Disable the customer, and answer it as it is then: it and its
+         *     projects leave the Time Tracker, the Data Input page can enable it again,
+         *     and the user's tracker connection restarts in the background. 409 "A
+         *     timer runs on <project>. Stop it first." while one runs on any of its
+         *     projects. With a request id, a repeat within 24 hours gets the first
+         *     answer and changes nothing.
+         */
+        post: operations["disable_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Customer
+         * @description Enable a disabled customer again, with its projects, settings and
+         *     rates as they were (no rate change); the user's tracker connection
+         *     restarts in the background. An enabled one stays as it is. With a
+         *     request id, a repeat within 24 hours gets the first answer and changes
+         *     nothing.
+         */
+        post: operations["enable_customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/rate-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rate Preview
+         * @description What the rate from its day would re-price, as the customer form tells
+         *     it before saving: the rate periods before and after, and the finished
+         *     entries re-priced with their cost before and after. Nothing changes.
+         */
+        post: operations["rate_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/rates/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Rate
+         * @description Remove the rate change on its day, and answer what that did: the
+         *     earlier period's rate applies from then until the next change, the
+         *     entries dated in that span re-priced. 409 for the first period, which has
+         *     no earlier rate, and for a day no period starts on. With a request id, a
+         *     repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["remove_rate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/{customer_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer Usage
+         * @description The hours logged on each of the customer's projects in the last 60
+         *     days (running timers up to now), by project key; projects without any
+         *     are left out.
+         */
+        get: operations["customer_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Entry
+         * @description Add a finished entry to the project, from start to end on the user's
+         *     clock, with the comment, and answer it. 422 {"detail": "The end is
+         *     before the start"} for an end before the start. With work_item_id the
+         *     entry is for that work item; with store_to_tracker too, the comment is
+         *     posted to it and `tracker` says what the tracker answered ("Tracker not
+         *     connected yet" while the user's tracker has not connected: the add never
+         *     starts it). With a request id, a repeat within 24 hours gets the first
+         *     answer and adds nothing.
+         */
+        post: operations["add_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Edit Entry
+         * @description Change the finished entry's start, end and comment (on the user's
+         *     clock), and answer it as saved, re-priced from its new times: at the new
+         *     day's rate and bonus when it starts on another day, which it then belongs
+         *     to. Its project and work item stay. 422 {"detail": "The end is before the
+         *     start"} for an end before the start; 409 for a running timer's entry. With
+         *     a request id, a repeat within 24 hours gets the first answer and changes
+         *     nothing.
+         */
+        put: operations["edit_entry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/entries/{entry_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Entry
+         * @description Delete the finished entry. 409 for a running timer's entry: the stop
+         *     dialog discards those. With a request id, a repeat within 24 hours gets
+         *     the first answer and deletes nothing (without one, a repeat finds it
+         *     deleted: 404).
+         */
+        post: operations["delete_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -17,6 +267,125 @@ export interface paths {
          *     long-timer limit and the app's version.
          */
         get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Order
+         * @description Save the cards' order and each card's projects' order, all in one
+         *     transaction, and answer the order saved. 404 when a key is not the
+         *     user's, or a project not its customer's: then nothing is saved. With a
+         *     request id, a repeat within 24 hours gets the first answer and saves
+         *     nothing.
+         */
+        put: operations["save_order"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer Projects
+         * @description Every project of the customer, enabled or not, in the user's order,
+         *     each with its default work item.
+         */
+        get: operations["customer_projects"];
+        put?: never;
+        /**
+         * Add Project
+         * @description Add a project to the customer, or enable its disabled project of that
+         *     name again (`enabled_again`), and answer its key. With a request id, a
+         *     repeat within 24 hours gets the first answer and adds nothing.
+         */
+        post: operations["add_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Project
+         * @description Rename the project and set its default work item (null clears it),
+         *     and answer it as it is then. With a request id, a repeat within 24 hours
+         *     gets the first answer and changes nothing.
+         */
+        put: operations["update_project"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Project
+         * @description Disable the project, and answer it as it is then: it leaves the Time
+         *     Tracker, and the Data Input page can enable it again. 409 "A timer runs
+         *     on <project>. Stop it first." while one does. With a request id, a
+         *     repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["disable_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Entries
+         * @description The project's finished entries dated in the range (the day each
+         *     belongs to: its start's), newest first. A running timer's entry is not
+         *     one of them. 422 {"detail": "start is after end"} for a range that ends
+         *     before it starts.
+         */
+        get: operations["project_entries"];
         put?: never;
         post?: never;
         delete?: never;
@@ -124,10 +493,13 @@ export interface paths {
         put?: never;
         /**
          * Start Timer
-         * @description Start the project's timer, now or at the device's time, and answer it
-         *     with its state. 422 {"detail": "device_time is in the future"} when the
-         *     device's time is more than 2 minutes ahead. With a request id, a repeat
-         *     within 24 hours gets the first answer and starts nothing.
+         * @description Start the project's timer, now, at start_time (the user's clock) or at
+         *     the device's time, and answer it with its state. start_time sets the
+         *     start when it is given; device_time is checked all the same, as for a
+         *     stop. 422 {"detail": ...} when the device's time is more than 2 minutes
+         *     ahead ("device_time is in the future"), with or without start_time, and
+         *     when start_time is ("The start is in the future"). With a request id, a
+         *     repeat within 24 hours gets the first answer and starts nothing.
          */
         post: operations["start_timer"];
         delete?: never;
@@ -193,6 +565,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/trackers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trackers
+         * @description The user's trackers by name, each with its type: the customer form's
+         *     Tracker choices.
+         */
+        get: operations["trackers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/{tracker_name}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tracker Projects
+         * @description The tracker projects the customer form offers for the tracker: those
+         *     the user's ready tracker engine lists for one of their customers on it
+         *     (live), else those their customers on it use, main and more. Never
+         *     connects and never waits: a typed name works too.
+         */
+        get: operations["tracker_projects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update": {
         parameters: {
             query?: never;
@@ -219,12 +635,340 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AddCustomer
+         * @description Add a customer (POST /api/customers): a new one is in SEK.
+         */
+        AddCustomer: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb; null for none
+             */
+            color?: string | null;
+            /**
+             * Expected Work Pct
+             * @description How much of the user's time it is expected to take, in percent
+             */
+            expected_work_pct?: number | null;
+            /**
+             * Extra Tracker Projects
+             * @description The tracker projects linked beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one
+             * @default []
+             */
+            extra_tracker_projects: string[];
+            /**
+             * Name
+             * @description Its name: no other customer's, enabled or not. A disabled one's is enabled again through POST /api/customers/{id}/enable instead
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Tracker
+             * @description The name of one of the user's trackers; null for none
+             */
+            tracker?: string | null;
+            /**
+             * Tracker Project
+             * @description Its main tracker project, kept only with a tracker
+             */
+            tracker_project?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description The rate's first day, on the user's calendar
+             */
+            valid_from: string;
+            /**
+             * Wage
+             * @description Its hourly rate in SEK
+             */
+            wage: number;
+        };
+        /**
+         * AddEntry
+         * @description Add a finished time entry to a project (POST /api/entries): Add time
+         *     entry. No overlap check: an entry may overlap others, as today.
+         */
+        AddEntry: {
+            /**
+             * Comment
+             * @description What work was done: the entry's comment
+             */
+            comment?: string | null;
+            /**
+             * End
+             * Format: date-time
+             * @description Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine
+             */
+            end: string;
+            /**
+             * Project Id
+             * @description The project it is for: an enabled one
+             */
+            project_id: number;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             * @description Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The entry belongs to its day, and takes that day's rate and bonus
+             */
+            start: string;
+            /**
+             * Store To Tracker
+             * @description Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry
+             * @default false
+             */
+            store_to_tracker: boolean;
+            /**
+             * Work Item Id
+             * @description The tracker work item the entry is for (the form's Tracker-ID, or its Work item without a tracker connection)
+             */
+            work_item_id?: number | null;
+        };
+        /**
+         * AddProject
+         * @description Add a project to a customer (POST /api/projects).
+         */
+        AddProject: {
+            /**
+             * Customer Id
+             * @description The customer it is for: an enabled one
+             */
+            customer_id: number;
+            /**
+             * Name
+             * @description The project's name. A disabled project of the customer by that name is enabled again (its own default work item kept); an enabled one's is refused
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID); null or left out for none
+             */
+            work_item_id?: number | null;
+        };
+        /**
+         * AddedEntry
+         * @description The time entry an add saved, and what the tracker answered.
+         */
+        AddedEntry: {
+            /**
+             * Comment
+             * @description What work was done; null for no comment
+             */
+            comment: string | null;
+            /**
+             * End Local
+             * @description Its end on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            end_local: string;
+            /**
+             * Hours
+             * @description The exact duration in hours
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it is logged under
+             */
+            project_id: number;
+            /**
+             * Start Local
+             * @description Its start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
+            /** @description Storing the comment to the tracker, only when the add asked for it: the entry is saved whatever it answered */
+            tracker?: components["schemas"]["TrackerStored"] | null;
+            /**
+             * Work Item Id
+             * @description The tracker work item it is for; null for none
+             */
+            work_item_id: number | null;
+        };
+        /**
+         * AddedProject
+         * @description The project an add made, or enabled again.
+         */
+        AddedProject: {
+            /**
+             * Enabled Again
+             * @description A disabled project of that name was enabled again: none was added
+             */
+            enabled_again: boolean;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+        };
+        /**
          * ApiError
          * @description An error answer, FastAPI's shape: {"detail": "..."}.
          */
         ApiError: {
             /** Detail */
             detail: string;
+        };
+        /**
+         * CustomerDetails
+         * @description A customer as the customer form shows it (GET /api/customers/{id}).
+         */
+        CustomerDetails: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb in lower case; null without one
+             */
+            color: string | null;
+            /**
+             * Currency
+             * @description ISO 4217 code: its rates and money are in it. It never changes here
+             */
+            currency: string;
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Expected Work Pct
+             * @description How much of the user's time it is expected to take, in percent
+             */
+            expected_work_pct: number | null;
+            /**
+             * Extra Tracker Projects
+             * @description The tracker projects it links beyond the main one (Azure DevOps)
+             */
+            extra_tracker_projects: string[];
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Rates
+             * @description Its rate periods, oldest first
+             */
+            rates: components["schemas"]["RatePeriod"][];
+            /**
+             * Tracker
+             * @description The name of its tracker; null for none
+             */
+            tracker: string | null;
+            /**
+             * Tracker Project
+             * @description Its main tracker project
+             */
+            tracker_project: string | null;
+        };
+        /**
+         * CustomerProjects
+         * @description A customer's projects (GET /api/projects), enabled or not, in the
+         *     user's order: the names the project form checks as you type.
+         */
+        CustomerProjects: {
+            /** Projects */
+            projects: components["schemas"]["Project"][];
+        };
+        /**
+         * CustomerSummary
+         * @description A customer, enabled or not: its key and name.
+         */
+        CustomerSummary: {
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * CustomerUsage
+         * @description What "Sort by use (60 days)" sorts a card's projects by (GET
+         *     /api/customers/{id}/usage): the customer's projects with time logged in
+         *     the last 60 days. A project not listed has none.
+         */
+        CustomerUsage: {
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /** Projects */
+            projects: components["schemas"]["ProjectUsage"][];
+        };
+        /**
+         * Customers
+         * @description Every customer of the user's, enabled or not, in the user's order
+         *     (GET /api/customers): the names the customer form checks as you type.
+         */
+        Customers: {
+            /** Customers */
+            customers: components["schemas"]["CustomerSummary"][];
+        };
+        /**
+         * DeleteEntry
+         * @description Delete a finished entry (POST /api/entries/{id}/delete): Manage
+         *     entries' Delete. A running timer's entry is the stop dialog's to discard.
+         */
+        DeleteEntry: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * DeletedEntry
+         * @description The finished entry a delete deleted.
+         */
+        DeletedEntry: {
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it was logged under
+             */
+            project_id: number;
+        };
+        /**
+         * Disable
+         * @description Disable a project or a customer: it leaves the Time Tracker, and the
+         *     Data Input page can enable it again. Refused while a timer runs on the
+         *     project, or on any of the customer's projects.
+         */
+        Disable: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
         };
         /**
          * DiscardTimer
@@ -255,6 +999,47 @@ export interface components {
             id: number;
             /** Project Id */
             project_id: number;
+        };
+        /**
+         * EditEntry
+         * @description Change a finished entry's times and comment (PUT /api/entries/{id}):
+         *     Manage entries' Edit. Its project and work item stay as they are.
+         */
+        EditEntry: {
+            /**
+             * Comment
+             * @description What work was done: the entry's comment; null or empty for none
+             */
+            comment?: string | null;
+            /**
+             * End
+             * Format: date-time
+             * @description Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine
+             */
+            end: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Start
+             * Format: date-time
+             * @description Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. On another day, the entry belongs to that day and takes its rate and bonus
+             */
+            start: string;
+        };
+        /**
+         * EnableCustomer
+         * @description Enable a disabled customer again (POST /api/customers/{id}/enable),
+         *     with its projects, settings and rates as they were.
+         */
+        EnableCustomer: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -293,6 +1078,40 @@ export interface components {
             version: string;
         };
         /**
+         * Project
+         * @description One of a customer's projects, enabled or not.
+         */
+        Project: {
+            /** Customer Id */
+            customer_id: number;
+            /**
+             * Enabled
+             * @description On the Time Tracker. Adding a disabled one's name enables it again
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID), which the stop dialog's Tracker-ID preselects; null for none
+             */
+            work_item_id: number | null;
+        };
+        /**
+         * ProjectEntries
+         * @description A project's finished entries in a range (GET /api/projects/{id}/entries),
+         *     newest first: Manage entries' list.
+         */
+        ProjectEntries: {
+            /** Entries */
+            entries: components["schemas"]["TimeEntry"][];
+        };
+        /**
          * ProjectOption
          * @description A project a running timer can be logged under when it stops.
          */
@@ -304,6 +1123,139 @@ export interface components {
             id: number;
             /** Name */
             name: string;
+        };
+        /**
+         * ProjectUsage
+         * @description The time logged on one of a customer's projects lately.
+         */
+        ProjectUsage: {
+            /**
+             * Hours
+             * @description Hours logged on it in the last 60 days on the user's calendar, a running timer counted up to now
+             */
+            hours: number;
+            /**
+             * Project Id
+             * @description The project's key
+             */
+            project_id: number;
+        };
+        /**
+         * RateChange
+         * @description An hourly rate from a day until the next change after it, back-dated or
+         *     not: the time entries dated in that span are re-priced at it.
+         */
+        RateChange: {
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar
+             */
+            valid_from: string;
+            /**
+             * Wage
+             * @description The hourly rate, in the customer's currency
+             */
+            wage: number;
+        };
+        /**
+         * RatePeriod
+         * @description A period of a customer's hourly rate.
+         */
+        RatePeriod: {
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+            /**
+             * Valid To
+             * @description Its last day; null while it is in force
+             */
+            valid_to: string | null;
+            /**
+             * Wage
+             * @description The hourly rate, in the customer's currency
+             */
+            wage: number;
+        };
+        /**
+         * RatePlan
+         * @description What an hourly rate from a day re-prices: the preview's answer (POST
+         *     /api/customers/{id}/rate-preview, nothing changed), or what a removal did
+         *     (POST /api/customers/{id}/rates/remove).
+         */
+        RatePlan: {
+            /**
+             * After
+             * @description The rate periods after it, oldest first: the same as before when it is already the rate from then
+             */
+            after: components["schemas"]["RatePeriod"][];
+            /**
+             * Before
+             * @description The rate periods before the change, oldest first
+             */
+            before: components["schemas"]["RatePeriod"][];
+            /**
+             * Cost After
+             * @description Their cost after, to 2 decimals
+             */
+            cost_after: number;
+            /**
+             * Cost Before
+             * @description The re-priced entries' cost before, to 2 decimals
+             */
+            cost_before: number;
+            /**
+             * Currency
+             * @description ISO 4217 code: the customer's, the rates' and costs'
+             */
+            currency: string;
+            /**
+             * Entries
+             * @description The finished time entries re-priced: those dated where the rate changes. A running timer takes the new rate and is priced at it when it stops
+             */
+            entries: number;
+            /**
+             * First Day
+             * @description The first re-priced entry's date
+             */
+            first_day: string | null;
+            /**
+             * Last Day
+             * @description The last re-priced entry's date
+             */
+            last_day: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+            /**
+             * Wage
+             * @description The hourly rate from valid_from
+             */
+            wage: number;
+        };
+        /**
+         * RemoveRate
+         * @description Remove a rate change (POST /api/customers/{id}/rates/remove): the
+         *     earlier period's rate applies from its day, its entries re-priced.
+         */
+        RemoveRate: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description The first day of the rate period to remove: not the first period's, which has no earlier rate
+             */
+            valid_from: string;
         };
         /**
          * RunningTimer
@@ -359,13 +1311,80 @@ export interface components {
             timers: components["schemas"]["RunningTimer"][];
         };
         /**
+         * SaveOrder
+         * @description Every position of Edit order (PUT /api/order), saved at once: the
+         *     customers in the order their cards show, and each customer's projects in
+         *     the order its card lists them. Every key must be the user's, and each
+         *     project its customer's.
+         */
+        SaveOrder: {
+            /**
+             * Customers
+             * @description The customers' keys in the cards' order, the first card's first
+             */
+            customers: number[];
+            /**
+             * Projects
+             * @description Per customer's key, its projects' keys in the card's order, the top row's first. A customer left out keeps its projects' order
+             */
+            projects?: {
+                [key: string]: number[];
+            };
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * SavedCustomer
+         * @description A customer an add, an update or an enable saved.
+         */
+        SavedCustomer: {
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Tracker Restarts
+             * @description The change touched the user's tracker connection, which restarts in the background: the notification says so
+             */
+            tracker_restarts: boolean;
+        };
+        /**
+         * SavedOrder
+         * @description The order Edit order saved.
+         */
+        SavedOrder: {
+            /**
+             * Customers
+             * @description The customers' keys in their saved order
+             */
+            customers: number[];
+            /**
+             * Projects
+             * @description Per customer's key, its projects' keys in their saved order
+             */
+            projects: {
+                [key: string]: number[];
+            };
+        };
+        /**
          * StartTimer
          * @description Start a project's timer (POST /api/timers/start).
          */
         StartTimer: {
             /**
              * Device Time
-             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it, the timer starts now
+             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then, unless start_time is given. Not more than 2 minutes ahead of the server (else 422), with start_time too. Without it and start_time, the timer starts now
              */
             device_time?: string | null;
             /** Project Id */
@@ -375,6 +1394,11 @@ export interface components {
              * @description An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+            /**
+             * Start Time
+             * @description Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. It sets the start: the timer starts then, not at device_time. Not more than 2 minutes ahead of now (else 422). A device_time sent with it is still checked, as for a stop: more than 2 minutes ahead of the server is a 422
+             */
+            start_time?: string | null;
         };
         /**
          * StopProjects
@@ -472,6 +1496,11 @@ export interface components {
          */
         TimeCustomer: {
             /**
+             * Color
+             * @description The customer's colour, #rrggbb in lower case: its card's dot; null without one (no dot)
+             */
+            color?: string | null;
+            /**
              * Currency
              * @description ISO 4217 code: the customer's bonus is in it
              */
@@ -485,6 +1514,47 @@ export interface components {
             name: string;
             /** Projects */
             projects: components["schemas"]["TimeProject"][];
+        };
+        /**
+         * TimeEntry
+         * @description A finished time entry.
+         */
+        TimeEntry: {
+            /**
+             * Comment
+             * @description What work was done; null for no comment
+             */
+            comment: string | null;
+            /**
+             * End Local
+             * @description Its end on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            end_local: string;
+            /**
+             * Hours
+             * @description The exact duration in hours
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The time entry's key
+             */
+            id: number;
+            /**
+             * Project Id
+             * @description The project it is logged under
+             */
+            project_id: number;
+            /**
+             * Start Local
+             * @description Its start on the user's clock, YYYY-MM-DD HH:MM:SS
+             */
+            start_local: string;
+            /**
+             * Work Item Id
+             * @description The tracker work item it is for; null for none
+             */
+            work_item_id: number | null;
         };
         /**
          * TimeProject
@@ -559,6 +1629,19 @@ export interface components {
             message: string;
         };
         /**
+         * Tracker
+         * @description One of the user's trackers, as the customer form's Tracker offers it.
+         */
+        Tracker: {
+            /** Name */
+            name: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "devops" | "jira" | "demo";
+        };
+        /**
          * TrackerItem
          * @description A work item the Tracker-ID list offers.
          */
@@ -620,6 +1703,21 @@ export interface components {
             syncing: boolean;
         };
         /**
+         * TrackerProjects
+         * @description The tracker projects the customer form offers for a tracker (GET
+         *     /api/trackers/{name}/projects). Never waits for a connection: without a
+         *     ready one, the projects the user's customers on it use.
+         */
+        TrackerProjects: {
+            /**
+             * Live
+             * @description The projects a ready connection to the tracker lists; false: the tracker projects (and more tracker projects) the user's customers on it use
+             */
+            live: boolean;
+            /** Projects */
+            projects: string[];
+        };
+        /**
          * TrackerStored
          * @description What the tracker answered when the comment was posted to it.
          */
@@ -634,6 +1732,59 @@ export interface components {
              * @description The comment is on the work item: a success notification
              */
             stored: boolean;
+        };
+        /**
+         * Trackers
+         * @description The user's trackers by name (GET /api/trackers).
+         */
+        Trackers: {
+            /** Trackers */
+            trackers: components["schemas"]["Tracker"][];
+        };
+        /**
+         * UpdateCustomer
+         * @description Change a customer's name and settings (PUT /api/customers/{id}): each
+         *     as given, null clearing it, the colour as it is when left out, and with
+         *     `rate` its hourly rate from a day. The currency stays as it is.
+         */
+        UpdateCustomer: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb; null for none. Left out, it stays as stored, also a colour that is not #rrggbb (which GET shows as null)
+             */
+            color?: string | null;
+            /**
+             * Expected Work Pct
+             * @description How much of the user's time it is expected to take, in percent; null for none
+             */
+            expected_work_pct: number | null;
+            /**
+             * Extra Tracker Projects
+             * @description The tracker projects it links beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one
+             */
+            extra_tracker_projects: string[];
+            /**
+             * Name
+             * @description Its name: no other customer's, enabled or not
+             */
+            name: string;
+            /** @description A new hourly rate from a day, saved with the rest in one transaction, as the preview showed it; null or left out: the rates stay as they are */
+            rate?: components["schemas"]["RateChange"] | null;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Tracker
+             * @description The name of one of the user's trackers; null for none
+             */
+            tracker: string | null;
+            /**
+             * Tracker Project
+             * @description Its main tracker project; null for none. Kept only with a tracker
+             */
+            tracker_project: string | null;
         };
         /**
          * UpdateInfo
@@ -662,6 +1813,55 @@ export interface components {
              */
             whats_new?: string | null;
         };
+        /**
+         * UpdateProject
+         * @description Change a project's name and default work item (PUT /api/projects/{id}).
+         */
+        UpdateProject: {
+            /**
+             * Name
+             * @description Its name: not another project's of the same customer, enabled or not
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Work Item Id
+             * @description Its default work item (Git ID); null clears it
+             */
+            work_item_id: number | null;
+        };
+        /**
+         * UpdatedCustomer
+         * @description A customer an update saved, and what its rate change re-priced.
+         */
+        UpdatedCustomer: {
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Entries Repriced
+             * @description The finished time entries its rate change re-priced: the notification says so; 0 without a rate change
+             */
+            entries_repriced: number;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Tracker Restarts
+             * @description The change touched the user's tracker connection, which restarts in the background: the notification says so
+             */
+            tracker_restarts: boolean;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -680,6 +1880,654 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    customers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Customers"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddCustomer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedCustomer"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A customer of that name exists, enabled or disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value, or a tracker the user does not have */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerDetails"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCustomer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatedCustomer"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another customer has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value, or a tracker the user does not have */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    disable_customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Disable"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerSummary"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A timer runs on one of its projects */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_customer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnableCustomer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedCustomer"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rate_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RateChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatePlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a negative rate, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_rate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveRate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RatePlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The first rate period, or a day no period starts on */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    customer_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerUsage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddedEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project, or it is disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The time entry's key */
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such entry */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The entry is a running timer's */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The time entry's key */
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteEntry"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedEntry"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such entry, or it is deleted already */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The entry is a running timer's */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -705,6 +2553,348 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedOrder"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer or project, or the project is another customer's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    customer_projects: {
+        parameters: {
+            query: {
+                /** @description The customer whose projects to list */
+                customer_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerProjects"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddedProject"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The customer has an enabled project of that name, or it is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another project of the customer has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Disable"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A timer runs on the project */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_entries: {
+        parameters: {
+            query: {
+                /** @description The range's first day on the user's calendar, YYYY-MM-DD: the span's */
+                start: string;
+                /** @description The range's last day on the user's calendar, YYYY-MM-DD */
+                end: string;
+            };
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectEntries"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1037,6 +3227,85 @@ export interface operations {
                 };
             };
             /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trackers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trackers"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    tracker_projects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tracker's name */
+                tracker_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerProjects"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
             404: {
                 headers: {
                     [name: string]: unknown;

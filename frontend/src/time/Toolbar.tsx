@@ -1,11 +1,16 @@
 /**
  * The Time Tracker's toolbar (the mockup's variant B): the six time spans,
- * the date range of the one chosen, and the Bonus switch. Choosing Custom
- * keeps the range shown and opens the date fields; picking a date there makes
- * the range Custom. It wraps onto more lines on a narrow window. Edit order
- * comes in build 2.
+ * the date range of the one chosen, the Bonus switch and, at its end, "Edit
+ * order". Choosing Custom keeps the range shown and opens the date fields;
+ * picking a date there makes the range Custom. It wraps onto more lines on a
+ * narrow window.
+ *
+ * Edit order (spec next-ui-build-2, ticket 09; decision 35) turns the page's
+ * edit mode on: the button becomes "Save order" (amber), with "Cancel"
+ * beside it, both disabled while the order is being saved.
  */
 import {
+  Button,
   makeStyles,
   mergeClasses,
   Switch,
@@ -15,7 +20,9 @@ import {
 } from "@fluentui/react-components";
 import { useState } from "react";
 import type { components } from "../api/schema";
+import { Icon } from "../shell/icons";
 import { DateRange } from "./DateRange";
+import { CANCEL_ORDER, EDIT_ORDER, SAVE_ORDER } from "./EditOrder";
 import type { DayRange } from "./format";
 
 /** The span a view shows; Custom has dates of its own. */
@@ -46,6 +53,13 @@ const useStyles = makeStyles({
     height: "24px",
     backgroundColor: tokens.colorNeutralStroke2,
   },
+  // At the toolbar's end, on its line's right when it wraps.
+  order: {
+    display: "flex",
+    gap: "8px",
+    marginLeft: "auto",
+  },
+  nowrap: { whiteSpace: "nowrap" },
 });
 
 export interface ToolbarProps {
@@ -58,6 +72,15 @@ export interface ToolbarProps {
   /** A custom range: Custom chosen (with the range shown), or dates picked. */
   onCustom: (range: DayRange) => void;
   onBonus: (showBonus: boolean) => void;
+  /** Edit order is on: Save order and Cancel instead of Edit order. */
+  editing: boolean;
+  /** The order is being saved. */
+  saving?: boolean;
+  /** Nothing to order yet (the cards have not loaded): Edit order is disabled. */
+  orderDisabled?: boolean;
+  onEditOrder: () => void;
+  onSaveOrder: () => void;
+  onCancelOrder: () => void;
   /** A narrow window: no dividers between the wrapped parts. */
   phone?: boolean;
 }
@@ -69,6 +92,12 @@ export function Toolbar({
   onSpan,
   onCustom,
   onBonus,
+  editing,
+  saving = false,
+  orderDisabled = false,
+  onEditOrder,
+  onSaveOrder,
+  onCancelOrder,
   phone = false,
 }: ToolbarProps) {
   const styles = useStyles();
@@ -103,6 +132,33 @@ export function Toolbar({
       <DateRange range={range} open={datesOpen} onOpenChange={setDatesOpen} onPick={onCustom} />
       {divider}
       <Switch label="Bonus" checked={showBonus} onChange={(_, data) => onBonus(data.checked)} />
+      <div className={styles.order}>
+        {editing ? (
+          <>
+            <Button className={styles.nowrap} disabled={saving} onClick={onCancelOrder}>
+              {CANCEL_ORDER}
+            </Button>
+            <Button
+              appearance="primary"
+              className={styles.nowrap}
+              icon={<Icon name="check" size={18} />}
+              disabled={saving}
+              onClick={onSaveOrder}
+            >
+              {SAVE_ORDER}
+            </Button>
+          </>
+        ) : (
+          <Button
+            className={styles.nowrap}
+            icon={<Icon name="edit" size={18} />}
+            disabled={orderDisabled}
+            onClick={onEditOrder}
+          >
+            {EDIT_ORDER}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

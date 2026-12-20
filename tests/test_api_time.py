@@ -202,6 +202,31 @@ def test_day_values_and_the_currency_of_each_customer(monkeypatch, app_db, tmp_p
 
 
 @pytest.mark.postgres
+def test_each_card_has_its_customers_colour(monkeypatch, app_db, tmp_path, frozen):
+    """The dot's colour (spec next-ui-build-2 decision 29): #rrggbb in lower
+    case; null without one, and for a colour stored in another form."""
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.update_customer("Globex", "Globex", color="#E11D48")
+    db.update_customer("Umbrella", "Umbrella", color="red")  # typed into the dialog's field
+
+    view = client.get("/api/time", params={"span": "Day"}).json()
+
+    assert [(c["name"], c["color"]) for c in view["customers"]] == [
+        ("Globex", "#e11d48"), ("Umbrella", None), ("Acme", None)]
+
+
+@pytest.mark.parametrize("stored, shown", [
+    ("#0ea5e9", "#0ea5e9"), ("#0EA5E9", "#0ea5e9"), (" #0ea5e9 ", "#0ea5e9"),
+    (None, None), ("", None), ("red", None), ("#abc", None), ("#0ea5e9ff", None),
+    ("rgb(14, 165, 233)", None),
+])
+def test_a_stored_colour_becomes_a_cards(stored, shown):
+    assert routes_time._color(stored) == shown
+
+
+@pytest.mark.postgres
 def test_without_a_span_the_view_is_today(monkeypatch, app_db, tmp_path, frozen):
     client = _client(monkeypatch)
     _seed(_data_layer(1, tmp_path))

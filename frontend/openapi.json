@@ -1,6 +1,335 @@
 {
   "components": {
     "schemas": {
+      "AddCustomer": {
+        "description": "Add a customer (POST /api/customers): a new one is in SEK.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null for none",
+            "title": "Color"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "maximum": 999.99,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "default": [],
+            "description": "The tracker projects linked beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name: no other customer's, enabled or not. A disabled one's is enabled again through POST /api/customers/{id}/enable instead",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of one of the user's trackers; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project, kept only with a tracker",
+            "title": "Tracker Project"
+          },
+          "valid_from": {
+            "description": "The rate's first day, on the user's calendar",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "Its hourly rate in SEK",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "wage",
+          "valid_from"
+        ],
+        "title": "AddCustomer",
+        "type": "object"
+      },
+      "AddEntry": {
+        "description": "Add a finished time entry to a project (POST /api/entries): Add time\nentry. No overlap check: an entry may overlap others, as today.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment",
+            "title": "Comment"
+          },
+          "end": {
+            "description": "Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "The project it is for: an enabled one",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "start": {
+            "description": "Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The entry belongs to its day, and takes that day's rate and bonus",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "store_to_tracker": {
+            "default": false,
+            "description": "Also post the comment to the work item on the customer's tracker. Only with a work_item_id; a tracker that fails keeps the entry",
+            "title": "Store To Tracker",
+            "type": "boolean"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item the entry is for (the form's Tracker-ID, or its Work item without a tracker connection)",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "project_id",
+          "start",
+          "end"
+        ],
+        "title": "AddEntry",
+        "type": "object"
+      },
+      "AddProject": {
+        "description": "Add a project to a customer (POST /api/projects).",
+        "properties": {
+          "customer_id": {
+            "description": "The customer it is for: an enabled one",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The project's name. A disabled project of the customer by that name is enabled again (its own default work item kept); an enabled one's is refused",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID); null or left out for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "customer_id",
+          "name"
+        ],
+        "title": "AddProject",
+        "type": "object"
+      },
+      "AddedEntry": {
+        "description": "The time entry an add saved, and what the tracker answered.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done; null for no comment",
+            "title": "Comment"
+          },
+          "end_local": {
+            "description": "Its end on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "Its start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackerStored"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Storing the comment to the tracker, only when the add asked for it: the entry is saved whatever it answered"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item it is for; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours",
+          "comment",
+          "work_item_id"
+        ],
+        "title": "AddedEntry",
+        "type": "object"
+      },
+      "AddedProject": {
+        "description": "The project an add made, or enabled again.",
+        "properties": {
+          "enabled_again": {
+            "description": "A disabled project of that name was enabled again: none was added",
+            "title": "Enabled Again",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "enabled_again"
+        ],
+        "title": "AddedProject",
+        "type": "object"
+      },
       "ApiError": {
         "description": "An error answer, FastAPI's shape: {\"detail\": \"...\"}.",
         "properties": {
@@ -13,6 +342,255 @@
           "detail"
         ],
         "title": "ApiError",
+        "type": "object"
+      },
+      "CustomerDetails": {
+        "description": "A customer as the customer form shows it (GET /api/customers/{id}).",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb in lower case; null without one",
+            "title": "Color"
+          },
+          "currency": {
+            "description": "ISO 4217 code: its rates and money are in it. It never changes here",
+            "title": "Currency",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "description": "The tracker projects it links beyond the main one (Azure DevOps)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rates": {
+            "description": "Its rate periods, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "Rates",
+            "type": "array"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of its tracker; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project",
+            "title": "Tracker Project"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "color",
+          "expected_work_pct",
+          "currency",
+          "tracker",
+          "tracker_project",
+          "extra_tracker_projects",
+          "rates"
+        ],
+        "title": "CustomerDetails",
+        "type": "object"
+      },
+      "CustomerProjects": {
+        "description": "A customer's projects (GET /api/projects), enabled or not, in the\nuser's order: the names the project form checks as you type.",
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "CustomerProjects",
+        "type": "object"
+      },
+      "CustomerSummary": {
+        "description": "A customer, enabled or not: its key and name.",
+        "properties": {
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled"
+        ],
+        "title": "CustomerSummary",
+        "type": "object"
+      },
+      "CustomerUsage": {
+        "description": "What \"Sort by use (60 days)\" sorts a card's projects by (GET\n/api/customers/{id}/usage): the customer's projects with time logged in\nthe last 60 days. A project not listed has none.",
+        "properties": {
+          "customer_id": {
+            "description": "The customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectUsage"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customer_id",
+          "projects"
+        ],
+        "title": "CustomerUsage",
+        "type": "object"
+      },
+      "Customers": {
+        "description": "Every customer of the user's, enabled or not, in the user's order\n(GET /api/customers): the names the customer form checks as you type.",
+        "properties": {
+          "customers": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerSummary"
+            },
+            "title": "Customers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customers"
+        ],
+        "title": "Customers",
+        "type": "object"
+      },
+      "DeleteEntry": {
+        "description": "Delete a finished entry (POST /api/entries/{id}/delete): Manage\nentries' Delete. A running timer's entry is the stop dialog's to discard.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "DeleteEntry",
+        "type": "object"
+      },
+      "DeletedEntry": {
+        "description": "The finished entry a delete deleted.",
+        "properties": {
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it was logged under",
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id"
+        ],
+        "title": "DeletedEntry",
+        "type": "object"
+      },
+      "Disable": {
+        "description": "Disable a project or a customer: it leaves the Time Tracker, and the\nData Input page can enable it again. Refused while a timer runs on the\nproject, or on any of the customer's projects.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "Disable",
         "type": "object"
       },
       "DiscardTimer": {
@@ -62,6 +640,76 @@
           "project_id"
         ],
         "title": "DiscardedTimer",
+        "type": "object"
+      },
+      "EditEntry": {
+        "description": "Change a finished entry's times and comment (PUT /api/entries/{id}):\nManage entries' Edit. Its project and work item stay as they are.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done: the entry's comment; null or empty for none",
+            "title": "Comment"
+          },
+          "end": {
+            "description": "Its end on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. Not before the start; a later day is fine",
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "start": {
+            "description": "Its start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. On another day, the entry belongs to that day and takes its rate and bonus",
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "EditEntry",
+        "type": "object"
+      },
+      "EnableCustomer": {
+        "description": "Enable a disabled customer again (POST /api/customers/{id}/enable),\nwith its projects, settings and rates as they were.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "EnableCustomer",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -116,6 +764,67 @@
         "title": "Me",
         "type": "object"
       },
+      "Project": {
+        "description": "One of a customer's projects, enabled or not.",
+        "properties": {
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "On the Time Tracker. Adding a disabled one's name enables it again",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID), which the stop dialog's Tracker-ID preselects; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "name",
+          "enabled",
+          "work_item_id"
+        ],
+        "title": "Project",
+        "type": "object"
+      },
+      "ProjectEntries": {
+        "description": "A project's finished entries in a range (GET /api/projects/{id}/entries),\nnewest first: Manage entries' list.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/TimeEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "ProjectEntries",
+        "type": "object"
+      },
       "ProjectOption": {
         "description": "A project a running timer can be logged under when it stops.",
         "properties": {
@@ -134,6 +843,209 @@
           "name"
         ],
         "title": "ProjectOption",
+        "type": "object"
+      },
+      "ProjectUsage": {
+        "description": "The time logged on one of a customer's projects lately.",
+        "properties": {
+          "hours": {
+            "description": "Hours logged on it in the last 60 days on the user's calendar, a running timer counted up to now",
+            "title": "Hours",
+            "type": "number"
+          },
+          "project_id": {
+            "description": "The project's key",
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "hours"
+        ],
+        "title": "ProjectUsage",
+        "type": "object"
+      },
+      "RateChange": {
+        "description": "An hourly rate from a day until the next change after it, back-dated or\nnot: the time entries dated in that span are re-priced at it.",
+        "properties": {
+          "valid_from": {
+            "description": "Its first day, on the user's calendar",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "The hourly rate, in the customer's currency",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wage",
+          "valid_from"
+        ],
+        "title": "RateChange",
+        "type": "object"
+      },
+      "RatePeriod": {
+        "description": "A period of a customer's hourly rate.",
+        "properties": {
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its last day; null while it is in force",
+            "title": "Valid To"
+          },
+          "wage": {
+            "description": "The hourly rate, in the customer's currency",
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "valid_from",
+          "valid_to",
+          "wage"
+        ],
+        "title": "RatePeriod",
+        "type": "object"
+      },
+      "RatePlan": {
+        "description": "What an hourly rate from a day re-prices: the preview's answer (POST\n/api/customers/{id}/rate-preview, nothing changed), or what a removal did\n(POST /api/customers/{id}/rates/remove).",
+        "properties": {
+          "after": {
+            "description": "The rate periods after it, oldest first: the same as before when it is already the rate from then",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "before": {
+            "description": "The rate periods before the change, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/RatePeriod"
+            },
+            "title": "Before",
+            "type": "array"
+          },
+          "cost_after": {
+            "description": "Their cost after, to 2 decimals",
+            "title": "Cost After",
+            "type": "number"
+          },
+          "cost_before": {
+            "description": "The re-priced entries' cost before, to 2 decimals",
+            "title": "Cost Before",
+            "type": "number"
+          },
+          "currency": {
+            "description": "ISO 4217 code: the customer's, the rates' and costs'",
+            "title": "Currency",
+            "type": "string"
+          },
+          "entries": {
+            "description": "The finished time entries re-priced: those dated where the rate changes. A running timer takes the new rate and is priced at it when it stops",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first re-priced entry's date",
+            "title": "First Day"
+          },
+          "last_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last re-priced entry's date",
+            "title": "Last Day"
+          },
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "wage": {
+            "description": "The hourly rate from valid_from",
+            "title": "Wage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "wage",
+          "valid_from",
+          "before",
+          "after",
+          "entries",
+          "first_day",
+          "last_day",
+          "cost_before",
+          "cost_after"
+        ],
+        "title": "RatePlan",
+        "type": "object"
+      },
+      "RemoveRate": {
+        "description": "Remove a rate change (POST /api/customers/{id}/rates/remove): the\nearlier period's rate applies from its day, its entries re-priced.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "valid_from": {
+            "description": "The first day of the rate period to remove: not the first period's, which has no earlier rate",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid_from"
+        ],
+        "title": "RemoveRate",
         "type": "object"
       },
       "RunningTimer": {
@@ -221,6 +1133,111 @@
         "title": "RunningTimers",
         "type": "object"
       },
+      "SaveOrder": {
+        "description": "Every position of Edit order (PUT /api/order), saved at once: the\ncustomers in the order their cards show, and each customer's projects in\nthe order its card lists them. Every key must be the user's, and each\nproject its customer's.",
+        "properties": {
+          "customers": {
+            "description": "The customers' keys in the cards' order, the first card's first",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "projects": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "description": "Per customer's key, its projects' keys in the card's order, the top row's first. A customer left out keeps its projects' order",
+            "title": "Projects",
+            "type": "object"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "customers"
+        ],
+        "title": "SaveOrder",
+        "type": "object"
+      },
+      "SavedCustomer": {
+        "description": "A customer an add, an update or an enable saved.",
+        "properties": {
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tracker_restarts": {
+            "description": "The change touched the user's tracker connection, which restarts in the background: the notification says so",
+            "title": "Tracker Restarts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "tracker_restarts"
+        ],
+        "title": "SavedCustomer",
+        "type": "object"
+      },
+      "SavedOrder": {
+        "description": "The order Edit order saved.",
+        "properties": {
+          "customers": {
+            "description": "The customers' keys in their saved order",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "projects": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "description": "Per customer's key, its projects' keys in their saved order",
+            "title": "Projects",
+            "type": "object"
+          }
+        },
+        "required": [
+          "customers",
+          "projects"
+        ],
+        "title": "SavedOrder",
+        "type": "object"
+      },
       "StartTimer": {
         "description": "Start a project's timer (POST /api/timers/start).",
         "properties": {
@@ -234,7 +1251,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it, the timer starts now",
+            "description": "When the start happened on the device, ISO 8601 with its offset: the timer starts then, unless start_time is given. Not more than 2 minutes ahead of the server (else 422), with start_time too. Without it and start_time, the timer starts now",
             "title": "Device Time"
           },
           "project_id": {
@@ -254,6 +1271,19 @@
             ],
             "description": "An id the device made for this start (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
             "title": "Request Id"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. It sets the start: the timer starts then, not at device_time. Not more than 2 minutes ahead of now (else 422). A device_time sent with it is still checked, as for a stop: more than 2 minutes ahead of the server is a 422",
+            "title": "Start Time"
           }
         },
         "required": [
@@ -430,6 +1460,19 @@
       "TimeCustomer": {
         "description": "A customer's card: its enabled projects in the user's order (none for a\ncustomer without projects).",
         "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer's colour, #rrggbb in lower case: its card's dot; null without one (no dot)",
+            "title": "Color"
+          },
           "currency": {
             "description": "ISO 4217 code: the customer's bonus is in it",
             "title": "Currency",
@@ -459,6 +1502,71 @@
           "projects"
         ],
         "title": "TimeCustomer",
+        "type": "object"
+      },
+      "TimeEntry": {
+        "description": "A finished time entry.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What work was done; null for no comment",
+            "title": "Comment"
+          },
+          "end_local": {
+            "description": "Its end on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "End Local",
+            "type": "string"
+          },
+          "hours": {
+            "description": "The exact duration in hours",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The time entry's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "project_id": {
+            "description": "The project it is logged under",
+            "title": "Project Id",
+            "type": "integer"
+          },
+          "start_local": {
+            "description": "Its start on the user's clock, YYYY-MM-DD HH:MM:SS",
+            "title": "Start Local",
+            "type": "string"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker work item it is for; null for none",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "start_local",
+          "end_local",
+          "hours",
+          "comment",
+          "work_item_id"
+        ],
+        "title": "TimeEntry",
         "type": "object"
       },
       "TimeProject": {
@@ -565,6 +1673,30 @@
         "title": "TimerWarning",
         "type": "object"
       },
+      "Tracker": {
+        "description": "One of the user's trackers, as the customer form's Tracker offers it.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "devops",
+              "jira",
+              "demo"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "Tracker",
+        "type": "object"
+      },
       "TrackerItem": {
         "description": "A work item the Tracker-ID list offers.",
         "properties": {
@@ -669,6 +1801,29 @@
         "title": "TrackerOptions",
         "type": "object"
       },
+      "TrackerProjects": {
+        "description": "The tracker projects the customer form offers for a tracker (GET\n/api/trackers/{name}/projects). Never waits for a connection: without a\nready one, the projects the user's customers on it use.",
+        "properties": {
+          "live": {
+            "description": "The projects a ready connection to the tracker lists; false: the tracker projects (and more tracker projects) the user's customers on it use",
+            "title": "Live",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "live"
+        ],
+        "title": "TrackerProjects",
+        "type": "object"
+      },
       "TrackerStored": {
         "description": "What the tracker answered when the comment was posted to it.",
         "properties": {
@@ -688,6 +1843,129 @@
           "message"
         ],
         "title": "TrackerStored",
+        "type": "object"
+      },
+      "Trackers": {
+        "description": "The user's trackers by name (GET /api/trackers).",
+        "properties": {
+          "trackers": {
+            "items": {
+              "$ref": "#/components/schemas/Tracker"
+            },
+            "title": "Trackers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "trackers"
+        ],
+        "title": "Trackers",
+        "type": "object"
+      },
+      "UpdateCustomer": {
+        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it, the colour as it is when left out, and with\n`rate` its hourly rate from a day. The currency stays as it is.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null for none. Left out, it stays as stored, also a colour that is not #rrggbb (which GET shows as null)",
+            "title": "Color"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "maximum": 999.99,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How much of the user's time it is expected to take, in percent; null for none",
+            "title": "Expected Work Pct"
+          },
+          "extra_tracker_projects": {
+            "description": "The tracker projects it links beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Extra Tracker Projects",
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name: no other customer's, enabled or not",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateChange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A new hourly rate from a day, saved with the rest in one transaction, as the preview showed it; null or left out: the rates stay as they are"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of one of the user's trackers; null for none",
+            "title": "Tracker"
+          },
+          "tracker_project": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project; null for none. Kept only with a tracker",
+            "title": "Tracker Project"
+          }
+        },
+        "required": [
+          "name",
+          "expected_work_pct",
+          "tracker",
+          "tracker_project",
+          "extra_tracker_projects"
+        ],
+        "title": "UpdateCustomer",
         "type": "object"
       },
       "UpdateInfo": {
@@ -741,6 +2019,89 @@
         "title": "UpdateInfo",
         "type": "object"
       },
+      "UpdateProject": {
+        "description": "Change a project's name and default work item (PUT /api/projects/{id}).",
+        "properties": {
+          "name": {
+            "description": "Its name: not another project's of the same customer, enabled or not",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its default work item (Git ID); null clears it",
+            "title": "Work Item Id"
+          }
+        },
+        "required": [
+          "name",
+          "work_item_id"
+        ],
+        "title": "UpdateProject",
+        "type": "object"
+      },
+      "UpdatedCustomer": {
+        "description": "A customer an update saved, and what its rate change re-priced.",
+        "properties": {
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "entries_repriced": {
+            "description": "The finished time entries its rate change re-priced: the notification says so; 0 without a rate change",
+            "title": "Entries Repriced",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tracker_restarts": {
+            "description": "The change touched the user's tracker connection, which restarts in the background: the notification says so",
+            "title": "Tracker Restarts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "tracker_restarts",
+          "entries_repriced"
+        ],
+        "title": "UpdatedCustomer",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -782,6 +2143,842 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/customers": {
+      "get": {
+        "description": "Every customer of the user's, enabled or not, in the user's order.",
+        "operationId": "customers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Customers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Customers",
+        "tags": [
+          "customers"
+        ]
+      },
+      "post": {
+        "description": "Add a customer in SEK with its first hourly rate, and answer its key.\nWith a tracker, the user's tracker connection restarts in the\nbackground. With a request id, a repeat within 24 hours gets the first\nanswer and adds nothing.",
+        "operationId": "add_customer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A customer of that name exists, enabled or disabled"
+          },
+          "422": {
+            "description": "A bad value, or a tracker the user does not have"
+          }
+        },
+        "summary": "Add Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}": {
+      "get": {
+        "description": "The customer as the customer form shows it: its settings, its tracker\nand its rate periods.",
+        "operationId": "customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer",
+        "tags": [
+          "customers"
+        ]
+      },
+      "put": {
+        "description": "Rename the customer and set its settings, each as given (null clears\nit; the colour left out stays as stored), and with `rate` its hourly rate\nfrom a day, in one transaction: the entries dated where the rate changes\nare re-priced. Its currency stays. When that touches the tracker\nconnection, it restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
+        "operationId": "update_customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another customer has the name"
+          },
+          "422": {
+            "description": "A bad value, or a tracker the user does not have"
+          }
+        },
+        "summary": "Update Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/disable": {
+      "post": {
+        "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, the Data Input page can enable it again,\nand the user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
+        "operationId": "disable_customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Disable"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A timer runs on one of its projects"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disable Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/enable": {
+      "post": {
+        "description": "Enable a disabled customer again, with its projects, settings and\nrates as they were (no rate change); the user's tracker connection\nrestarts in the background. An enabled one stays as it is. With a\nrequest id, a repeat within 24 hours gets the first answer and changes\nnothing.",
+        "operationId": "enable_customer",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableCustomer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedCustomer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Customer",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/rate-preview": {
+      "post": {
+        "description": "What the rate from its day would re-price, as the customer form tells\nit before saving: the rate periods before and after, and the finished\nentries re-priced with their cost before and after. Nothing changes.",
+        "operationId": "rate_preview",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RateChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "description": "A bad value: a negative rate, not a date"
+          }
+        },
+        "summary": "Rate Preview",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/rates/remove": {
+      "post": {
+        "description": "Remove the rate change on its day, and answer what that did: the\nearlier period's rate applies from then until the next change, the\nentries dated in that span re-priced. 409 for the first period, which has\nno earlier rate, and for a day no period starts on. With a request id, a\nrepeat within 24 hours gets the first answer and changes nothing.",
+        "operationId": "remove_rate",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveRate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The first rate period, or a day no period starts on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Rate",
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/api/customers/{customer_id}/usage": {
+      "get": {
+        "description": "The hours logged on each of the customer's projects in the last 60\ndays (running timers up to now), by project key; projects without any\nare left out.",
+        "operationId": "customer_usage",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer Usage",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/api/entries": {
+      "post": {
+        "description": "Add a finished entry to the project, from start to end on the user's\nclock, with the comment, and answer it. 422 {\"detail\": \"The end is\nbefore the start\"} for an end before the start. With work_item_id the\nentry is for that work item; with store_to_tracker too, the comment is\nposted to it and `tracker` says what the tracker answered (\"Tracker not\nconnected yet\" while the user's tracker has not connected: the add never\nstarts it). With a request id, a repeat within 24 hours gets the first\nanswer and adds nothing.",
+        "operationId": "add_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project, or it is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Entry",
+        "tags": [
+          "entries"
+        ]
+      }
+    },
+    "/api/entries/{entry_id}": {
+      "put": {
+        "description": "Change the finished entry's start, end and comment (on the user's\nclock), and answer it as saved, re-priced from its new times: at the new\nday's rate and bonus when it starts on another day, which it then belongs\nto. Its project and work item stay. 422 {\"detail\": \"The end is before the\nstart\"} for an end before the start; 409 for a running timer's entry. With\na request id, a repeat within 24 hours gets the first answer and changes\nnothing.",
+        "operationId": "edit_entry",
+        "parameters": [
+          {
+            "description": "The time entry's key",
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "description": "The time entry's key",
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such entry"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The entry is a running timer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Entry",
+        "tags": [
+          "entries"
+        ]
+      }
+    },
+    "/api/entries/{entry_id}/delete": {
+      "post": {
+        "description": "Delete the finished entry. 409 for a running timer's entry: the stop\ndialog discards those. With a request id, a repeat within 24 hours gets\nthe first answer and deletes nothing (without one, a repeat finds it\ndeleted: 404).",
+        "operationId": "delete_entry",
+        "parameters": [
+          {
+            "description": "The time entry's key",
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "description": "The time entry's key",
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such entry, or it is deleted already"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The entry is a running timer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Entry",
+        "tags": [
+          "entries"
+        ]
+      }
+    },
     "/api/me": {
       "get": {
         "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
@@ -811,6 +3008,462 @@
         "summary": "Me",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/order": {
+      "put": {
+        "description": "Save the cards' order and each card's projects' order, all in one\ntransaction, and answer the order saved. 404 when a key is not the\nuser's, or a project not its customer's: then nothing is saved. With a\nrequest id, a repeat within 24 hours gets the first answer and saves\nnothing.",
+        "operationId": "save_order",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedOrder"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer or project, or the project is another customer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Order",
+        "tags": [
+          "order"
+        ]
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "description": "Every project of the customer, enabled or not, in the user's order,\neach with its default work item.",
+        "operationId": "customer_projects",
+        "parameters": [
+          {
+            "description": "The customer whose projects to list",
+            "in": "query",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer whose projects to list",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer Projects",
+        "tags": [
+          "projects"
+        ]
+      },
+      "post": {
+        "description": "Add a project to the customer, or enable its disabled project of that\nname again (`enabled_again`), and answer its key. With a request id, a\nrepeat within 24 hours gets the first answer and adds nothing.",
+        "operationId": "add_project",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddedProject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The customer has an enabled project of that name, or it is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}": {
+      "put": {
+        "description": "Rename the project and set its default work item (null clears it),\nand answer it as it is then. With a request id, a repeat within 24 hours\ngets the first answer and changes nothing.",
+        "operationId": "update_project",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another project of the customer has the name"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/disable": {
+      "post": {
+        "description": "Disable the project, and answer it as it is then: it leaves the Time\nTracker, and the Data Input page can enable it again. 409 \"A timer runs\non <project>. Stop it first.\" while one does. With a request id, a\nrepeat within 24 hours gets the first answer and changes nothing.",
+        "operationId": "disable_project",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Disable"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A timer runs on the project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disable Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/entries": {
+      "get": {
+        "description": "The project's finished entries dated in the range (the day each\nbelongs to: its start's), newest first. A running timer's entry is not\none of them. 422 {\"detail\": \"start is after end\"} for a range that ends\nbefore it starts.",
+        "operationId": "project_entries",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The range's first day on the user's calendar, YYYY-MM-DD: the span's",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "The range's first day on the user's calendar, YYYY-MM-DD: the span's",
+              "format": "date",
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The range's last day on the user's calendar, YYYY-MM-DD",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "The range's last day on the user's calendar, YYYY-MM-DD",
+              "format": "date",
+              "title": "End",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectEntries"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Project Entries",
+        "tags": [
+          "entries"
         ]
       }
     },
@@ -1082,7 +3735,7 @@
     },
     "/api/timers/start": {
       "post": {
-        "description": "Start the project's timer, now or at the device's time, and answer it\nwith its state. 422 {\"detail\": \"device_time is in the future\"} when the\ndevice's time is more than 2 minutes ahead. With a request id, a repeat\nwithin 24 hours gets the first answer and starts nothing.",
+        "description": "Start the project's timer, now, at start_time (the user's clock) or at\nthe device's time, and answer it with its state. start_time sets the\nstart when it is given; device_time is checked all the same, as for a\nstop. 422 {\"detail\": ...} when the device's time is more than 2 minutes\nahead (\"device_time is in the future\"), with or without start_time, and\nwhen start_time is (\"The start is in the future\"). With a request id, a\nrepeat within 24 hours gets the first answer and starts nothing.",
         "operationId": "start_timer",
         "requestBody": {
           "content": {
@@ -1302,6 +3955,103 @@
           }
         },
         "summary": "Tracker Options",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers": {
+      "get": {
+        "description": "The user's trackers by name, each with its type: the customer form's\nTracker choices.",
+        "operationId": "trackers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trackers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Trackers",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}/projects": {
+      "get": {
+        "description": "The tracker projects the customer form offers for the tracker: those\nthe user's ready tracker engine lists for one of their customers on it\n(live), else those their customers on it use, main and more. Never\nconnects and never waits: a typed name works too.",
+        "operationId": "tracker_projects",
+        "parameters": [
+          {
+            "description": "The tracker's name",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerProjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Tracker Projects",
         "tags": [
           "tracker"
         ]

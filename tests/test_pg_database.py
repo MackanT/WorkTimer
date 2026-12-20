@@ -291,6 +291,18 @@ def test_the_time_tracker_knows_each_customers_currency(db):
     assert dict(zip(df["customer_name"], df["currency"])) == {"Acme": "SEK", "Euro GmbH": "EUR"}
 
 
+def test_the_time_trackers_customers_carry_their_colour(db):
+    """get_time_tracker_customers, the API's cards: each enabled customer's
+    colour as stored, None without one (spec next-ui-build-2 decision 29)."""
+    db.insert_customer("Acme", "2026-01-01", 1000, color="#e11d48")
+    db.insert_customer("Beta", "2026-01-01", 800)
+    db.insert_customer("Gone", "2026-01-01", 700, color="#0ea5e9")
+    db.disable_customer("Gone")
+
+    assert [(c.customer_name, c.color) for c in db.get_time_tracker_customers()] == [
+        ("Acme", "#e11d48"), ("Beta", None)]
+
+
 # ── trackers ────────────────────────────────────────────────────────────────
 
 
