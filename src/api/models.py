@@ -716,6 +716,105 @@ class TrackerProjects(BaseModel):
                     "it use")
 
 
+# ── The bonus (/api/bonus, spec next-ui-build-3 C1, C2; decision 42) ────────
+
+BonusPercent = Annotated[float, Field(ge=0, le=100)]
+"""A bonus in percent of what the user bills: 0 to 100, kept to 2 decimals."""
+
+
+class BonusPeriod(BaseModel):
+    """A period of the user's bonus. A day outside every period has none."""
+
+    valid_from: date = Field(description="Its first day")
+    valid_to: date | None = Field(description="Its last day; null while it is in force")
+    percent: float = Field(description="The bonus in percent of what the user bills, to 2 "
+                                       "decimals")
+
+
+class CurrentBonus(BaseModel):
+    """The user's bonus today: the period that covers today on their calendar,
+    the bonus a timer started today takes."""
+
+    percent: float = Field(description="In percent, to 2 decimals")
+    valid_from: date = Field(description="The day it started")
+
+
+class Bonus(BaseModel):
+    """The user's bonus and its history (GET /api/bonus)."""
+
+    current: CurrentBonus | None = Field(
+        description="The period that covers today on the user's calendar, the bonus a timer "
+                    "started today takes; null when none does (no bonus yet, the last period "
+                    "has ended, or the first starts later)")
+    periods: list[BonusPeriod] = Field(
+        description="Every period, newest first: one starting after today comes before "
+                    "today's")
+
+
+class BonusChange(BaseModel):
+    """A bonus from a day on, back-dated or not: the finished entries dated from
+    then whose bonus it changes are re-priced from their own hourly rate."""
+
+    percent: BonusPercent = Field(description="The new bonus, in percent")
+    valid_from: date = Field(
+        description="Its first day, on the user's calendar: after the latest period's start "
+                    "(any day with no bonus yet)")
+
+
+class SaveBonus(BonusChange):
+    """Change the bonus (POST /api/bonus): the open period ends the day before."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class BonusAmount(BaseModel):
+    """The re-priced entries' bonus in one currency: money is never totalled
+    across currencies."""
+
+    currency: str = Field(description="ISO 4217 code: the entries' customers'")
+    entries: int = Field(description="The finished entries re-priced in it")
+    before: float = Field(description="Their bonus before, to 2 decimals")
+    after: float = Field(description="Their bonus after, to 2 decimals")
+
+
+class BonusPlan(BaseModel):
+    """What a bonus change re-prices: the preview's answer (POST
+    /api/bonus/preview, nothing changed), or what a change (POST /api/bonus)
+    or a removal (POST /api/bonus/remove) did."""
+
+    percent: float = Field(
+        description="The bonus from valid_from on, in percent; for a removal the earlier "
+                    "period's, which takes the removed one's days")
+    valid_from: date = Field(description="Its first day")
+    before: list[BonusPeriod] = Field(description="The bonus periods before, newest first")
+    after: list[BonusPeriod] = Field(description="The bonus periods after, newest first")
+    entries: int = Field(
+        description="The finished time entries re-priced: those dated where the bonus "
+                    "changes. A running timer takes the new bonus and is priced at it when it "
+                    "stops")
+    first_day: date | None = Field(description="The first re-priced entry's date")
+    last_day: date | None = Field(description="The last re-priced entry's date")
+    amounts: list[BonusAmount] = Field(
+        description="The re-priced entries' bonus before and after, per currency, in currency "
+                    "order; empty when none is re-priced")
+
+
+class RemoveBonus(BaseModel):
+    """Remove a bonus change (POST /api/bonus/remove): the period before it
+    takes its days, its entries re-priced."""
+
+    valid_from: date = Field(
+        description="The first day of the period to remove: not the first period's, which "
+                    "has no earlier bonus")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
 # ── Time entries (/api/entries, /api/projects/{id}/entries) ─────────────────
 
 

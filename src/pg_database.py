@@ -26,7 +26,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from textwrap import dedent
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -264,6 +264,70 @@ class RatePlan:
 
 
 @dataclass(frozen=True)
+class BonusPeriod:
+    """One period of the user's bonus: from a day until the next change,
+    valid_to its last day (None: still in force). A day outside every period
+    has no bonus."""
+
+    valid_from: date
+    valid_to: date | None
+    percent: Decimal
+    """The bonus in percent of what the user bills: 10 for 10 %."""
+
+
+@dataclass(frozen=True)
+class BonusAmount:
+    """The bonus of the entries a bonus change re-prices, in one currency
+    (their customers'): money is never totalled across currencies."""
+
+    currency: str
+    entries: int
+    """The finished entries re-priced in it."""
+    before: Decimal
+    """Their user_bonus before the change."""
+    after: Decimal
+    """Their user_bonus after it."""
+
+
+@dataclass(frozen=True)
+class BonusPlan:
+    """What a bonus change does, or did: a typed row for the new front end's
+    Bonus drawer (spec next-ui-build-3, ticket 08; decision 42), from
+    preview_bonus_change, change_bonus and remove_bonus_change."""
+
+    percent: Decimal
+    """The bonus from valid_from on, in percent; for a removal the earlier
+    period's, which takes the removed one's days."""
+    valid_from: date
+    before: tuple[BonusPeriod, ...]
+    """The bonus periods as they are (or were), newest first."""
+    after: tuple[BonusPeriod, ...]
+    """The bonus periods after the change, newest first."""
+    entries: int
+    """The finished time entries re-priced: those dated where the bonus
+    changes, whose own bonus was another. A running timer takes the new bonus
+    and is priced at it when it stops, so it is not counted (build 2's C17)."""
+    first_day: date | None
+    """The first re-priced entry's date, None without any."""
+    last_day: date | None
+    amounts: tuple[BonusAmount, ...]
+    """Their bonus before and after, per currency, in currency order."""
+
+
+@dataclass(frozen=True)
+class BonusHistory:
+    """The user's bonus as the Bonus drawer shows it (spec next-ui-build-3,
+    ticket 08): today's, and every period."""
+
+    current: BonusPeriod | None
+    """The period that covers today on the user's calendar (users.timezone):
+    the bonus a timer started today takes (_snapshots). None when no period
+    does: no bonus yet, the last one has ended, or the first starts later."""
+    periods: tuple[BonusPeriod, ...]
+    """Every period, newest first: a later one than today's comes first."""
+
+
+@dataclass(frozen=True)
 class TrackerInfo:
     """One of the user's trackers as the new front end shows it (spec
     next-ui-build-3 C1, C9): never its token (decision 40), only whether one
@@ -356,6 +420,17 @@ class InvalidCustomer(ValueError):
 class RateConflict(ValueError):
     """remove_rate_change refused: no rate period starts on that day, or it is
     the customer's first, which has no earlier rate to take its place."""
+
+
+class BonusConflict(ValueError):
+    """preview_bonus_change or change_bonus refused the change: a date on or
+    before the latest bonus period's start, or the percent the bonus already
+    is; remove_bonus_change refused: no bonus period starts on that day, or it
+    is the first, which has no earlier bonus to take its place."""
+
+
+class InvalidBonus(ValueError):
+    """preview_bonus_change or change_bonus refused a percent outside 0 to 100."""
 
 
 class TrackerConflict(ValueError):
@@ -627,6 +702,80 @@ def _with_rate(periods: list[tuple], start: date, wage: int) -> list[tuple]:
         else:
             merged.append((f, t, w))
     return merged
+
+
+_BONUS_STEP = Decimal("0.0001")
+"""bonuses.bonus_pct is a fraction, numeric(5,4): 0.1000 for 10 %."""
+
+
+def _bonus_values(percent, valid_from) -> tuple[Decimal, date]:
+    """(the bonus as the column holds it, its first day) from a form's
+    values; InvalidBonus for a percent outside 0 to 100."""
+    try:
+        value = Decimal(str(percent))
+    except InvalidOperation:
+        value = Decimal("NaN")
+    if not value.is_finite() or not 0 <= value <= 100:
+        raise InvalidBonus("A bonus is a percent from 0 to 100.")
+    return (value / 100).quantize(_BONUS_STEP, ROUND_HALF_UP), \
+        date.fromisoformat(str(valid_from)[:10])
+
+
+def _percent(fraction) -> Decimal:
+    """A stored bonus (0.1000) in percent (10.00)."""
+    return (Decimal(fraction) * 100).quantize(_CENT)
+
+
+def _percent_text(fraction) -> str:
+    """A stored bonus as the new front end shows one: "10" for 0.1000,
+    "12.5" for 0.1250."""
+    return format((Decimal(fraction) * 100).normalize(), "f")
+
+
+def _bonus_period_on(periods: list[tuple], day: date) -> tuple | None:
+    """The bonus period holding `day`, as _snapshots looks it up; None for none."""
+    return next((p for p in periods if p[0] <= day and (p[1] is None or day <= p[1])), None)
+
+
+def _bonus_on(periods: list[tuple], day: date) -> Decimal:
+    """The bonus in force on `day`, as _snapshots looks it up: the period
+    holding the day, else none (0)."""
+    period = _bonus_period_on(periods, day)
+    return period[2] if period else Decimal(0)
+
+
+def _typed_bonus_period(period: tuple) -> BonusPeriod:
+    first, end, bonus = period
+    return BonusPeriod(first, end, _percent(bonus))
+
+
+def _typed_bonus_periods(periods: list[tuple]) -> tuple[BonusPeriod, ...]:
+    """(valid_from, valid_to, bonus_pct) periods, oldest first, as typed rows,
+    newest first."""
+    return tuple(_typed_bonus_period(p) for p in reversed(periods))
+
+
+def _typed_bonus_plan(plan: dict) -> BonusPlan:
+    """A bonus plan as the new front end gets it: the finished entries it
+    re-prices counted, with their bonus per currency; a running timer (a
+    change without a user_bonus) not."""
+    totals: dict[str, list] = {}
+    for currency, _, old, new in plan["finished"]:
+        total = totals.setdefault(currency, [0, Decimal(0), Decimal(0)])
+        total[0] += 1
+        total[1] += old
+        total[2] += new
+    days = [day for _, day, _, _ in plan["finished"]]
+    return BonusPlan(
+        percent=_percent(plan["bonus"]), valid_from=plan["valid_from"],
+        before=_typed_bonus_periods(plan["before"]), after=_typed_bonus_periods(plan["after"]),
+        entries=len(days), first_day=min(days, default=None), last_day=max(days, default=None),
+        amounts=tuple(BonusAmount(currency, n, before, after)
+                      for currency, (n, before, after) in sorted(totals.items())))
+
+
+def _bonus_repriced(plan: BonusPlan) -> str:
+    return f"; {plan.entries} time entries re-priced" if plan.entries else ""
 
 
 class PgDatabase:
@@ -1901,6 +2050,165 @@ class PgDatabase:
                          (start - timedelta(days=1),))
             conn.execute("insert into bonuses (bonus_pct, valid_from) values (%s, %s)",
                          (round(min(bonus_percent / 100, 1), 3), start))
+
+    # The new front end's Bonus drawer (spec next-ui-build-3, ticket 08;
+    # decision 42, C4): NiceGUI keeps insert_bonus above, which re-prices
+    # nothing. A change here works like a rate change (_rate_plan_for): each
+    # entry whose day gets another bonus is re-priced from its own wage
+    # snapshot.
+
+    def get_bonus(self) -> BonusHistory:
+        """The user's bonus: the period that covers today on their calendar
+        (clock.today_local in users.timezone), the bonus a timer started now
+        takes, and every period, newest first. At most one period is open (no
+        valid_to), and none overlap (the table's exclusion constraint)."""
+        with self._tx() as conn:
+            periods = self._bonus_periods(conn)
+            today = clock.today_local(self._timezone(conn))
+        current = _bonus_period_on(periods, today)
+        return BonusHistory(current=_typed_bonus_period(current) if current else None,
+                            periods=_typed_bonus_periods(periods))
+
+    def preview_bonus_change(self, percent, valid_from) -> BonusPlan:
+        """What change_bonus would do, without doing it: the bonus periods
+        before and after `percent` from `valid_from`, and the finished entries
+        it re-prices with their bonus before and after, per currency.
+        BonusConflict and InvalidBonus as change_bonus."""
+        bonus, start = _bonus_values(percent, valid_from)
+        with self._tx() as conn:
+            return _typed_bonus_plan(self._bonus_change_plan(conn, bonus, start))
+
+    def change_bonus(self, percent, valid_from) -> BonusPlan:
+        """`percent` becomes the user's bonus from `valid_from` on, back-dated
+        or not, and what that did: the latest period ends the day before, and
+        each entry dated from then whose bonus that changes gets the new
+        bonus_pct_snapshot and a user_bonus from its own wage snapshot; a
+        running timer gets the snapshot, and its user_bonus when it stops.
+        BonusConflict for a date on or before the latest period's start
+        ("Pick a date after 5 Nov 2026, when 10 % started.") and for the
+        percent the open period already has; InvalidBonus for a percent
+        outside 0 to 100. With no bonus yet any date starts the first period."""
+        bonus, start = _bonus_values(percent, valid_from)
+        with self._tx() as conn:
+            self._lock_bonuses(conn)
+            plan = self._bonus_change_plan(conn, bonus, start)
+            self._apply_bonus_plan(conn, plan)
+        typed = _typed_bonus_plan(plan)
+        self.log_engine.info(f"Bonus {_percent_text(bonus)} % from {start}"
+                             f"{_bonus_repriced(typed)}")
+        return typed
+
+    def remove_bonus_change(self, valid_from) -> BonusPlan:
+        """The bonus change on `valid_from` removed, and what that did: the
+        period before it takes its days (up to its end, or open when it was
+        the open one), the entries dated where the bonus changes re-priced as
+        change_bonus re-prices them. The removed period is kept as history
+        (deleted_at). BonusConflict when no period starts that day, or for
+        the first period, which has no earlier bonus."""
+        start = date.fromisoformat(str(valid_from)[:10])
+        with self._tx() as conn:
+            self._lock_bonuses(conn)
+            before = self._bonus_periods(conn)
+            index = next((i for i, (first, _, _) in enumerate(before) if first == start), None)
+            if index is None:
+                raise BonusConflict(f"No bonus change starts on {_day_text(start)}.")
+            if index == 0:
+                raise BonusConflict("The first bonus can't be removed: no earlier bonus "
+                                    "takes its place.")
+            (first, _, bonus), (_, end, _) = before[index - 1], before[index]
+            after = [*before[:index - 1], (first, end, bonus), *before[index + 1:]]
+            plan = self._bonus_plan_for(conn, before, after, bonus, start)
+            self._apply_bonus_plan(conn, plan)
+        typed = _typed_bonus_plan(plan)
+        self.log_engine.info(f"Removed the bonus change on {start}: bonus "
+                             f"{_percent_text(bonus)} %{_bonus_repriced(typed)}")
+        return typed
+
+    @staticmethod
+    def _bonus_periods(conn) -> list[tuple]:
+        """The user's bonus periods, (valid_from, valid_to or None, bonus_pct), oldest first."""
+        return [tuple(p) for p in conn.execute(
+            "select valid_from, valid_to, bonus_pct from bonuses where deleted_at is null "
+            "order by valid_from")]
+
+    @staticmethod
+    def _lock_bonuses(conn) -> None:
+        """Two bonus writes of the user's take turns: the bonuses have no
+        parent row, so the user's own row is held (no key update: inserts
+        that only reference it are not held up)."""
+        conn.execute("select key_user from users where key_user = app_user() "
+                     "for no key update")
+
+    def _bonus_change_plan(self, conn, bonus: Decimal, start: date) -> dict:
+        """What `bonus` from `start` changes: the latest period ends the day
+        before (when it runs that far) and a new open one starts."""
+        before = self._bonus_periods(conn)
+        after = [(start, None, bonus)]
+        if before:
+            first, end, latest = before[-1]
+            if start <= first:
+                raise BonusConflict(f"Pick a date after {_day_text(first)}, when "
+                                    f"{_percent_text(latest)} % started.")
+            if end is None and bonus == latest:
+                raise BonusConflict(f"Your bonus is {_percent_text(latest)} % already.")
+            if end is None or end >= start:
+                end = start - timedelta(days=1)
+            after = [*before[:-1], (first, end, latest), *after]
+        return self._bonus_plan_for(conn, before, after, bonus, start)
+
+    @staticmethod
+    def _bonus_plan_for(conn, before: list[tuple], after: list[tuple], bonus: Decimal,
+                        start: date) -> dict:
+        """What the bonus periods `after` instead of `before` change: each of
+        the user's entries whose day gets another bonus than it had, and than
+        its own snapshot (`changes`, the write's), and of those the finished
+        ones' (currency, day, user_bonus before, after) (`finished`)."""
+        changed = set(before) ^ set(after)
+        changes, finished = [], []
+        if changed:  # no day before the first changed period gets another bonus
+            since = _date_key(min(first for first, _, _ in changed))
+            for entry, date_key, started, ended, wage, own, user_bonus, currency in conn.execute(
+                    "select te.key_time_entry, te.fk_date, te.started_at, te.ended_at, "
+                    "te.wage_snapshot, te.bonus_pct_snapshot, te.user_bonus, c.currency "
+                    "from time_entries te join projects p on p.key_project = te.fk_project "
+                    "join customers c on c.key_customer = p.fk_customer "
+                    "where te.deleted_at is null and te.fk_date >= %s", (since,)):
+                day = _day(date_key)
+                new = _bonus_on(after, day)
+                if new == _bonus_on(before, day) or new == own:
+                    continue  # the bonus for its day is unchanged, or already its own
+                new_bonus = None
+                if ended is not None:  # a running timer gets its user_bonus when it stops
+                    _, _, new_bonus = _money(started, ended, wage or 0, new)
+                    finished.append((currency, day, user_bonus or Decimal(0), new_bonus))
+                changes.append((new, new_bonus, entry))
+        return {"bonus": bonus, "valid_from": start, "before": before, "after": after,
+                "changes": changes, "finished": finished}
+
+    @staticmethod
+    def _apply_bonus_plan(conn, plan: dict) -> None:
+        # A period's valid_from is unique among the live ones (no overlaps):
+        # a removed one is kept as history first, then ends move, then a new
+        # one starts, so the exclusion constraint holds after each statement.
+        before = {first: rest for first, *rest in plan["before"]}
+        after = {first: rest for first, *rest in plan["after"]}
+        for first in sorted(before.keys() - after.keys()):
+            conn.execute("update bonuses set deleted_at = now() "
+                         "where deleted_at is null and valid_from = %s", (first,))
+        for first in sorted(before.keys() & after.keys()):
+            if before[first] != after[first]:
+                conn.execute("update bonuses set valid_to = %s "
+                             "where deleted_at is null and valid_from = %s",
+                             (after[first][0], first))
+        for first in sorted(after.keys() - before.keys()):
+            end, bonus = after[first]
+            conn.execute("insert into bonuses (bonus_pct, valid_from, valid_to) "
+                         "values (%s, %s, %s)", (bonus, first, end))
+        if plan["changes"]:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "update time_entries set bonus_pct_snapshot = %s, user_bonus = %s "
+                    "where key_time_entry = %s", plan["changes"])
 
     # ── reads ───────────────────────────────────────────────────────────────
 

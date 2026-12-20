@@ -4,6 +4,83 @@
  */
 
 export interface paths {
+    "/api/bonus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Bonus
+         * @description The user's current bonus, the period that covers today on their
+         *     calendar (null when none does), and every period, newest first.
+         */
+        get: operations["bonus"];
+        put?: never;
+        /**
+         * Change Bonus
+         * @description Make the percent the user's bonus from its day on, and answer what
+         *     that did: the open period ends the day before, and the finished entries
+         *     dated from then whose bonus it changes are re-priced; a running timer
+         *     takes the new bonus when it stops. 409 for a day on or before the latest
+         *     period's start, and for the percent the bonus already is. With a request
+         *     id, a repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["change_bonus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bonus/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bonus Preview
+         * @description What the bonus from its day would re-price, as the Bonus drawer tells
+         *     it before saving: the periods before and after, and the finished entries
+         *     re-priced with their bonus before and after, per currency. Refused as a
+         *     save would be. Nothing changes.
+         */
+        post: operations["bonus_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bonus/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Bonus
+         * @description Remove the bonus change on its day, and answer what that did: the
+         *     period before it takes its days, the entries dated there re-priced. 409
+         *     for the first period, which has no earlier bonus, and for a day no period
+         *     starts on. With a request id, a repeat within 24 hours gets the first
+         *     answer and changes nothing.
+         */
+        post: operations["remove_bonus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers": {
         parameters: {
             query?: never;
@@ -980,6 +1057,135 @@ export interface components {
             detail: string;
         };
         /**
+         * Bonus
+         * @description The user's bonus and its history (GET /api/bonus).
+         */
+        Bonus: {
+            /** @description The period that covers today on the user's calendar, the bonus a timer started today takes; null when none does (no bonus yet, the last period has ended, or the first starts later) */
+            current: components["schemas"]["CurrentBonus"] | null;
+            /**
+             * Periods
+             * @description Every period, newest first: one starting after today comes before today's
+             */
+            periods: components["schemas"]["BonusPeriod"][];
+        };
+        /**
+         * BonusAmount
+         * @description The re-priced entries' bonus in one currency: money is never totalled
+         *     across currencies.
+         */
+        BonusAmount: {
+            /**
+             * After
+             * @description Their bonus after, to 2 decimals
+             */
+            after: number;
+            /**
+             * Before
+             * @description Their bonus before, to 2 decimals
+             */
+            before: number;
+            /**
+             * Currency
+             * @description ISO 4217 code: the entries' customers'
+             */
+            currency: string;
+            /**
+             * Entries
+             * @description The finished entries re-priced in it
+             */
+            entries: number;
+        };
+        /**
+         * BonusChange
+         * @description A bonus from a day on, back-dated or not: the finished entries dated from
+         *     then whose bonus it changes are re-priced from their own hourly rate.
+         */
+        BonusChange: {
+            /**
+             * Percent
+             * @description The new bonus, in percent
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)
+             */
+            valid_from: string;
+        };
+        /**
+         * BonusPeriod
+         * @description A period of the user's bonus. A day outside every period has none.
+         */
+        BonusPeriod: {
+            /**
+             * Percent
+             * @description The bonus in percent of what the user bills, to 2 decimals
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+            /**
+             * Valid To
+             * @description Its last day; null while it is in force
+             */
+            valid_to: string | null;
+        };
+        /**
+         * BonusPlan
+         * @description What a bonus change re-prices: the preview's answer (POST
+         *     /api/bonus/preview, nothing changed), or what a change (POST /api/bonus)
+         *     or a removal (POST /api/bonus/remove) did.
+         */
+        BonusPlan: {
+            /**
+             * After
+             * @description The bonus periods after, newest first
+             */
+            after: components["schemas"]["BonusPeriod"][];
+            /**
+             * Amounts
+             * @description The re-priced entries' bonus before and after, per currency, in currency order; empty when none is re-priced
+             */
+            amounts: components["schemas"]["BonusAmount"][];
+            /**
+             * Before
+             * @description The bonus periods before, newest first
+             */
+            before: components["schemas"]["BonusPeriod"][];
+            /**
+             * Entries
+             * @description The finished time entries re-priced: those dated where the bonus changes. A running timer takes the new bonus and is priced at it when it stops
+             */
+            entries: number;
+            /**
+             * First Day
+             * @description The first re-priced entry's date
+             */
+            first_day: string | null;
+            /**
+             * Last Day
+             * @description The last re-priced entry's date
+             */
+            last_day: string | null;
+            /**
+             * Percent
+             * @description The bonus from valid_from on, in percent; for a removal the earlier period's, which takes the removed one's days
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+        };
+        /**
          * ConnectionResult
          * @description What Test connection found; nothing was saved.
          */
@@ -1030,6 +1236,24 @@ export interface components {
              * @enum {string}
              */
             type: "devops" | "jira" | "demo";
+        };
+        /**
+         * CurrentBonus
+         * @description The user's bonus today: the period that covers today on their calendar,
+         *     the bonus a timer started today takes.
+         */
+        CurrentBonus: {
+            /**
+             * Percent
+             * @description In percent, to 2 decimals
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description The day it started
+             */
+            valid_from: string;
         };
         /**
          * CustomerDetails
@@ -1497,6 +1721,24 @@ export interface components {
             wage: number;
         };
         /**
+         * RemoveBonus
+         * @description Remove a bonus change (POST /api/bonus/remove): the period before it
+         *     takes its days, its entries re-priced.
+         */
+        RemoveBonus: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description The first day of the period to remove: not the first period's, which has no earlier bonus
+             */
+            valid_from: string;
+        };
+        /**
          * RemoveRate
          * @description Remove a rate change (POST /api/customers/{id}/rates/remove): the
          *     earlier period's rate applies from its day, its entries re-priced.
@@ -1566,6 +1808,28 @@ export interface components {
         RunningTimers: {
             /** Timers */
             timers: components["schemas"]["RunningTimer"][];
+        };
+        /**
+         * SaveBonus
+         * @description Change the bonus (POST /api/bonus): the open period ends the day before.
+         */
+        SaveBonus: {
+            /**
+             * Percent
+             * @description The new bonus, in percent
+             */
+            percent: number;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)
+             */
+            valid_from: string;
         };
         /**
          * SaveOrder
@@ -2206,6 +2470,184 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bonus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    change_bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveBonus"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A date on or before the latest period's start, or the percent the bonus already is */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a percent outside 0 to 100, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bonus_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BonusChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A date on or before the latest period's start, or the percent the bonus already is */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a percent outside 0 to 100, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveBonus"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The first period, or a day no period starts on */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     customers: {
         parameters: {
             query?: never;
