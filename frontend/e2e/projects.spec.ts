@@ -4,13 +4,19 @@
  * "Update project" in a row's ⋮ menu, each opening the form in the drawer
  * from the right. It adds a project with its default work item, renames one,
  * clears its work item, and refuses a name the customer has before saving.
- * At phone width the drawer covers the screen.
+ * Adding the name of a disabled project enables it again (ticket 13). At phone
+ * width the drawer covers the screen.
+ *
+ * Closing the drawer (decision 30, C15): with nothing changed, Esc and a click
+ * beside it close it at once; with a change, both ask "Discard your changes?"
+ * in the footer first.
  *
  * The specs share one seeded database: these add projects of their own (on
  * Tallbacka Bygg, the customer without a colour) and change only those, so
- * the seeded ones stay as the other specs expect them.
+ * the seeded ones stay as the other specs expect them. The one seeded project
+ * enabled here, Acme Analytics' Training, is disabled again through the API.
  */
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
 import { noUpdateBadge, timeView } from "./global-setup";
 
@@ -169,6 +175,96 @@ test("a name the customer has is refused before saving", async ({ page, request 
   await expect(drawer).toBeHidden();
   const websites = [...(await projects(request, CUSTOMER)).keys()].filter((n) => n === "Website");
   expect(websites).toHaveLength(1);
+});
+
+test("adding a disabled project's name enables it again", async ({ page, request }) => {
+  // The seed's disabled project (scripts/seed_demo.py): off the card, but listed.
+  const customer = "Acme Analytics";
+  expect((await projects(request, customer)).get("Training")).toMatchObject({ enabled: false });
+  await openTimeTracker(page);
+  await expect(projectRow(page, customer, "Training")).toHaveCount(0);
+
+  try {
+    await card(page, customer).getByRole("button", { name: "Add project" }).click();
+    const drawer = page.getByRole("dialog", { name: "Add project" });
+    await drawer.getByRole("textbox", { name: "Name" }).fill("Training");
+
+    await expect(drawer).toContainText(
+      "Training was disabled. Saving enables it again, with its time as it was.",
+    );
+    const save = drawer.getByRole("button", { name: "Enable again" });
+    await expect(save).toBeEnabled();
+    await expect(drawer.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+    await save.click();
+
+    await expect(notification(page, "Training enabled again")).toBeVisible();
+    await expect(drawer).toBeHidden();
+    await expect(projectRow(page, customer, "Training")).toBeVisible();
+    expect((await projects(request, customer)).get("Training")).toMatchObject({ enabled: true });
+  } finally {
+    // Disabled again, as seeded, for the other specs.
+    const training = (await projects(request, customer)).get("Training");
+    if (training?.enabled) {
+      const response = await request.post(`/api/projects/${training.id}/disable`, { data: {} });
+      expect(response.ok()).toBe(true);
+    }
+  }
+});
+
+/** A click on the dimmed page beside the drawer: halfway between the page's left edge and it. */
+async function clickBeside(page: Page, drawer: Locator) {
+  const box = await drawer.boundingBox();
+  if (!box) throw new Error("The drawer is not shown");
+  await page.mouse.click(box.x / 2, box.y + box.height / 2);
+}
+
+test("with nothing typed, Esc and a click beside the drawer close it", async ({ page }) => {
+  await openTimeTracker(page);
+  const addProject = card(page, CUSTOMER).getByRole("button", { name: "Add project" });
+  const drawer = page.getByRole("dialog", { name: "Add project" });
+
+  await addProject.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+
+  await addProject.click();
+  await expect(drawer).toBeVisible();
+  await clickBeside(page, drawer);
+  await expect(drawer).toBeHidden();
+});
+
+test("with a change typed, Esc and a click beside the drawer ask first", async ({
+  page,
+  request,
+}) => {
+  await openTimeTracker(page);
+  await card(page, CUSTOMER).getByRole("button", { name: "Add project" }).click();
+  const drawer = page.getByRole("dialog", { name: "Add project" });
+  const name = drawer.getByRole("textbox", { name: "Name" });
+  const question = drawer.getByRole("alertdialog", { name: "Discard your changes?" });
+  const cancel = drawer.getByRole("button", { name: "Cancel" });
+  await name.fill("Facade survey");
+
+  // Esc: the question in the footer, in place of its buttons.
+  await page.keyboard.press("Escape");
+  await expect(question).toBeVisible();
+  await expect(cancel).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+  // Keep editing: the form as it was, the name still typed.
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(name).toHaveValue("Facade survey");
+  await expect(cancel).toBeVisible();
+
+  // A click beside it asks the same; Discard closes it without adding.
+  await clickBeside(page, drawer);
+  await expect(question).toBeVisible();
+  await expect(cancel).toHaveCount(0);
+  await question.getByRole("button", { name: "Discard" }).click();
+  await expect(drawer).toBeHidden();
+  expect((await projects(request, CUSTOMER)).has("Facade survey")).toBe(false);
 });
 
 test("the drawer covers the screen at phone width", async ({ page }) => {

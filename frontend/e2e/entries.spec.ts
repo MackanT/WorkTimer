@@ -9,26 +9,37 @@
  *
  * Start from past time (ticket 07): the row's ⋮ menu opens its form at now on
  * the user's clock; started an hour ago, the row is ticked and the rail's
- * timer shows the hour it has run; while it runs the form refuses another.
+ * timer shows the hour it has run; while it runs the form refuses another. A
+ * time more than 2 minutes ahead is refused before sending, one a minute
+ * ahead is not (ticket 13).
  *
  * Manage entries (ticket 08): the row's ⋮ menu lists the project's finished
  * entries this week (the seed's on Solberga Energi's Dashboards); an entry is
  * edited to times of its own and deleted in its row, and the list's total and
- * the card's hours follow each change. The list fits a phone.
+ * the card's hours follow each change. The seed's entry across midnight shows
+ * both of its days (ticket 13). The list fits a phone.
  *
  * The specs share one seeded database: the entries added here are on
  * Solberga Energi's Admin and Demo Webshop's Checkout, and those edited and
  * deleted on Solberga Energi's Dashboards, whose hours the other specs compare
- * only before and after their own changes. The timer started here is
+ * only before and after their own changes. The timers started here are
  * discarded again.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
-import { discardRunningTimers, noUpdateBadge, projectId, timeView } from "./global-setup";
+import { rangeLabel } from "../src/time/format";
+import {
+  discardRunningTimers,
+  noUpdateBadge,
+  projectId,
+  runningTimers,
+  timeView,
+} from "./global-setup";
 
 type TimeEntry = components["schemas"]["TimeEntry"];
 
-const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
 
 test.beforeEach(async ({ page }) => {
   await noUpdateBadge(page);
@@ -284,6 +295,53 @@ test("Start from past time starts the timer an hour ago, and the rail shows its 
   }
 });
 
+test("Start from past time refuses a start over 2 minutes ahead, not a minute ahead", async ({
+  page,
+  request,
+}) => {
+  await discardRunningTimers(request);
+  try {
+    await openTimeTracker(page);
+    const drawer = await openPastStartForm(page, "Solberga Energi", "Admin");
+    const date = drawer.getByLabel("Date", { exact: true });
+    const time = drawer.getByLabel("Time", { exact: true });
+    const start = drawer.getByRole("button", { name: "Start", exact: true });
+    // The user's zone is known once the form shows now there.
+    await expect(date).toHaveValue((await userClock(request, new Date())).day);
+
+    // Five minutes ahead, in whole minutes over four: refused, and why.
+    const ahead = await userClock(request, new Date(Date.now() + 5 * MINUTE_MS));
+    await date.fill(ahead.day);
+    await time.fill(ahead.time);
+    await expect(drawer.getByRole("alert")).toHaveText(
+      "That is in the future. Pick a time up to now.",
+    );
+    await expect(start).toBeDisabled();
+
+    // A minute ahead, in whole minutes under one: within the 2 minutes, here and on the server.
+    const soon = await userClock(request, new Date(Date.now() + MINUTE_MS));
+    await date.fill(soon.day);
+    await time.fill(soon.time);
+    await expect(drawer.getByRole("alert")).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    const sent = page.waitForRequest("**/api/timers/start");
+    await start.click();
+
+    expect((await sent).postDataJSON()).toMatchObject({ start_time: `${soon.day}T${soon.time}` });
+    await expect(notification(page, `Timer started on Admin from ${soon.time}`)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    await expect(
+      projectRow(page, "Solberga Energi", "Admin").getByRole("checkbox", {
+        name: "Timer running: Admin",
+      }),
+    ).toBeChecked();
+  } finally {
+    await discardRunningTimers(request);
+  }
+  // None left running for the other tests.
+  expect(await runningTimers(request)).toEqual([]);
+});
+
 /**
  * A project's row on the card behind an open drawer: the drawer is modal, so
  * the page behind it is hidden from the accessibility tree meanwhile.
@@ -414,6 +472,73 @@ test("Manage entries edits an entry and deletes one, and the card's hours follow
   await list.getByRole("button", { name: "Close" }).click();
   await expect(list).toBeHidden();
   await expect(card).toContainText(`${afterDelete.toFixed(2)} h`);
+});
+
+/** Days from a `YYYY-MM-DD` day, as one. */
+function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** A day as the list shows it: "Wed 16 Dec", with its year when that is not `thisYear`. */
+function dayShown(day: string, thisYear: string): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    })
+      .formatToParts(new Date(`${day}T00:00:00Z`))
+      .map((part) => [part.type, part.value]),
+  );
+  const shown = `${parts.weekday} ${parts.day} ${parts.month}`;
+  return day.startsWith(thisYear) ? shown : `${shown} ${day.slice(0, 4)}`;
+}
+
+test("Manage entries shows the entry across midnight with both its days", async ({
+  page,
+  request,
+}) => {
+  // The seed's (scripts/seed_demo.py, MIDNIGHT): from 22:30 on a weekday at
+  // least two days ago to 00:45 the next day, on the day it starts.
+  const dashboards = await projectId(request, "Solberga Energi", "Dashboards");
+  const thisDay = await today(request);
+  const response = await request.get(`/api/projects/${dashboards}/entries`, {
+    params: { start: addDays(thisDay, -10), end: thisDay },
+  });
+  expect(response.ok()).toBe(true);
+  const { entries } = (await response.json()) as { entries: TimeEntry[] };
+  const entry = entries.find((e) => e.comment === "Evening release")!;
+  expect(entry).toBeDefined();
+  const day = entry.start_local.slice(0, 10);
+  const nextDay = addDays(day, 1);
+  expect(entry.start_local.slice(11, 16)).toBe("22:30");
+  expect(entry.end_local.slice(0, 16)).toBe(`${nextDay} 00:45`);
+
+  // A custom range of that one day.
+  const range = { start: day, end: day };
+  await openTimeTracker(page);
+  const dateRange = page.getByRole("button", { name: /^Date range:/ });
+  await dateRange.click();
+  await page.getByLabel("From").fill(day);
+  await page.getByLabel("To").fill(day);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tab", { name: "Custom" })).toHaveAttribute("aria-selected", "true");
+  await expect(dateRange).toHaveAccessibleName(`Date range: ${rangeLabel(range)}`);
+
+  const drawer = await openEntriesList(page, "Solberga Energi", "Dashboards");
+  await expect(drawer).toContainText(`Dashboards – Solberga Energi · ${rangeLabel(range)}`);
+  const row = drawer.getByRole("listitem").filter({ hasText: "Evening release" });
+  await expect(row).toHaveCount(1);
+  // Its start's day, then the end with its own day.
+  const thisYear = thisDay.slice(0, 4);
+  await expect(row).toContainText(dayShown(day, thisYear));
+  await expect(row).toContainText(`22:30 → ${dayShown(nextDay, thisYear)} 00:45`);
+  await expect(row).toContainText("2.25 h");
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await expect(drawer).toBeHidden();
 });
 
 test("Manage entries fits a phone", async ({ page }) => {
