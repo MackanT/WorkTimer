@@ -4,8 +4,9 @@
  * name, from /api/me), never this browser's own. One copy for the forms and
  * the stop dialog (ticket 07): the day and time at an instant there, the
  * instant a day and a time there stand for, as the server reads them (an end
- * time read after its start, build 3's decision 45), today there, and how far
- * ahead of now a time may be.
+ * time read after its start, build 3's decision 45, and a start typed from a
+ * past time read at now, decision 47), today there, and how far ahead of now a
+ * time may be.
  */
 
 export const MINUTE_MS = 60_000;
@@ -14,7 +15,8 @@ export const DAY_MS = 24 * HOUR_MS;
 
 /**
  * How far ahead of now a time picked on the user's clock may be: the
- * server's 2 minutes for a start (spec B6, decision 34).
+ * server's 2 minutes for a start (spec B6, decision 34; src/clock.py's
+ * AHEAD_LIMIT).
  */
 export const AHEAD_MS = 2 * MINUTE_MS;
 
@@ -114,6 +116,23 @@ export function endInstantOf(wall: WallClock, zone: string, start: number): numb
   const second = utc - offsetAt(utc + DAY_MS, zone); // with the offset after a change
   const repeated = second > first && second + offsetAt(second, zone) === utc;
   return repeated && second >= start ? second : first;
+}
+
+/**
+ * The instant (ms) a typed start stands for, read at `now` (ms), as the server
+ * reads it (decision 47; src/clock.py's start_instant): in the hour the autumn
+ * change repeats, its second pass, the later of its two times, when that is
+ * not more than AHEAD_MS ahead of `now`; else instantOf's first pass. Any
+ * other time reads as instantOf reads it. The caller refuses a start the rule
+ * still puts more than AHEAD_MS ahead. NaN for a day or time not complete.
+ */
+export function startInstantOf(wall: WallClock, zone: string, now: number): number {
+  const first = instantOf(wall, zone);
+  if (Number.isNaN(first)) return NaN;
+  const utc = asUtc(wall);
+  const second = utc - offsetAt(utc + DAY_MS, zone); // with the offset after a change
+  const repeated = second > first && second + offsetAt(second, zone) === utc;
+  return repeated && !isTooFarAhead(second, now) ? second : first;
 }
 
 /** The 2-minute check: `instant` is more than AHEAD_MS after `now` (both ms). */

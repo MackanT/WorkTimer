@@ -147,6 +147,59 @@ def test_the_end_is_naive_and_the_start_aware():
         clock.end_instant(datetime(2026, 10, 25, 2, 30), STOCKHOLM, datetime(2026, 10, 25, 2, 45))
 
 
+# ── a typed start in the repeated autumn hour (decision 47) ─────────────────
+
+
+@pytest.mark.parametrize("now, moment, ago", [
+    # Now 02:40 in the second pass: 02:30's second pass was 10 minutes ago.
+    (_utc(1, 40), _utc(1, 30), timedelta(minutes=10)),
+    # Now 02:29 in the second pass: its second pass is 1 minute ahead, within the limit.
+    (_utc(1, 29), _utc(1, 30), timedelta(minutes=-1)),
+    # Now 02:50 in the first pass: the second pass would be 40 minutes ahead.
+    (_utc(0, 50), _utc(0, 30), timedelta(minutes=20)),
+], ids=["second pass, in the past", "second pass, a minute ahead", "first pass"])
+def test_a_typed_start_in_the_repeated_hour_is_the_later_pass_up_to_now(now, moment, ago):
+    read = clock.start_instant(datetime(2026, 10, 25, 2, 30), STOCKHOLM, now)
+
+    assert read == moment and read.utcoffset() == timedelta(0)
+    assert now - read == ago
+
+
+def test_a_typed_start_ahead_in_both_passes_is_the_first():
+    """Now 01:50, before the change (23:50 UTC): 02:30 is ahead either way,
+    so the first pass is answered and the caller refuses it."""
+    now = _utc(23, 50, date(2026, 10, 24))
+
+    read = clock.start_instant(datetime(2026, 10, 25, 2, 30), STOCKHOLM, now)
+
+    assert read == _utc(0, 30) and read - now > clock.AHEAD_LIMIT
+
+
+@pytest.mark.parametrize("start, now, moment", [
+    # An ordinary day: what the clock says, in winter time.
+    (datetime(2026, 3, 1, 10, 30), _utc(11, 0, date(2026, 3, 1)),
+     _utc(9, 30, date(2026, 3, 1))),
+    # A start ahead of now on an ordinary day is still ahead, for the caller to refuse.
+    (datetime(2026, 3, 1, 12, 30), _utc(11, 0, date(2026, 3, 1)),
+     _utc(11, 30, date(2026, 3, 1))),
+    # The spring change's skipped hour reads with the offset before it, as always.
+    (datetime(2026, 3, 29, 2, 30), _utc(3, 0, date(2026, 3, 29)),
+     _utc(1, 30, date(2026, 3, 29))),
+], ids=["ordinary", "ordinary, ahead", "skipped hour"])
+def test_any_other_start_is_read_as_today(start, now, moment):
+    assert clock.start_instant(start, STOCKHOLM, now) == moment
+    assert moment == start.replace(tzinfo=STOCKHOLM).astimezone(timezone.utc)  # fold 0
+
+
+def test_the_start_is_naive_and_now_aware():
+    assert clock.AHEAD_LIMIT == timedelta(minutes=2)
+    with pytest.raises(ValueError, match="naive"):
+        clock.start_instant(_utc(1, 30), STOCKHOLM, _utc(1, 40))
+    with pytest.raises(ValueError, match="aware"):
+        clock.start_instant(datetime(2026, 10, 25, 2, 30), STOCKHOLM,
+                            datetime(2026, 10, 25, 2, 40))
+
+
 @pytest.mark.postgres
 def test_starting_and_stopping_a_timer_read_the_clock(db, monkeypatch):
     """The data layer asks the clock for now in the user's zone

@@ -20,7 +20,7 @@ from ..core import AppCore
 from ..globals import _seconds_until_next
 from ..helpers import UI_STYLES, extract_devops_id
 from .. import helpers, tracker_options
-from ..pg_database import InvalidEntry, InvalidStop
+from ..pg_database import InvalidEntry, InvalidStart, InvalidStop
 
 from ..ui.elements import (
     datetime_input,
@@ -864,6 +864,9 @@ async def time_tracking_page():
                         cb.set_value(True)
                     await on_timer_started(customer_id, project_id)
                     core.event_bus.notify("Timer started!", type_="positive")
+                except InvalidStart as e:  # more than 2 minutes ahead (decision 48)
+                    ui.notify(str(e), type="warning")
+                    return  # the dialog stays open to fix the time
                 except Exception as e:
                     core.logger.error(f"Manual start failed: {e}")
                     core.event_bus.notify(f"Error starting timer: {e}", type_="negative")

@@ -9,6 +9,7 @@ import {
   isTooFarAhead,
   MINUTE_MS,
   offsetAt,
+  startInstantOf,
   todayIn,
   wallClockAt,
 } from "./clock";
@@ -160,6 +161,55 @@ describe("a typed end time, read after its start (decision 45)", () => {
   it("is NaN for a day or a time not complete", () => {
     expect(endInstantOf({ date: "2026-10-25", time: "" }, STOCKHOLM, NOW)).toBeNaN();
     expect(endInstantOf({ date: "", time: "02:30" }, STOCKHOLM, NOW)).toBeNaN();
+  });
+});
+
+// The same night: a typed start is the later of its two times up to 2 minutes ahead of now.
+describe("a typed start, read at now (decision 47)", () => {
+  const start = { date: "2026-10-25", time: "02:30" };
+
+  it("is the second pass of the repeated hour when that is in the past", () => {
+    const now = utc("2026-10-25T01:40:00"); // 02:40 winter time
+    const read = startInstantOf(start, STOCKHOLM, now);
+    expect(read).toBe(utc("2026-10-25T01:30:00"));
+    expect(now - read).toBe(10 * MINUTE_MS);
+  });
+
+  it("is the second pass when that is a minute ahead, within the limit", () => {
+    const now = utc("2026-10-25T01:29:00"); // 02:29 winter time
+    const read = startInstantOf(start, STOCKHOLM, now);
+    expect(read).toBe(utc("2026-10-25T01:30:00"));
+    expect(read - now).toBe(MINUTE_MS);
+  });
+
+  it("is the first pass when the second would be ahead", () => {
+    const now = utc("2026-10-25T00:50:00"); // 02:50 summer time
+    const read = startInstantOf(start, STOCKHOLM, now);
+    expect(read).toBe(utc("2026-10-25T00:30:00"));
+    expect(now - read).toBe(20 * MINUTE_MS);
+  });
+
+  it("is the first pass when both are ahead, for the caller to refuse", () => {
+    const now = utc("2026-10-24T23:50:00"); // 01:50 summer time, before the change
+    const read = startInstantOf(start, STOCKHOLM, now);
+    expect(read).toBe(utc("2026-10-25T00:30:00"));
+    expect(isTooFarAhead(read, now)).toBe(true);
+  });
+
+  it("is instantOf's on any other day, also ahead of now and in the skipped hour", () => {
+    const ordinary = { date: "2026-03-01", time: "12:30" };
+    expect(startInstantOf(ordinary, STOCKHOLM, NOW + HOUR_MS)).toBe(NOW);
+    expect(startInstantOf(ordinary, STOCKHOLM, NOW - HOUR_MS)).toBe(NOW); // ahead: refused
+    expect(startInstantOf(ordinary, AUCKLAND, NOW)).toBe(instantOf(ordinary, AUCKLAND));
+    const skipped = { date: "2026-03-29", time: "02:30" };
+    expect(startInstantOf(skipped, STOCKHOLM, utc("2026-03-29T03:00:00"))).toBe(
+      instantOf(skipped, STOCKHOLM),
+    );
+  });
+
+  it("is NaN for a day or a time not complete", () => {
+    expect(startInstantOf({ date: "2026-10-25", time: "" }, STOCKHOLM, NOW)).toBeNaN();
+    expect(startInstantOf({ date: "", time: "02:30" }, STOCKHOLM, NOW)).toBeNaN();
   });
 });
 

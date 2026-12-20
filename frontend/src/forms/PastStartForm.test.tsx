@@ -282,6 +282,51 @@ describe("Start from past time", () => {
     expect(form.problem()).toHaveTextContent(IN_THE_FUTURE_TEXT);
   });
 
+  // Sunday 25 October 2026 in Stockholm: 02:00–02:59 happens twice, first in summer
+  // time (00:00–00:59 UTC), then in winter time (01:00–01:59 UTC). A typed start is the
+  // later of its two times up to 2 minutes ahead of now, as the server reads it (decision 47).
+  it.each([
+    { now: "2026-10-25T01:40:00Z", shown: "02:40", pass: "second", reading: "10 minutes ago" },
+    { now: "2026-10-25T01:29:00Z", shown: "02:29", pass: "second", reading: "a minute ahead" },
+    { now: "2026-10-25T00:50:00Z", shown: "02:50", pass: "first", reading: "20 minutes ago" },
+  ])(
+    "starts from 02:30 typed at $shown in the $pass pass of the autumn hour ($reading)",
+    async ({ now, shown }) => {
+      vi.setSystemTime(new Date(now));
+      const user = setup();
+      mockApi();
+      const form = await renderForm();
+      await ready(form, shown);
+      expect(form.date().value).toBe("2026-10-25");
+
+      fireEvent.change(form.time(), { target: { value: "02:30" } });
+      expect(form.problem()).toBeNull();
+      await user.click(form.button("Start"));
+
+      await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+      // The wall time, as today: the server reads it the same way.
+      expect(posts).toEqual([expect.objectContaining({ start_time: "2026-10-25T02:30" })]);
+      expect(notifications).toEqual([
+        { text: "Timer started on Checkout from 02:30", intent: "success", sticky: false },
+      ]);
+    },
+  );
+
+  it("refuses 02:30 typed before the autumn change, ahead in both passes", async () => {
+    vi.setSystemTime(new Date("2026-10-24T23:50:00Z")); // 01:50, summer time
+    mockApi();
+    const form = await renderForm();
+    await ready(form, "01:50");
+
+    fireEvent.change(form.date(), { target: { value: "2026-10-25" } });
+    fireEvent.change(form.time(), { target: { value: "02:30" } });
+
+    expect(form.problem()).toHaveTextContent(IN_THE_FUTURE_TEXT);
+    expect(form.button("Start")).toBeDisabled();
+    fireEvent.submit(form.drawer.querySelector("form")!);
+    expect(posts).toEqual([]);
+  });
+
   it("asks for both a date and a time", async () => {
     mockApi();
     const form = await renderForm();

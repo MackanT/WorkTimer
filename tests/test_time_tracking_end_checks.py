@@ -18,6 +18,7 @@ that logger's ERRORs itself.
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -142,7 +143,9 @@ def _menu_item(user: User, text: str, project: str):
 async def test_the_stop_dialog_warns_of_a_stop_before_the_start_and_stays_open(
         user: User, data):
     cid, pid = _add_project(data, "Stop AB", "Night")
-    data.insert_timer_start_row(cid, pid, "2026-10-25 02:45")  # the first pass: 00:45 UTC
+    # Started in the first pass: 00:45 UTC. (A typed 02:45 is the later pass up
+    # to now, decision 47: the second, by now.)
+    data.start_timer(pid, datetime(2026, 10, 25, 0, 45, tzinfo=timezone.utc))
     core, errors = await _open_time(user)
 
     with user.client:  # the command palette's stop, on the Time page

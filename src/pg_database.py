@@ -384,6 +384,11 @@ class InvalidStop(ValueError):
     (decision 46)."""
 
 
+class InvalidStart(ValueError):
+    """NiceGUI's insert_timer_start_row refused the typed start: more than 2
+    minutes ahead of now, with the API's message (decision 48)."""
+
+
 class InvalidEntry(ValueError):
     """add_time_entry or edit_finished_entry refused the entry's times: an
     end before its start. NiceGUI's insert_manual_time_row and
@@ -446,6 +451,9 @@ class InvalidTracker(ValueError):
 
 
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
+START_IN_THE_FUTURE = "The start is in the future"
+"""A start from past time more than 2 minutes ahead of now: the API's 422
+(src/api/routes_timers.py) and NiceGUI's InvalidStart (decision 48)."""
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 END_BEFORE_START = "The end is before the start"
 ENTRY_TIMER_RUNS = "The entry's timer is still running. Stop it first."
@@ -907,6 +915,9 @@ class PgDatabase:
 
     def _start(self, conn, key_project: int, start: datetime, tz: ZoneInfo,
                git_id=None, comment=None) -> int:
+        """A new entry started at `start`, naive on the clock of `tz`, with
+        the snapshots of its day; its key. Its fold is kept: the second pass
+        of the autumn's repeated hour is stored as that moment."""
         wage, bonus = self._snapshots(conn, key_project, start.date())
         return self._one(
             conn,
@@ -977,9 +988,21 @@ class PgDatabase:
                 + (f" (re-assigned to {new_project_id})" if moving else ""))
 
     def insert_timer_start_row(self, customer_id: int, project_id: int, start_time: str):
-        """Start a timer at an explicit (local) time instead of now."""
+        """Start a timer at an explicit (local) time instead of now: NiceGUI's
+        Start from past time. The typed start is read at now
+        (clock.start_instant: in the autumn's repeated hour, the second pass
+        when that is not more than 2 minutes ahead of now, decision 47), as
+        the API's start reads it. InvalidStart(START_IN_THE_FUTURE) for a
+        start more than 2 minutes ahead of now (the API's limit, decision
+        48), and nothing is written."""
         with self._tx() as conn:
-            self._start(conn, project_id, _parse_local(start_time), self._timezone(conn))
+            tz = self._timezone(conn)
+            now = clock.now_utc()
+            started = clock.start_instant(_parse_local(start_time), tz, now)
+            if started - now > clock.AHEAD_LIMIT:
+                raise InvalidStart(START_IN_THE_FUTURE)
+            # Naive on the user's clock, its fold kept: _start reads it in tz.
+            self._start(conn, project_id, started.astimezone(tz).replace(tzinfo=None), tz)
 
     def start_timer(self, project_id: int, started_at: datetime | None = None
                     ) -> RunningTimerRow:

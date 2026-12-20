@@ -21,12 +21,17 @@ Call as ``clock.now_local(zone)`` (module attribute), so tests can freeze time
 by patching one name.
 """
 
-from datetime import date, datetime, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 # A new user's zone — the users.timezone column's default (migration 0001).
 DEFAULT_ZONE = "Europe/Stockholm"
+
+AHEAD_LIMIT = timedelta(minutes=2)
+"""How far ahead of now a time may be: a device's clock (spec B6) and a start
+from past time (decision 34), in the API (DEVICE_CLOCK_AHEAD) and NiceGUI
+(decision 48) alike; the front end's AHEAD_MS (frontend/src/time/clock.ts)."""
 
 # The IANA regions a user picks a zone from; the old aliases outside them
 # (US/Eastern, Etc/GMT+5, EST5EDT, …) are left out of the list.
@@ -81,6 +86,27 @@ def end_instant(end: datetime, zone: tzinfo, start: datetime) -> datetime:
     first = end.replace(tzinfo=zone, fold=0).astimezone(timezone.utc)
     second = end.replace(tzinfo=zone, fold=1).astimezone(timezone.utc)
     if first < start and second > first and second >= start:
+        return second
+    return first
+
+
+def start_instant(start: datetime, zone: tzinfo, now: datetime) -> datetime:
+    """The moment a typed start stands for (decision 47): `start`, naive on
+    the clock of `zone` (the user's), read at `now`, an aware moment. On the
+    night the clocks go back, a time in the repeated hour is its second pass
+    (fold 1), the later of its two, when that is not more than AHEAD_LIMIT
+    ahead of `now`; else its first (fold 0). Any other time reads as it
+    always has: the first pass, and in the hour the spring change skips,
+    with the offset before the change. The caller refuses a start the rule
+    still puts more than AHEAD_LIMIT ahead of `now`. Returned in UTC, as
+    end_instant's. A typed end is read by end_instant, after its start."""
+    if start.tzinfo is not None:
+        raise ValueError("start is a naive time on the user's clock")
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    first = start.replace(tzinfo=zone, fold=0).astimezone(timezone.utc)
+    second = start.replace(tzinfo=zone, fold=1).astimezone(timezone.utc)
+    if second > first and second - now <= AHEAD_LIMIT:
         return second
     return first
 

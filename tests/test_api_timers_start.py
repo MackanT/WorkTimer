@@ -304,6 +304,61 @@ def test_a_start_time_ahead_of_now(client, app_db, tmp_path, frozen, ahead, stat
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("now, started, ago", [
+    # Now 02:40 in the second pass (01:40 UTC): 02:30's second pass, 10 minutes ago.
+    (datetime(2026, 10, 25, 1, 40, tzinfo=timezone.utc),
+     datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc), timedelta(minutes=10)),
+    # Now 02:29 in the second pass: its second pass, 1 minute ahead (within the limit).
+    (datetime(2026, 10, 25, 1, 29, tzinfo=timezone.utc),
+     datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc), timedelta(minutes=-1)),
+    # Now 02:50 in the first pass (00:50 UTC): the second pass would be ahead.
+    (datetime(2026, 10, 25, 0, 50, tzinfo=timezone.utc),
+     datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc), timedelta(minutes=20)),
+], ids=["second pass, in the past", "second pass, a minute ahead", "first pass"])
+def test_a_start_time_in_the_repeated_autumn_hour_is_the_later_pass_up_to_now(
+        client, app_db, tmp_path, monkeypatch, now, started, ago):
+    """Sunday 25 October 2026 in Stockholm: 02:00–02:59 happens twice, first
+    in summer time (00:00–00:59 UTC), then in winter time (01:00–01:59 UTC).
+    A start of 02:30 is the later of its two times up to 2 minutes ahead of
+    now (decision 47)."""
+    monkeypatch.setattr(clock, "now_in", lambda tz: now.astimezone(tz).replace(tzinfo=None))
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-10-25T02:30"})
+
+    assert response.status_code == 201, response.text
+    timer = response.json()
+    assert (timer["start_local"], timer["start_epoch"]) == ("2026-10-25 02:30:00",
+                                                            started.timestamp())
+    assert now - datetime.fromtimestamp(timer["start_epoch"], timezone.utc) == ago
+    stored = db.fetch_query("select started_at, fk_date from time_entries "
+                            "where fk_project = %s", (build,)).iloc[0]
+    assert (stored.started_at, stored.fk_date) == (started, 20261025)
+
+
+@pytest.mark.postgres
+def test_a_start_time_ahead_in_both_passes_of_the_autumn_hour_is_refused(client, app_db,
+                                                                         tmp_path, monkeypatch):
+    """Now 01:50 before the change (23:50 UTC): 02:30 is 40 minutes ahead
+    even in its first pass."""
+    now = datetime(2026, 10, 24, 23, 50, tzinfo=timezone.utc)
+    monkeypatch.setattr(clock, "now_in", lambda tz: now.astimezone(tz).replace(tzinfo=None))
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, build = _ids(db, "Acme", "Build")
+
+    response = client.post("/api/timers/start", json={
+        "project_id": build, "start_time": "2026-10-25T02:30"})
+
+    assert (response.status_code, response.json()) == (
+        422, {"detail": routes_timers.START_IN_THE_FUTURE})
+    assert _entries(db, build) == 0
+
+
+@pytest.mark.postgres
 def test_a_start_from_past_time_while_the_timer_runs_is_a_conflict(client, app_db, tmp_path,
                                                                   frozen):
     db = _data_layer(1, tmp_path)
