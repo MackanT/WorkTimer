@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from .. import api, clock
+from .. import clock
 
 from nicegui import app, context, ui
 from . import (
@@ -14,7 +14,6 @@ from . import (
     info_page,
     settings_page,
 )
-from .add_data import entity_sections
 from ..auth import AuthError
 from ..config import long_timer_hours
 from ..core.app import AppCore
@@ -162,51 +161,6 @@ TIMER_CHECK_SECONDS = 60
 TIMER_WARNED_PREF = "timer_warnings_shown"
 
 
-# ── Data Input from the new front end (spec next-ui-build-1, B11) ───────────
-# Its Data Input items link here as /time?open=<entity> (config_ui.yml's
-# add_data_page keys: customer, project, bonus, tracker), and the shell opens
-# that entity's dialog once on load — only with the switch on, so live is
-# unchanged.
-
-OPEN_PARAM = "open"
-# The nav item whose menu opens the entity dialogs (src/core/app.py).
-DATA_INPUT_PATH = "/add_data"
-
-
-def _data_input_handler(core, entity: str | None):
-    """The nav's Data Input menu entry for `entity` — what clicking it runs,
-    opening the dialog in the menu's own host — or None: the switch off, an
-    unknown entity, or no such menu."""
-    if not api.enabled() or not entity:
-        return None
-    section = entity_sections(core).get(entity)
-    if section is None:
-        return None
-    # The entry's label, as src/core/app.py builds the menu from the sections.
-    label = section.get("meta", {}).get("friendly_name", entity.capitalize())
-    entries = core.nav_bar.menu_providers.get(DATA_INPUT_PATH) or []
-    return next((handler for text, _, handler in entries if text == label), None)
-
-
-def _open_requested_dialog(core, client) -> None:
-    """Open the Data Input dialog `?open=` names, once the browser is
-    connected (as a click on the menu would), once per tab."""
-    request = client.request
-    handler = _data_input_handler(
-        core, request.query_params.get(OPEN_PARAM) if request is not None else None)
-    if handler is None:
-        return
-    opened = []  # connect handlers run on reconnects too
-
-    async def _open():
-        if opened:
-            return
-        opened.append(True)
-        await handler()
-
-    client.on_connect(_open)
-
-
 def _render_signed_out() -> None:
     with ui.column().classes("w-full items-center justify-center").style("height: 80vh;"):
         ui.icon("lock", size="xl").classes("text-grey-6")
@@ -227,7 +181,6 @@ async def _setup_spa_shell() -> bool:
         return False
     core.nav_bar.render()
     setup_command_palette(core)  # global Ctrl+K — one dialog + binding per client
-    _open_requested_dialog(core, context.client)  # /time?open=customer
 
     # Register timer indicator — once per client
     if not app.storage.client.get("timer_indicator_registered", False):
