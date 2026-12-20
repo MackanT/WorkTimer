@@ -4,7 +4,7 @@ React 19, TypeScript, Vite, Fluent UI v9, TanStack Query and react-router, over 
 `/api` in the same FastAPI app. The pages move here one at a time and are tried at `/next/...`
 while NiceGUI keeps serving the rest. The app serves `/api` and `/next` only with the switch on,
 `WORKTIMER_NEXT_UI=1`; without it neither exists. The owner's specs (`new-frontend/decisions.md`,
-`next-ui-build-1/spec.md`) hold the decisions.
+`next-ui-build-<n>/spec.md`) hold the decisions.
 
 Node 22 (`.nvmrc`) and npm, with the committed `package-lock.json`.
 
@@ -47,6 +47,33 @@ cd frontend && npm run gen:api     # openapi.json → src/api/schema.d.ts
 body the API doesn't have is a type error. An error answer becomes an `ApiError` whose message is
 fit for a notification.
 
+## The forms
+
+The Time Tracker's forms live in `src/forms/`, one per item, Add and Update sharing one:
+`ProjectForm`, `CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time
+entry, and Edit from Manage entries), `PastStartForm` (Start from past time) and `EntriesList`
+(Manage entries).
+
+- **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
+  for the customer form and Manage entries, full screen on a phone, the page dimmed and not
+  clickable behind it. Each form draws its own: a header (title, a sub-line with the customer's
+  dot, a back arrow when it was opened from another form), a body that scrolls and a footer with
+  the form's buttons. A question the form asks takes the footer's place, under an amber line, so
+  nothing stacks; closing with changes asks "Discard your changes?" there.
+- **The host**, `FormHost.tsx`, holds the one open form and the item it is for. It is a render
+  prop, `<FormHost>{(openForm) => …}</FormHost>` (the lint rule forbids exporting a hook from a
+  `.tsx`): `pages/TimePage.tsx` passes `openForm` down as `onOpenForm`. `openForm` takes
+  a `FormRequest` by kind (`openForm({ kind: "project", customer })`), and opening one form closes
+  any other; `{ back: true }` gives the new form a back arrow to the one it came from (Manage
+  entries' Edit and Add time entry).
+- **The menus**, `src/time/menus.tsx`: `ProjectMenu` and `CustomerMenu`, Fluent `Menu`s behind a
+  ⋮ button named "<name> menu", open forms through the host. Disable is no form but a small Fluent
+  `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+
+Each form saves with a request id (`request_id`), so a retry after a network error is counted
+once, and shows a refusal (409, 422) in the form, which stays open. Times go to the API as the
+user's clock reads them, and the defaults come from their zone (`/api/me`), never the browser's.
+
 ## Signed out
 
 On the server Cloudflare Access signs people in. When its session expires, an API call gets a
@@ -80,9 +107,21 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | Spec | What it covers |
 |---|---|
 | `shell.spec.ts` | The rail's collapse remembered, where each entry leads, Data Input's links, a 390 px phone: top bar, drawer, one column |
-| `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency |
+| `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency, each card's colour dot (none without a colour) |
 | `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
+| `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, the drawer at phone width |
+| `customers.spec.ts` | The Add customer card (colour, first rate), names that exist (refused, or Enable for a disabled one), Update customer (colour, tracker project, more tracker projects), Change rate's preview and the re-priced totals, ✕ on a rate change, the drawer at phone width |
+| `disable.spec.ts` | Disable project and customer: the confirmation, Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width |
+| `entries.spec.ts` | Add time entry (the card's hours follow, Store to tracker on the Demo tracker, an end before the start refused), Start from past time (an hour ago, the rail's time), Manage entries (edit, delete), the entry form and Manage entries at phone width |
+| `order.spec.ts` | Edit order: a card and a project moved and saved past a reload, Sort by use (60 days), Cancel, dragging with the keyboard and the mouse, the arrows at phone width with nothing to drag |
 | `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
+
+The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:
+six customers, one disabled (Norrby Media), and a disabled project on an enabled one (Acme
+Analytics' Training); a colour on every customer but Tallbacka Bygg; Granvik Logistik's rate in
+three periods; Data Platform as the Demo customer's more tracker projects; and, whatever the day,
+three finished entries this week on Solberga Energi's Dashboards and one there that crosses
+midnight, for Manage entries.
 
 The same made-up data, for trying the app by hand on a database of its own (refused when the
 database has time entries, users who signed in or customers; it is created and migrated when

@@ -116,11 +116,12 @@ with a bare `datetime.now()` fails there.
 ## The new front end: `/api` and `/next`
 
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
-  installs neither `/api` nor `/next` and the app is exactly 6.4.3's: everything new hangs on the
-  switch. On, NiceGUI's nav gains "Time Tracker (new)", and `/time?open=<entity>` opens that Data
-  Input dialog (the new shell's Data Input links). `.env.template` ships it commented out (own
-  installs copy that file): developers uncomment it in their `.env`. The test copy (`test-copy.sh`
-  writes it) and the e2e tests set it themselves, and it is unset on live until 7.0.0.
+  installs neither `/api` nor `/next`: everything new hangs on the switch, and only fixes in shared
+  code reach the NiceGUI pages. On, NiceGUI's nav gains "Time Tracker (new)", and
+  `/time?open=<entity>` opens that Data Input dialog (the new shell's Data Input links).
+  `.env.template` ships it commented out (own installs copy that file): developers uncomment it in
+  their `.env`. The test copy (`test-copy.sh` writes it) and the e2e tests set it themselves, and
+  it is unset on live until 7.0.0.
 - **`src/api/`** is a typed JSON API in the same FastAPI app, one `APIRouter` per area
   (`routes_*.py`). A route takes `CurrentUser` (deps.py): the user from
   `globals.signed_in_user(request)`, 401 without one, with their shared `PgDatabase` (`await
@@ -145,7 +146,9 @@ with a bare `datetime.now()` fails there.
   http://localhost:5173/next/ and proxies every path outside `/next` (the API, NiceGUI's pages) to
   the app on 8080. Dark slate + amber, dark only (theme.ts); the app's root style sits on a `div`
   inside `FluentProvider`, because the provider copies its className onto the popup layer.
-  frontend/README.md covers its scripts, the signed-out banner and the e2e tests.
+  The Time Tracker's forms live in `frontend/src/forms/`, each in its own `FormDrawer`; `FormHost`
+  holds the one open form, and the menus (`src/time/menus.tsx`) open forms through it.
+  frontend/README.md covers its scripts, the forms, the signed-out banner and the e2e tests.
 
 ## Trackers
 
@@ -259,5 +262,5 @@ a page, an endpoint or front-end code.
   spans and Bonus, the customer cards with totals, starting a timer, stopping it through the dialog
   with its tracker parts, live values, the midnight refresh and the long-timer warnings. The
   shell's other entries still lead to the NiceGUI pages.
-- **Build 2 (6.6.0) is next:** the rest of the Time Tracker (the ⋮ menus, the add buttons, Edit
-  order, manual entries).
+- **Build 2 (6.6.0), done:** the rest of the Time Tracker at `/next/time`: the ⋮ menus and their
+  forms, the add buttons, each card's colour dot and Edit order.
