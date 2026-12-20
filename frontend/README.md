@@ -51,28 +51,55 @@ fit for a notification.
 
 The Time Tracker's forms live in `src/forms/`, one per item, Add and Update sharing one:
 `ProjectForm`, `CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time
-entry, and Edit from Manage entries), `PastStartForm` (Start from past time) and `EntriesList`
-(Manage entries).
+entry, and Edit from Manage entries), `PastStartForm` (Start from past time), `EntriesList`
+(Manage entries), `TrackersList` (the Trackers drawer's list), `TrackerForm` (Add tracker and
+Update tracker) and `BonusForm` (the Bonus drawer).
 
 - **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
-  for the customer form and Manage entries, full screen on a phone, the page dimmed and not
-  clickable behind it. Each form draws its own: a header (title, a sub-line with the customer's
-  dot, a back arrow when it was opened from another form), a body that scrolls and a footer with
-  the form's buttons. A question the form asks takes the footer's place, under an amber line, so
-  nothing stacks; closing with changes asks "Discard your changes?" there.
+  for the customer form, Manage entries and the Trackers list, full screen on a phone, the page
+  dimmed and not clickable behind it. It opens with the cursor in the body's first field, so a
+  name can be typed at once. Each form draws its own: a header (title, a sub-line with the
+  customer's dot, a back arrow when it was opened from another form), a body that scrolls and a
+  footer with the form's buttons. A question the form asks takes the footer's place, under an
+  amber line, so nothing stacks; closing with changes asks "Discard your changes?" there.
 - **The host**, `FormHost.tsx`, holds the one open form and the item it is for. It is a render
   prop, `<FormHost>{(openForm) => …}</FormHost>` (the lint rule forbids exporting a hook from a
   `.tsx`): `pages/TimePage.tsx` passes `openForm` down as `onOpenForm`. `openForm` takes
   a `FormRequest` by kind (`openForm({ kind: "project", customer })`), and opening one form closes
   any other; `{ back: true }` gives the new form a back arrow to the one it came from (Manage
-  entries' Edit and Add time entry).
-- **The menus**, `src/time/menus.tsx`: `ProjectMenu` and `CustomerMenu`, Fluent `Menu`s behind a
-  ⋮ button named "<name> menu", open forms through the host. Disable is no form but a small Fluent
-  `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+  entries' Edit and Add time entry, a tracker form opened from the Trackers list). `back` can
+  also name the form to return to: the customer form hands itself over that way with what was
+  typed into it (`kept`), when its Tracker section opens "Manage trackers" (or "Add a tracker",
+  with no trackers), so its back arrow shows its unsaved edits again, and a tracker added from
+  there comes back picked for the customer, not yet saved.
+- **Where forms open:** the menus, `src/time/menus.tsx` (`ProjectMenu` and `CustomerMenu`, Fluent
+  `Menu`s behind a ⋮ button named "<name> menu"); a card's Add project and the Add customer card;
+  the customer form's Tracker section; and the toolbar's "10 %" button beside the Bonus switch
+  ("Bonus <percent>: change it"), which opens the Bonus drawer. Disable is no form but a small
+  Fluent `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+- **Enable again:** Add customer lists the disabled customers under the form, and Add project
+  the customer's disabled projects, each with Enable; the customer menu has "Enable a project
+  (N)", which unfolds them inside the menu, one click each. Disable's confirmation points there.
+- **Tokens:** a tracker's token goes to the API only to be stored. `GET /api/trackers` answers
+  `has_token` and `token_expires`, never the token (Jira's account email, the part before the
+  ":", is the one part of the credentials it gives), and on Update the tracker form's token
+  field starts empty: left empty, the stored token stays.
 
 Each form saves with a request id (`request_id`), so a retry after a network error is counted
 once, and shows a refusal (409, 422) in the form, which stays open. Times go to the API as the
 user's clock reads them, and the defaults come from their zone (`/api/me`), never the browser's.
+
+## The token warning
+
+`src/time/TokenWarning.tsx`, as NiceGUI's shell warns: of the user's trackers, the one whose token
+expires soonest within 30 days, or has expired, as a card at the bottom right (across the screen
+on a phone), with Dismiss and Update tracker (its form). Amber within 30 days, red within 7 or
+once expired: the levels of NiceGUI's `token_expiry_level` (`src/helpers.py`), which the
+Trackers list shows too. It shows once a day per browser and user: `localStorage` keeps the
+user's date, from their zone, under `worktimer.trackers.warned.<user_key>`, and Dismiss or Update
+tracker set it. It lives on the Time Tracker page, inside its `FormHost`, while that is the new
+app's only page; the first page after it to move takes the warning and the host up into the
+shell.
 
 ## Signed out
 
@@ -99,6 +126,9 @@ Each run starts afresh (`e2e/global-setup.ts`): under the lock pytest's Postgres
 with `scripts/seed_demo.py --fresh`, then starts the app from source on it, with
 `WORKTIMER_NEXT_UI=1` and the Demo tracker (`WORKTIMER_DEMO=1`), on a free port, serving
 `dist/`. The lock is held until the run ends, so a run and a pytest session wait for each other.
+Each spec's browser starts from a state the setup writes (`storageState`): the token warning
+already shown today, so the seed's trackers, whose tokens expire soon, cover nothing; the
+warning's own tests in `trackers.spec.ts` start without it.
 The server is pytest's, `WORKTIMER_TEST_PG_URL` (its admin role), else the dev Postgres. The
 app's data folder, settings and NiceGUI storage live in a temporary folder that goes with the
 run; a failed test leaves its trace in `test-results/` and the report in `playwright-report/`
@@ -106,22 +136,27 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 
 | Spec | What it covers |
 |---|---|
-| `shell.spec.ts` | The rail's collapse remembered, where each entry leads, Data Input's links, a 390 px phone: top bar, drawer, one column |
+| `shell.spec.ts` | The rail's collapse remembered, its entries (config_ui.yml's navigation without Data Input) and where each leads, the owner's update badge, a 390 px phone: top bar, drawer, one column |
 | `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency, each card's colour dot (none without a colour) |
 | `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
-| `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, a disabled project's name enabled again, closing the drawer (Esc and a click beside it: at once, or "Discard your changes?" with a change), the drawer at phone width |
-| `customers.spec.ts` | The Add customer card (colour, first rate), names that exist (refused, or Enable for a disabled one), Update customer (colour, tracker project, more tracker projects), Change rate's preview and the re-priced totals, ✕ on a rate change, the drawer at phone width |
-| `disable.spec.ts` | Disable project and customer: the confirmation, Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width |
+| `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, a disabled project's name enabled again, Add project's list of disabled projects and its Enable, the cursor in the first field, closing the drawer (Esc and a click beside it: at once, or "Discard your changes?" with a change), the drawer at phone width |
+| `customers.spec.ts` | The Add customer card (colour, first rate), names that exist (refused, or Enable for a disabled one), Add customer's list of disabled customers and its Enable, Update customer (colour, tracker project, more tracker projects), Change rate's preview and the re-priced totals, ✕ on a rate change, the drawer at phone width |
+| `trackers.spec.ts` | The Trackers drawer from the customer form's Tracker section: a tracker added from Add customer comes back picked, the Demo tracker's Test connection and expiry date, Delete asking in the footer, the drawer at phone width; the token warning (the seed's Jira tracker warns, Update tracker opens its form, after Dismiss a reload shows nothing, across the screen on a phone) |
+| `bonus.spec.ts` | The Bonus drawer from the toolbar's "10 %" button: Change bonus from a past day says what saving re-prices, asks first, and the cards' bonus follows; ✕ removes the change and the cards' bonus goes back; the drawer at phone width |
+| `disable.spec.ts` | Disable project and customer: the confirmation (where it comes back), Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width; "Enable a project (N)" in the card's ⋮, on a desktop and at phone width |
 | `entries.spec.ts` | Add time entry (the card's hours follow, Store to tracker on the Demo tracker, an end before the start refused), Start from past time (an hour ago, the rail's time, the 2-minute check), Manage entries (edit, delete, the entry across midnight with both days), the entry form and Manage entries at phone width |
 | `order.spec.ts` | Edit order: a card and a project moved and saved past a reload, Sort by use (60 days), Cancel, dragging with the keyboard and the mouse, the arrows at phone width with nothing to drag |
 | `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
 
 The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:
-six customers, one disabled (Norrby Media), and a disabled project on an enabled one (Acme
-Analytics' Training); a colour on every customer but Tallbacka Bygg; Granvik Logistik's rate in
-three periods; Data Platform as the Demo customer's more tracker projects; and, whatever the day,
-three finished entries this week on Solberga Energi's Dashboards and one there that crosses
-midnight, for Manage entries.
+seven customers, two disabled (Norrby Media and Kvarnby Tryck), and a disabled project on two
+enabled ones (Acme Analytics' Training, Granvik Logistik's Fleet pilot); a colour on every
+customer but Tallbacka Bygg; Granvik Logistik's rate in three periods; a bonus of 8 %, raised to
+10 % 60 days ago; Data Platform as the Demo customer's more tracker projects; besides the Demo
+tracker, with no expiry, two trackers on no customer, so the app never connects to them, with
+placeholder tokens that expire 20 days (Company DevOps) and 5 days (Company Jira) after the day
+it runs; and, whatever the day, three finished entries this week on Solberga Energi's Dashboards
+and one there that crosses midnight, for Manage entries.
 
 The same made-up data, for trying the app by hand on a database of its own (refused when the
 database has time entries, users who signed in or customers; it is created and migrated when
