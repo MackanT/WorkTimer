@@ -7,6 +7,12 @@
  * tracker: its name and expiry only); Delete asks first, in the footer. At
  * phone width the drawer covers the screen.
  *
+ * The token warning (ticket 07): the seed's Company Jira, whose token expires
+ * in 5 days, warns on load, at the bottom right (across the screen on a
+ * phone); Update tracker opens its form, and once it or Dismiss hid it, a
+ * reload that day shows nothing. Every other test starts from global-setup's
+ * browser state, where it is hidden today; these start without it.
+ *
  * The specs share one seeded database: the trackers added here are this spec's
  * own (made-up names and sites, none of them on a customer, so no connection is
  * ever made to them), deleted again through the API at the end, and the Demo
@@ -258,4 +264,81 @@ test("at phone width the Trackers drawer covers the screen", async ({ page }) =>
   await list.getByRole("button", { name: "Back to Add customer" }).click();
   await form.getByRole("button", { name: "Cancel" }).click();
   await expect(form).toBeHidden();
+});
+
+test.describe("the token warning", () => {
+  // Without global-setup's mark: this browser has not hidden it today.
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  const WARNING = "Company Jira: the token expires in 5 days";
+
+  /** The seed's Company Jira (C12) expires in 5 days, on the user's calendar. */
+  async function companyJiraExpires(request: APIRequestContext): Promise<string> {
+    const day = addDays(await today(request), 5);
+    const jira = (await trackers(request)).find((tracker) => tracker.name === "Company Jira");
+    expect(jira).toMatchObject({ type: "jira", token_expires: day });
+    return day;
+  }
+
+  /** A reload, once the page knows the user: no warning, and the trackers not asked for. */
+  async function reloadShowsNothing(page: Page) {
+    const asked: string[] = [];
+    page.on("request", (sent) => asked.push(new URL(sent.url()).pathname));
+    const me = page.waitForResponse((answer) => new URL(answer.url()).pathname === "/api/me");
+    await page.reload();
+    await me;
+    await expect(page.getByRole("region", { name: "Granvik Logistik" })).toBeVisible();
+    await expect(page.getByRole("alert", { name: /: the token / })).toHaveCount(0);
+    expect(asked).not.toContain("/api/trackers");
+  }
+
+  test("the seed's Jira tracker warns, and Update tracker opens its form", async ({
+    page,
+    request,
+  }) => {
+    const day = await companyJiraExpires(request);
+    await openTimeTracker(page);
+
+    const warning = page.getByRole("alert", { name: WARNING });
+    await expect(warning).toContainText(
+      `It expires on ${dayText(day)}. ` +
+        "Renew it in Jira, then paste the new token into the tracker.",
+    );
+    // Red within 7 days; at the bottom right.
+    await expect(warning).toHaveAttribute("data-level", "critical");
+    const viewport = page.viewportSize() ?? { width: 0, height: 0 };
+    await expect
+      .poll(async () => await warning.boundingBox())
+      .toMatchObject({ x: viewport.width - 16 - 420, width: 420 });
+
+    await warning.getByRole("button", { name: "Update tracker" }).click();
+    const form = page.getByRole("dialog", { name: "Update tracker" });
+    await expect(form.getByRole("textbox", { name: "Name" })).toHaveValue("Company Jira");
+    await expect(form.getByRole("textbox", { name: "Site" })).toHaveValue(
+      "worktimer-made-up.atlassian.net",
+    );
+    await expect(warning).toBeHidden();
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await expect(form).toBeHidden();
+
+    await reloadShowsNothing(page);
+  });
+
+  test("after Dismiss a reload shows nothing; on a phone it spans the screen", async ({
+    page,
+    request,
+  }) => {
+    await companyJiraExpires(request);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTimeTracker(page);
+
+    const warning = page.getByRole("alert", { name: WARNING });
+    await expect.poll(async () => await warning.boundingBox()).toMatchObject({ x: 12, width: 366 });
+    const dismiss = warning.getByRole("button", { name: "Dismiss" });
+    await expect(dismiss).toBeInViewport();
+    await dismiss.click();
+    await expect(warning).toBeHidden();
+
+    await reloadShowsNothing(page);
+  });
 });

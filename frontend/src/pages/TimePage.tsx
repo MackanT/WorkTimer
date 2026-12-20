@@ -16,6 +16,11 @@
  * Manage entries lists a project's entries in the span and the days the cards
  * show (ticket 08), which the page hands FormHost.
  *
+ * The token warning (spec next-ui-build-3, ticket 07; C8) sits inside the
+ * FormHost too, so its Update tracker opens the tracker's form there: once a
+ * day, the tracker whose token expires soonest within 30 days, or has
+ * expired, as a card at the bottom right.
+ *
  * A refresh that fails once the cards have loaded shows its error above them,
  * and the cards and FormHost stay, so an open form keeps what was typed; a
  * signed-out tab shows no cards (its banner says why).
@@ -63,6 +68,7 @@ import {
   type Step,
 } from "../time/EditOrder";
 import { msUntilNextMidnight, type DayRange } from "../time/format";
+import { TokenWarning } from "../time/TokenWarning";
 import { Toolbar, type Span } from "../time/Toolbar";
 
 type TimeView = components["schemas"]["TimeView"];
@@ -283,6 +289,7 @@ export function TimePage() {
                   {ADD_CUSTOMER}
                 </button>
               </div>
+              <TokenWarning onUpdate={(tracker) => openForm({ kind: "tracker", tracker })} />
             </>
           )}
         </FormHost>

@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { URL_VARIABLE } from "./e2e/global-setup";
+import { STATE_VARIABLE, URL_VARIABLE } from "./e2e/global-setup";
 
 /**
  * Playwright (spec next-ui-build-1 B12): `npm run e2e` builds the front end
@@ -24,6 +24,7 @@ export default defineConfig({
   use: {
     // Set by the global setup, before the workers load this file again.
     baseURL: process.env[URL_VARIABLE],
+    storageState: process.env[STATE_VARIABLE],
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
