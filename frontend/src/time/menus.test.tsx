@@ -3,9 +3,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
-import { createQueryClient } from "../api/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient, NETWORK_ERROR } from "../api/client";
 import type { OpenForm } from "../forms/FormHost";
+import { setNotifier, type Notification } from "../shell/notify";
 import { theme } from "../theme";
 import type { TimeCustomer } from "./CustomerCard";
 import { NOT_WHILE_EDITING } from "./EditOrder";
@@ -38,6 +39,68 @@ function mockApi() {
   );
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** Acme with two disabled projects (GET /api/time's disabled_projects). */
+const ACME_WITH_DISABLED: TimeCustomer = {
+  ...ACME,
+  disabled_projects: [
+    { id: 21, name: "Fleet pilot" },
+    { id: 22, name: "Training" },
+  ],
+};
+
+let notifications: Notification[] = [];
+let stopNotifying: () => void = () => {};
+
+beforeEach(() => {
+  notifications = [];
+  stopNotifying = setNotifier((notification) => notifications.push(notification));
+});
+
+afterEach(() => stopNotifying());
+
+/** What was sent, by method and path, with the JSON body. */
+interface Call {
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+}
+
+/**
+ * The enables answered (POST /api/projects/{id}/enable: the project, enabled),
+ * or by `enable`; anything else is GET /api/timers's none. Returns the calls.
+ */
+function mockEnableApi(enable?: (id: number) => Response): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ method, path: url.pathname, body });
+      const enabling = url.pathname.match(/^\/api\/projects\/(\d+)\/enable$/);
+      const reply = (answer: unknown, status = 200) =>
+        new Response(JSON.stringify(answer), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      if (method === "POST" && enabling) {
+        const id = Number(enabling[1]);
+        if (enable) return enable(id);
+        const name = ACME_WITH_DISABLED.disabled_projects?.find((p) => p.id === id)?.name;
+        return reply({ id, customer_id: 1, name, enabled: true, work_item_id: null });
+      }
+      return reply({ timers: [] });
+    }),
+  );
+  return calls;
+}
+
+/** The writes among the calls. */
+function posts(calls: Call[]): Call[] {
+  return calls.filter((call) => call.method !== "GET");
 }
 
 /** The confirmation's title, once it is open (aria-hidden or not, see src/test/overlays.ts). */
@@ -267,5 +330,151 @@ describe("a card's menu", () => {
     await user.keyboard("{Enter}");
 
     expect(openForm).toHaveBeenCalledExactlyOnceWith({ kind: "project", customer: ACME });
+  });
+});
+
+describe("a card's menu: Enable a project", () => {
+  it("is left out when the customer has no disabled projects", async () => {
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={{ ...ACME, disabled_projects: [] }} onOpenForm={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+
+    expect(await items()).toEqual(["Update customer", "Add project", "Disable customer"]);
+  });
+
+  it("follows Add project with the number of disabled projects, folded", async () => {
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+
+    expect(await items()).toEqual([
+      "Update customer",
+      "Add project",
+      "Enable a project (2)",
+      "Disable customer",
+    ]);
+    expect(screen.getByRole("menuitem", { name: "Enable a project (2)" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("unfolds the projects inside the menu, which stays open, and folds them again", async () => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+    const unfold = await screen.findByRole("menuitem", { name: "Enable a project (2)" });
+    await user.click(unfold);
+
+    expect(await items()).toEqual([
+      "Update customer",
+      "Add project",
+      "Enable a project (2)",
+      "Fleet pilot",
+      "Training",
+      "Disable customer",
+    ]);
+    expect(unfold).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menuitem", { name: "Enable Fleet pilot" })).toBeInTheDocument();
+    await user.click(unfold);
+    expect(await items()).toEqual([
+      "Update customer",
+      "Add project",
+      "Enable a project (2)",
+      "Disable customer",
+    ]);
+    expect(openForm).not.toHaveBeenCalled();
+  });
+
+  it("enables a project at once on a click, closes the menu and notifies", async () => {
+    const calls = mockEnableApi();
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={openForm} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Enable a project (2)" }));
+    await user.click(screen.getByRole("menuitem", { name: "Enable Training" }));
+
+    await waitFor(() =>
+      expect(notifications).toEqual([
+        { text: "Training enabled again", intent: "success", sticky: false },
+      ]),
+    );
+    expect(posts(calls)).toEqual([
+      { method: "POST", path: "/api/projects/22/enable", body: { request_id: expect.any(String) } },
+    ]);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog", { hidden: true })).not.toBeInTheDocument();
+    expect(openForm).not.toHaveBeenCalled();
+  });
+
+  it("opens folded again after it closed", async () => {
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Enable a project (2)" }));
+    expect(await items()).toContain("Training");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+
+    expect(await items()).not.toContain("Training");
+  });
+
+  it("unfolds and enables from the keyboard", async () => {
+    const calls = mockEnableApi();
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={vi.fn()} />);
+
+    screen.getByRole("button", { name: "Acme menu" }).focus();
+    await user.keyboard("{Enter}");
+    screen.getByRole("menuitem", { name: "Enable a project (2)" }).focus();
+    await user.keyboard("{Enter}");
+    // jsdom has no layout for the menu's arrow keys: the item is focused as they would.
+    (await screen.findByRole("menuitem", { name: "Enable Fleet pilot" })).focus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0].path).toBe("/api/projects/21/enable");
+  });
+
+  it("says so in a notification when the enable fails, and a retry sends its request id", async () => {
+    let tries = 0;
+    const calls = mockEnableApi(() => {
+      tries += 1;
+      throw new TypeError("Failed to fetch");
+    });
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={vi.fn()} />);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await user.click(screen.getByRole("button", { name: "Acme menu" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Enable a project (2)" }));
+      await user.click(screen.getByRole("menuitem", { name: "Enable Fleet pilot" }));
+      await waitFor(() => expect(notifications).toHaveLength(attempt + 1));
+    }
+
+    expect(tries).toBe(2);
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      [NETWORK_ERROR, "error"],
+      [NETWORK_ERROR, "error"],
+    ]);
+    const [first, retry] = posts(calls);
+    expect(retry.body?.request_id).toBe(first.body?.request_id);
+  });
+
+  it("is not offered in Edit order", async () => {
+    const user = userEvent.setup();
+    inTheme(<CustomerMenu customer={ACME_WITH_DISABLED} onOpenForm={vi.fn()} disabled />);
+
+    await user.click(screen.getByRole("button", { name: "Acme menu" }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

@@ -73,8 +73,8 @@ export interface paths {
         /**
          * Disable Customer
          * @description Disable the customer, and answer it as it is then: it and its
-         *     projects leave the Time Tracker, the Data Input page can enable it again,
-         *     and the user's tracker connection restarts in the background. 409 "A
+         *     projects leave the Time Tracker, Add customer can enable it again, and
+         *     the user's tracker connection restarts in the background. 409 "A
          *     timer runs on <project>. Stop it first." while one runs on any of its
          *     projects. With a request id, a repeat within 24 hours gets the first
          *     answer and changes nothing.
@@ -360,11 +360,35 @@ export interface paths {
         /**
          * Disable Project
          * @description Disable the project, and answer it as it is then: it leaves the Time
-         *     Tracker, and the Data Input page can enable it again. 409 "A timer runs
-         *     on <project>. Stop it first." while one does. With a request id, a
-         *     repeat within 24 hours gets the first answer and changes nothing.
+         *     Tracker, and Add project can enable it again. 409 "A timer runs on
+         *     <project>. Stop it first." while one does. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
          */
         post: operations["disable_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Project
+         * @description Enable a disabled project again, its default work item and time as
+         *     they were, and answer it as it is then: it is back on the Time Tracker.
+         *     An enabled one stays as it is. 409 "<customer> is disabled" for a project
+         *     of a disabled customer. With a request id, a repeat within 24 hours gets
+         *     the first answer and changes nothing.
+         */
+        post: operations["enable_project"];
         delete?: never;
         options?: never;
         head?: never;
@@ -403,10 +427,11 @@ export interface paths {
         };
         /**
          * Time Tracker
-         * @description Every enabled customer in the user's order, each with its currency and
+         * @description Every enabled customer in the user's order, each with its currency,
          *     its enabled projects' hours and bonus in the range (running timers counted
-         *     up to now), and the range itself. 422 when only one of start and end is
-         *     given, when a span comes with them, or when start is after end.
+         *     up to now) and its disabled projects, and the range itself. 422 when only
+         *     one of start and end is given, when a span comes with them, or when start
+         *     is after end.
          */
         get: operations["time_tracker"];
         put?: never;
@@ -959,9 +984,9 @@ export interface components {
         };
         /**
          * Disable
-         * @description Disable a project or a customer: it leaves the Time Tracker, and the
-         *     Data Input page can enable it again. Refused while a timer runs on the
-         *     project, or on any of the customer's projects.
+         * @description Disable a project or a customer: it leaves the Time Tracker, and Add
+         *     project or Add customer can enable it again. Refused while a timer runs
+         *     on the project, or on any of the customer's projects.
          */
         Disable: {
             /**
@@ -969,6 +994,20 @@ export interface components {
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+        };
+        /**
+         * DisabledProject
+         * @description One of a customer's disabled projects: the customer ⋮'s "Enable a
+         *     project" lists it (spec next-ui-build-3 C1, decision 43).
+         */
+        DisabledProject: {
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * DiscardTimer
@@ -1035,6 +1074,18 @@ export interface components {
          *     with its projects, settings and rates as they were.
          */
         EnableCustomer: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * EnableProject
+         * @description Enable a disabled project again (POST /api/projects/{id}/enable), its
+         *     default work item and time as they were (spec next-ui-build-3 C1).
+         */
+        EnableProject: {
             /**
              * Request Id
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
@@ -1505,6 +1556,11 @@ export interface components {
              * @description ISO 4217 code: the customer's bonus is in it
              */
             currency: string;
+            /**
+             * Disabled Projects
+             * @description Its disabled projects, in the user's order: the ⋮'s "Enable a project" (POST /api/projects/{id}/enable); empty when none
+             */
+            disabled_projects?: components["schemas"]["DisabledProject"][];
             /**
              * Id
              * @description The customer's key
@@ -2825,6 +2881,69 @@ export interface operations {
                 };
             };
             /** @description A timer runs on the project */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnableProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The project's customer is disabled */
             409: {
                 headers: {
                     [name: string]: unknown;

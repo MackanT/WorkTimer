@@ -573,7 +573,7 @@
         "type": "object"
       },
       "Disable": {
-        "description": "Disable a project or a customer: it leaves the Time Tracker, and the\nData Input page can enable it again. Refused while a timer runs on the\nproject, or on any of the customer's projects.",
+        "description": "Disable a project or a customer: it leaves the Time Tracker, and Add\nproject or Add customer can enable it again. Refused while a timer runs\non the project, or on any of the customer's projects.",
         "properties": {
           "request_id": {
             "anyOf": [
@@ -591,6 +591,26 @@
           }
         },
         "title": "Disable",
+        "type": "object"
+      },
+      "DisabledProject": {
+        "description": "One of a customer's disabled projects: the customer ⋮'s \"Enable a\nproject\" lists it (spec next-ui-build-3 C1, decision 43).",
+        "properties": {
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "DisabledProject",
         "type": "object"
       },
       "DiscardTimer": {
@@ -710,6 +730,27 @@
           }
         },
         "title": "EnableCustomer",
+        "type": "object"
+      },
+      "EnableProject": {
+        "description": "Enable a disabled project again (POST /api/projects/{id}/enable), its\ndefault work item and time as they were (spec next-ui-build-3 C1).",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "EnableProject",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1477,6 +1518,14 @@
             "description": "ISO 4217 code: the customer's bonus is in it",
             "title": "Currency",
             "type": "string"
+          },
+          "disabled_projects": {
+            "description": "Its disabled projects, in the user's order: the ⋮'s \"Enable a project\" (POST /api/projects/{id}/enable); empty when none",
+            "items": {
+              "$ref": "#/components/schemas/DisabledProject"
+            },
+            "title": "Disabled Projects",
+            "type": "array"
           },
           "id": {
             "description": "The customer's key",
@@ -2371,7 +2420,7 @@
     },
     "/api/customers/{customer_id}/disable": {
       "post": {
-        "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, the Data Input page can enable it again,\nand the user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
+        "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, Add customer can enable it again, and\nthe user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
         "operationId": "disable_customer",
         "parameters": [
           {
@@ -3295,7 +3344,7 @@
     },
     "/api/projects/{project_id}/disable": {
       "post": {
-        "description": "Disable the project, and answer it as it is then: it leaves the Time\nTracker, and the Data Input page can enable it again. 409 \"A timer runs\non <project>. Stop it first.\" while one does. With a request id, a\nrepeat within 24 hours gets the first answer and changes nothing.",
+        "description": "Disable the project, and answer it as it is then: it leaves the Time\nTracker, and Add project can enable it again. 409 \"A timer runs on\n<project>. Stop it first.\" while one does. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
         "operationId": "disable_project",
         "parameters": [
           {
@@ -3373,6 +3422,91 @@
           }
         },
         "summary": "Disable Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/enable": {
+      "post": {
+        "description": "Enable a disabled project again, its default work item and time as\nthey were, and answer it as it is then: it is back on the Time Tracker.\nAn enabled one stays as it is. 409 \"<customer> is disabled\" for a project\nof a disabled customer. With a request id, a repeat within 24 hours gets\nthe first answer and changes nothing.",
+        "operationId": "enable_project",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The project's customer is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Project",
         "tags": [
           "projects"
         ]
@@ -3469,7 +3603,7 @@
     },
     "/api/time": {
       "get": {
-        "description": "Every enabled customer in the user's order, each with its currency and\nits enabled projects' hours and bonus in the range (running timers counted\nup to now), and the range itself. 422 when only one of start and end is\ngiven, when a span comes with them, or when start is after end.",
+        "description": "Every enabled customer in the user's order, each with its currency,\nits enabled projects' hours and bonus in the range (running timers counted\nup to now) and its disabled projects, and the range itself. 422 when only\none of start and end is given, when a span comes with them, or when start\nis after end.",
         "operationId": "time_tracker",
         "parameters": [
           {

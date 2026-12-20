@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQueryClient } from "../api/client";
+import { createQueryClient, NETWORK_ERROR } from "../api/client";
 import type { components } from "../api/schema";
 import { setNotifier, type Notification } from "../shell/notify";
 import { findOverlay } from "../test/overlays";
@@ -42,6 +42,10 @@ interface Answers {
   add?: () => Response;
   /** PUT /api/projects/{id}'s answer. */
   update?: () => Response;
+  /** POST /api/projects/{id}/enable's answer. */
+  enable?: (id: number) => Response;
+  /** GET /api/projects's projects (LISTED unless said). */
+  listed?: Project[];
 }
 
 /** What the form asked, by method and path, with the JSON it sent. */
@@ -55,7 +59,7 @@ let calls: Call[] = [];
 let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
-function mockApi({ add, update }: Answers = {}) {
+function mockApi({ add, update, enable, listed = LISTED }: Answers = {}) {
   calls = [];
   vi.stubGlobal(
     "fetch",
@@ -64,9 +68,16 @@ function mockApi({ add, update }: Answers = {}) {
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ method, path: url.pathname + url.search, body });
-      if (method === "GET" && url.pathname === "/api/projects") return json({ projects: LISTED });
+      if (method === "GET" && url.pathname === "/api/projects") return json({ projects: listed });
       if (method === "POST" && url.pathname === "/api/projects") {
         return add ? add() : json({ id: 99, enabled_again: false }, 201);
+      }
+      const enabling = url.pathname.match(/^\/api\/projects\/(\d+)\/enable$/);
+      if (method === "POST" && enabling) {
+        const id = Number(enabling[1]);
+        if (enable) return enable(id);
+        const found = listed.find((p) => p.id === id);
+        return found ? json({ ...found, enabled: true }) : json({ detail: "No such project" }, 404);
       }
       if (method === "PUT" && url.pathname.startsWith("/api/projects/")) {
         return update
@@ -112,6 +123,7 @@ async function renderForm(project?: typeof BUILD, customer: TimeCustomer = ACME)
       q.getByRole("textbox", { name: "Default work item (Git ID)", hidden: true }) as HTMLInputElement,
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
     queryButton: (name: string) => q.queryByRole("button", { name, hidden: true }),
+    disabledList: () => q.queryByRole("group", { name: "Disabled projects on Acme", hidden: true }),
   };
 }
 
@@ -257,6 +269,94 @@ describe("Add project", () => {
 
     expect(form.onClose).toHaveBeenCalledOnce();
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("Add project: the disabled projects", () => {
+  it("lists the customer's disabled projects under the form, each with Enable", async () => {
+    mockApi();
+    const form = await renderForm();
+
+    const list = form.disabledList();
+    expect(list).not.toBeNull();
+    expect(list).toHaveTextContent("Disabled projects on Acme");
+    const rows = within(list!).getAllByRole("listitem", { hidden: true });
+    expect(rows.map((row) => row.textContent)).toEqual(["OldEnable"]);
+    expect(within(rows[0]).getByRole("button", { hidden: true })).toHaveAccessibleName(
+      "Enable Old",
+    );
+  });
+
+  it("enables one with a request id, notifies and closes", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.click(form.button("Enable Old"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/projects/13/enable",
+        body: { request_id: expect.any(String) },
+      },
+    ]);
+    expect(notifications).toEqual([
+      { text: "Old enabled again", intent: "success", sticky: false },
+    ]);
+  });
+
+  it("keeps the form open with a refusal, and a retry after a lost answer sends its id", async () => {
+    const user = userEvent.setup();
+    let tries = 0;
+    mockApi({
+      enable: () => {
+        tries += 1;
+        if (tries === 1) throw new TypeError("Failed to fetch");
+        return json({ detail: "Acme is disabled" }, 409);
+      },
+    });
+    const form = await renderForm();
+
+    await user.click(form.button("Enable Old"));
+    expect(await within(form.drawer).findByText(NETWORK_ERROR)).toBeInTheDocument();
+    await user.click(form.button("Enable Old"));
+
+    expect(await within(form.drawer).findByText("Acme is disabled")).toBeInTheDocument();
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(notifications).toEqual([]);
+    const [first, retry] = writes();
+    expect(retry.body?.request_id).toBe(first.body?.request_id);
+  });
+
+  it("is left out while the name typed is a disabled project's: Save enables it then", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.type(form.name(), "Old");
+
+    expect(form.disabledList()).toBeNull();
+    expect(form.queryButton("Enable Old")).not.toBeInTheDocument();
+    expect(form.button("Enable again")).toBeEnabled();
+  });
+
+  it("is left out when the customer has no disabled projects", async () => {
+    mockApi({ listed: LISTED.filter((p) => p.enabled) });
+    const form = await renderForm();
+
+    expect(form.disabledList()).toBeNull();
+    expect(form.drawer).not.toHaveTextContent("Disabled projects");
+  });
+
+  it("is left out when updating", async () => {
+    mockApi();
+    const form = await renderForm(BUILD);
+    await waitFor(() => expect(form.workItem().value).toBe("4812"));
+
+    expect(form.disabledList()).toBeNull();
+    expect(form.queryButton("Enable Old")).not.toBeInTheDocument();
   });
 });
 

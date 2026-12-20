@@ -4,12 +4,19 @@
  * first in a small dialog. Confirmed, the row or the card is gone and a
  * notification says so; Cancel leaves it. While a timer runs on the project,
  * or on one of the customer's, the dialog says so and offers only Close, and
- * the server refuses too, for a timer the page did not know of.
+ * the server refuses too, for a timer the page did not know of. The
+ * confirmations say where it comes back: "Add project can enable it again." /
+ * "Add customer can enable it again." (spec next-ui-build-3, decision 43).
+ *
+ * Enable again from the card's ⋮ (spec next-ui-build-3, ticket 04): "Enable a
+ * project (N)" unfolds the customer's disabled projects inside the menu, on a
+ * desktop and at phone width, and a click enables one at once.
  *
  * The specs share one seeded database. The projects disabled here are this
  * spec's own, added through the API on Tallbacka Bygg, and so is the customer
  * disabled (POST /api/customers, ticket 04), so the other specs find the
- * Time Tracker as seeded. Every timer started here is discarded again.
+ * Time Tracker as seeded; a project the ⋮ enables is disabled first, and again
+ * at the end. Every timer started here is discarded again.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -22,7 +29,9 @@ const CUSTOMER = "Tallbacka Bygg";
 /** The customer this spec adds and disables (a made-up name). */
 const DISABLED = "Vinterhamn Bygg";
 
-const DISABLE_TEXT = "It disappears from the Time Tracker. The Data Input page can enable it again.";
+const DISABLE_PROJECT_TEXT = "It disappears from the Time Tracker. Add project can enable it again.";
+const DISABLE_CUSTOMER_TEXT =
+  "It disappears from the Time Tracker. Add customer can enable it again.";
 const RESTART_TEXT = "Your tracker connection restarts.";
 
 test.beforeEach(async ({ page, request }) => {
@@ -120,7 +129,7 @@ test.describe("Disable project", () => {
 
     await openProjectDisable(page, "Signboards");
     const dialog = page.getByRole("alertdialog", { name: "Disable Signboards?" });
-    await expect(dialog).toContainText(DISABLE_TEXT);
+    await expect(dialog).toContainText(DISABLE_PROJECT_TEXT);
     await expect(dialog).not.toContainText(RESTART_TEXT);
     await dialog.getByRole("button", { name: "Disable" }).click();
 
@@ -208,7 +217,7 @@ test.describe("Disable customer", () => {
 
     await openCustomerDisable(page, CUSTOMER);
     const dialog = page.getByRole("alertdialog", { name: `Disable ${CUSTOMER}?` });
-    await expect(dialog).toContainText(`${DISABLE_TEXT} ${RESTART_TEXT}`);
+    await expect(dialog).toContainText(`${DISABLE_CUSTOMER_TEXT} ${RESTART_TEXT}`);
     await dialog.getByRole("button", { name: "Cancel" }).click();
 
     await expect(dialog).toBeHidden();
@@ -278,4 +287,58 @@ test.describe("Disable customer", () => {
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toBeHidden();
   });
+});
+
+/** The customer's disabled projects, as the card's ⋮ counts them (GET /api/time). */
+async function disabledProjects(request: APIRequestContext, customer: string) {
+  const found = (await timeView(request, { span: "Day" })).customers.find(
+    (c) => c.name === customer,
+  );
+  return found?.disabled_projects ?? [];
+}
+
+test.describe("Enable a project in the card's ⋮", () => {
+  const sizes = [
+    { where: "on a desktop", name: "Chimneys", viewport: null },
+    { where: "at phone width", name: "Gutters", viewport: { width: 390, height: 844 } },
+  ];
+  for (const { where, name, viewport } of sizes) {
+    test(`unfolds the disabled projects in the menu and enables one at once, ${where}`, async ({
+      page,
+      request,
+    }) => {
+      if (viewport) await page.setViewportSize(viewport);
+      const id = await addProject(request, name);
+      await disableProject(request, id); // this spec's own, disabled first
+      const count = (await disabledProjects(request, CUSTOMER)).length;
+      try {
+        await openTimeTracker(page);
+        await expect(projectRow(page, CUSTOMER, name)).toHaveCount(0);
+
+        await card(page, CUSTOMER).getByRole("button", { name: `${CUSTOMER} menu` }).click();
+        const unfold = page.getByRole("menuitem", { name: `Enable a project (${count})` });
+        await expect(unfold).toHaveAttribute("aria-expanded", "false");
+        await unfold.click();
+        // Unfolded inside the menu, which stays open.
+        await expect(unfold).toHaveAttribute("aria-expanded", "true");
+        const item = page.getByRole("menuitem", { name: `Enable ${name}`, exact: true });
+        await expect(item).toBeVisible();
+        if (viewport) {
+          const box = await page.getByRole("menu").boundingBox();
+          expect(box && box.x >= 0 && box.x + box.width <= viewport.width).toBe(true);
+        }
+        await item.click();
+
+        await expect(notification(page, `${name} enabled again`)).toBeVisible();
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        await expect(page.getByRole("alertdialog")).toHaveCount(0); // no question asked
+        await expect(projectRow(page, CUSTOMER, name)).toBeVisible();
+        expect(await project(request, CUSTOMER, name)).toMatchObject({ id, enabled: true });
+        expect(await disabledProjects(request, CUSTOMER)).toHaveLength(count - 1);
+      } finally {
+        // Off the Time Tracker again for the other specs, whatever happened above.
+        if ((await project(request, CUSTOMER, name))?.enabled) await disableProject(request, id);
+      }
+    });
+  }
 });

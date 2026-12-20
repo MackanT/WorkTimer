@@ -68,6 +68,14 @@ class TimeProject(BaseModel):
     running: bool = Field(description="A timer is running on the project now")
 
 
+class DisabledProject(BaseModel):
+    """One of a customer's disabled projects: the customer ⋮'s "Enable a
+    project" lists it (spec next-ui-build-3 C1, decision 43)."""
+
+    id: int = Field(description="The project's key")
+    name: str
+
+
 class TimeCustomer(BaseModel):
     """A customer's card: its enabled projects in the user's order (none for a
     customer without projects)."""
@@ -79,6 +87,10 @@ class TimeCustomer(BaseModel):
         None, description="The customer's colour, #rrggbb in lower case: its card's dot; "
                           "null without one (no dot)")
     projects: list[TimeProject]
+    disabled_projects: list[DisabledProject] = Field(
+        default_factory=list,
+        description="Its disabled projects, in the user's order: the ⋮'s \"Enable a project\" "
+                    "(POST /api/projects/{id}/enable); empty when none")
 
 
 class TimeView(BaseModel):
@@ -345,9 +357,19 @@ class UpdateProject(BaseModel):
 
 
 class Disable(BaseModel):
-    """Disable a project or a customer: it leaves the Time Tracker, and the
-    Data Input page can enable it again. Refused while a timer runs on the
-    project, or on any of the customer's projects."""
+    """Disable a project or a customer: it leaves the Time Tracker, and Add
+    project or Add customer can enable it again. Refused while a timer runs
+    on the project, or on any of the customer's projects."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class EnableProject(BaseModel):
+    """Enable a disabled project again (POST /api/projects/{id}/enable), its
+    default work item and time as they were (spec next-ui-build-3 C1)."""
 
     request_id: str | None = Field(
         None, min_length=1, max_length=100,

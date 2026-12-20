@@ -18,6 +18,15 @@
  * request id (C2): a retry after a network error sends the lost request's.
  * It notifies "<name> added", "<name> enabled again" or "<name> updated" and
  * the cards load again; a refusal keeps the form open with its message.
+ *
+ * Adding lists the customer's disabled projects under the form, "Disabled
+ * projects on <customer>" (spec next-ui-build-3, ticket 04; decision 43), each
+ * with Enable (POST /api/projects/{id}/enable, as the card ⋮'s "Enable a
+ * project" does it): the drawer closes, the project is back on its card, and a
+ * notification says "<name> enabled again"; a failure keeps the form open with
+ * its message. The list is left out when there are none, when updating, and
+ * while the name typed is a disabled project's (Save enables it then).
+ * EnableList draws it, and Add customer's list of disabled customers too.
  */
 import {
   Button,
@@ -47,6 +56,11 @@ export const UPDATE_TITLE = "Update project";
 export const NAME_PLACEHOLDER = "e.g. Data platform";
 export const WORK_ITEM_LABEL = "Default work item (Git ID)";
 export const NOT_A_NUMBER = "A work item is a number.";
+
+/** The heading of Add project's list of the customer's disabled projects. */
+function disabledProjectsTitle(customer: string): string {
+  return `Disabled projects on ${customer}`;
+}
 
 /** An enabled project of the customer has the name. */
 function takenText(customer: string, project: string): string {
@@ -98,6 +112,130 @@ const useStyles = makeStyles({
   },
   workItemInput: { width: "140px" },
 });
+
+const useListStyles = makeStyles({
+  section: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  },
+  heading: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
+    color: tokens.colorNeutralForeground3,
+  },
+  list: {
+    margin: 0,
+    padding: 0,
+    listStyleType: "none",
+    border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    overflow: "hidden",
+  },
+  row: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    minHeight: "44px",
+    padding: "4px 6px 4px 12px",
+    boxSizing: "border-box",
+    ":not(:first-child)": {
+      borderTop: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke1}`,
+    },
+  },
+  rowName: {
+    flex: 1,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  note: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground3,
+  },
+});
+
+export interface EnableListProps {
+  /** Its heading, and the group's name. */
+  title: string;
+  /** A line under the heading. */
+  note?: string;
+  /** The disabled items, in the user's order. */
+  items: readonly { id: number; name: string }[];
+  /** While the form saves: no Enable. */
+  disabled: boolean;
+  onEnable: (id: number) => void;
+}
+
+/**
+ * Add customer's and Add project's list of what is disabled (spec
+ * next-ui-build-3, ticket 04; decision 43; the mockup's): a heading, each item
+ * on a row with Enable ("Enable <name>").
+ */
+export function EnableList({ title, note, items, disabled, onEnable }: EnableListProps) {
+  const styles = useListStyles();
+  return (
+    <div role="group" aria-label={title} className={styles.section}>
+      <span className={styles.heading}>{title}</span>
+      {note && <span className={styles.note}>{note}</span>}
+      <ul className={styles.list}>
+        {items.map((item) => (
+          <li key={item.id} className={styles.row}>
+            <span className={styles.rowName} title={item.name}>
+              {item.name}
+            </span>
+            <Button
+              size="small"
+              aria-label={`Enable ${item.name}`}
+              disabled={disabled}
+              onClick={() => onEnable(item.id)}
+            >
+              Enable
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Enables one of the customer's disabled projects again, `mutate(projectId)`
+ * (POST /api/projects/{id}/enable), with a request id (C2): a retry of the
+ * same project after a network error sends the lost request's. Afterwards the
+ * cards and the customer's projects load again. (The card ⋮'s "Enable a
+ * project" has a copy in src/time/menus.tsx: a component file exports only
+ * components.)
+ */
+function useEnableProject(
+  customerId: number,
+  onEnabled: (project: Project) => void,
+  onFailed: (failure: unknown) => void,
+) {
+  const queryClient = useQueryClient();
+  const requestId = useRequestId();
+  return useMutation({
+    mutationFn: (projectId: number) =>
+      api.post("/api/projects/{project_id}/enable", {
+        path: { project_id: projectId },
+        body: requestId.stamp(`POST /api/projects/${projectId}/enable`, {}),
+      }),
+    onSuccess: (project) => onEnabled(project),
+    onError: (failure) => onFailed(failure),
+    onSettled: (_, error) => {
+      requestId.settle(error);
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["time"] }),
+        queryClient.invalidateQueries({ queryKey: customerProjectsKey(customerId) }),
+      ]);
+    },
+  });
+}
 
 /** A work item field's value: none (empty), its id, or not a whole number above 0. */
 function parseWorkItem(text: string): number | null | "bad" {
@@ -177,7 +315,16 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
   const [workItemEdited, setWorkItem] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const save = useSaveProject(customer.id, project?.id);
-  const busy = save.isPending;
+  const enable = useEnableProject(
+    customer.id,
+    (enabled) => {
+      notify(`${enabled.name} enabled again`, "success");
+      onClose();
+    },
+    // A signed-out tab says so in its banner.
+    (failure) => setError(failure instanceof SignedOutError ? null : errorMessage(failure)),
+  );
+  const busy = save.isPending || enable.isPending;
 
   const trimmed = name.trim();
   const match = trimmed
@@ -199,6 +346,8 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
   const loaded = listed !== undefined && (adding || own !== undefined);
   const canSave = loaded && trimmed !== "" && changed && !taken && !badWorkItem && !busy;
   const saveLabel = enablesAgain ? "Enable again" : adding ? "Add" : "Save";
+  // Adding: the customer's disabled projects, to enable one again.
+  const disabled = adding && !enablesAgain ? (listed ?? []).filter((p) => !p.enabled) : [];
 
   const submit = () => {
     if (!canSave) return;
@@ -310,6 +459,18 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
             </div>
           )}
         </Field>
+
+        {disabled.length > 0 && (
+          <EnableList
+            title={disabledProjectsTitle(customer.name)}
+            items={disabled}
+            disabled={busy}
+            onEnable={(id) => {
+              setError(null);
+              enable.mutate(id);
+            }}
+          />
+        )}
 
         {projects.isPending && <Spinner size="tiny" label="Loading the projects…" />}
         {loadError && (

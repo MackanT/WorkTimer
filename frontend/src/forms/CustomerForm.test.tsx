@@ -13,6 +13,7 @@ import {
   BAD_FROM,
   BAD_RATE,
   CustomerForm,
+  DISABLED_CUSTOMERS_NOTE,
   ENABLE_NOTE,
   NAME_PLACEHOLDER,
   NEW_CURRENCY_NOTE,
@@ -105,6 +106,8 @@ interface Answers {
   add?: (body: Record<string, unknown>) => Response;
   /** PUT /api/customers/{id}'s answer. */
   update?: (body: Record<string, unknown>) => Response;
+  /** GET /api/customers's customers (LISTED unless said). */
+  listed?: typeof LISTED;
 }
 
 /** Acme's rates after a change: the first period, June's until `end`, and `added` after it. */
@@ -159,7 +162,7 @@ let calls: Call[] = [];
 let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
-function mockApi({ add, update }: Answers = {}) {
+function mockApi({ add, update, listed = LISTED }: Answers = {}) {
   calls = [];
   vi.stubGlobal(
     "fetch",
@@ -173,7 +176,7 @@ function mockApi({ add, update }: Answers = {}) {
         if (path === "/api/me") {
           return json({ is_owner: true, long_timer_hours: 0, timezone: ZONE, user_key: 1 });
         }
-        if (path === "/api/customers") return json({ customers: LISTED });
+        if (path === "/api/customers") return json({ customers: listed });
         if (path === "/api/trackers") return json({ trackers: TRACKERS });
         if (path === "/api/trackers/Board/projects") {
           return json({ projects: ["Web", "Shared", "Infra"], live: true });
@@ -257,6 +260,7 @@ async function renderForm(customer?: TimeCustomer) {
     status: () => q.getByRole("status", { hidden: true }),
     question: () => q.getByRole("alertdialog", { hidden: true }),
     queryQuestion: () => q.queryByRole("alertdialog", { hidden: true }),
+    disabledList: () => q.queryByRole("group", { name: "Disabled customers", hidden: true }),
   };
   // Loaded: an add has today's date from the user's zone, an update its customer.
   if (customer) await waitFor(() => expect(form.name().value).toBe(customer.name));
@@ -386,6 +390,7 @@ describe("Add customer", () => {
     // Nothing else to fill in: it comes back as it was.
     expect(within(form.drawer).queryByLabelText("From")).toBeNull();
     expect(form.queryButton("No colour")).not.toBeInTheDocument();
+    expect(form.disabledList()).toBeNull(); // the offer is its Enable
 
     await user.click(form.button("Enable Old"));
 
@@ -508,6 +513,74 @@ describe("Add customer", () => {
     await user.click(form.button("Close"));
 
     expect(form.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Add customer: the disabled customers", () => {
+  it("lists them under the form, each with Enable", async () => {
+    mockApi({
+      listed: [...LISTED, { id: 5, name: "Initech", enabled: false }],
+    });
+    const form = await renderForm();
+
+    const list = form.disabledList();
+    expect(list).not.toBeNull();
+    expect(list).toHaveTextContent("Disabled customers");
+    expect(list).toHaveTextContent(DISABLED_CUSTOMERS_NOTE);
+    const rows = within(list!).getAllByRole("listitem", { hidden: true });
+    expect(rows.map((row) => row.textContent)).toEqual(["OldEnable", "InitechEnable"]);
+    expect(within(rows[1]).getByRole("button", { hidden: true })).toHaveAccessibleName(
+      "Enable Initech",
+    );
+  });
+
+  it("enables one with a request id, notifies and closes", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+
+    await user.click(form.button("Enable Old"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/customers/3/enable",
+        body: { request_id: expect.any(String) },
+      },
+    ]);
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Old enabled again · your tracker connection restarts",
+    ]);
+  });
+
+  it("enables one though something is typed into the form", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm();
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+
+    await user.click(form.button("Enable Old"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes().map((call) => call.path)).toEqual(["/api/customers/3/enable"]);
+  });
+
+  it("is left out when there are none", async () => {
+    mockApi({ listed: LISTED.filter((c) => c.enabled) });
+    const form = await renderForm();
+
+    expect(form.disabledList()).toBeNull();
+    expect(form.drawer).not.toHaveTextContent("Disabled customers");
+  });
+
+  it("is left out when updating", async () => {
+    mockApi();
+    const form = await renderForm(ACME);
+
+    expect(form.disabledList()).toBeNull();
+    expect(form.queryButton("Enable Old")).not.toBeInTheDocument();
   });
 });
 

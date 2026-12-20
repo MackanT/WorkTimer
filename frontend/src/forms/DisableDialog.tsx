@@ -5,8 +5,9 @@
  * in a card's.
  *
  * "Disable <name>?" says what happens — "It disappears from the Time Tracker.
- * The Data Input page can enable it again.", a customer's adding "Your
- * tracker connection restarts." — over Cancel and Disable. While a timer runs
+ * Add project can enable it again." (a customer's: "Add customer can enable it
+ * again. Your tracker connection restarts."; spec next-ui-build-3, ticket 04,
+ * decision 43) — over Cancel and Disable. While a timer runs
  * on the project, or on any of the customer's projects (the running timers,
  * or the card's own rows), it says so instead and offers only Close: the
  * timer is stopped first. The server checks again, and its refusal (a timer
@@ -52,8 +53,10 @@ export type DisableTarget =
   | { kind: "project"; customer: TimeCustomer; project: TimeProject }
   | { kind: "customer"; customer: TimeCustomer };
 
-export const DISABLE_TEXT =
-  "It disappears from the Time Tracker. The Data Input page can enable it again.";
+export const DISABLE_PROJECT_TEXT =
+  "It disappears from the Time Tracker. Add project can enable it again.";
+export const DISABLE_CUSTOMER_TEXT =
+  "It disappears from the Time Tracker. Add customer can enable it again.";
 export const RESTART_TEXT = "Your tracker connection restarts.";
 export const STOP_PROJECT_TEXT = "Stop its timer first, then disable the project.";
 
@@ -188,7 +191,9 @@ export function DisableDialog({ target, onClose }: DisableDialogProps) {
       ? runningTexts(target, running)
       : [
           disableTitle(name),
-          target.kind === "project" ? DISABLE_TEXT : `${DISABLE_TEXT} ${RESTART_TEXT}`,
+          target.kind === "project"
+            ? DISABLE_PROJECT_TEXT
+            : `${DISABLE_CUSTOMER_TEXT} ${RESTART_TEXT}`,
         ];
 
   return (

@@ -9,7 +9,8 @@ import { setNotifier, type Notification } from "../shell/notify";
 import { theme } from "../theme";
 import type { RunningTimer } from "../timers/useTimers";
 import {
-  DISABLE_TEXT,
+  DISABLE_CUSTOMER_TEXT,
+  DISABLE_PROJECT_TEXT,
   DisableDialog,
   RESTART_TEXT,
   STOP_PROJECT_TEXT,
@@ -151,7 +152,9 @@ describe("disabling a project", () => {
     mockApi();
     const { dialog, buttons } = await renderDialog(DISABLE_BUILD, "Disable Build?");
 
-    expect(dialog).toHaveTextContent(DISABLE_TEXT);
+    expect(dialog).toHaveTextContent(DISABLE_PROJECT_TEXT);
+    expect(dialog).toHaveTextContent("Add project can enable it again.");
+    expect(dialog).not.toHaveTextContent("Data Input");
     expect(dialog).not.toHaveTextContent(RESTART_TEXT);
     expect(buttons()).toEqual(["Cancel", "Disable"]);
     expect(disables()).toEqual([]);
@@ -263,7 +266,9 @@ describe("disabling a customer", () => {
 
     const { dialog, buttons } = await renderDialog(DISABLE_ACME, "Disable Acme?");
 
-    expect(dialog).toHaveTextContent(`${DISABLE_TEXT} ${RESTART_TEXT}`);
+    expect(dialog).toHaveTextContent(`${DISABLE_CUSTOMER_TEXT} ${RESTART_TEXT}`);
+    expect(dialog).toHaveTextContent("Add customer can enable it again.");
+    expect(dialog).not.toHaveTextContent("Data Input");
     expect(buttons()).toEqual(["Cancel", "Disable"]);
   });
 

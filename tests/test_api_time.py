@@ -1,6 +1,7 @@
 """GET /api/time, the Time Tracker's view (spec next-ui-build-1, ticket 05):
 the range of each span on the user's calendar, and the numbers the NiceGUI
-page shows for it, from get_customer_ui_list.
+page shows for it, from get_customer_ui_list. Each card lists its customer's
+disabled projects too (spec next-ui-build-3 C1: the ⋮'s "Enable a project").
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, a
@@ -217,6 +218,44 @@ def test_each_card_has_its_customers_colour(monkeypatch, app_db, tmp_path, froze
         ("Globex", "#e11d48"), ("Umbrella", None), ("Acme", None)]
 
 
+@pytest.mark.postgres
+def test_each_card_lists_its_customers_disabled_projects(monkeypatch, app_db, tmp_path, frozen):
+    """The ⋮'s "Enable a project (N)" (spec next-ui-build-3 C1): in the
+    user's order, empty when none; a disabled customer has no card, so its
+    projects are listed nowhere."""
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    globex = _customer_id(db, "Globex")
+    db.insert_project("Globex", "Archive")
+    db.disable_project("Globex", "Archive")
+    ids = {p.project_name: p.project_id for p in db.get_customer_projects(globex)}
+
+    view = client.get("/api/time", params={"span": "Day"}).json()
+
+    assert [(c["name"], c["disabled_projects"]) for c in view["customers"]] == [
+        ("Globex", [{"id": ids["Archive"], "name": "Archive"}, {"id": ids["Old"], "name": "Old"}]),
+        ("Umbrella", []),
+        ("Acme", []),
+    ]
+    assert [p["name"] for p in view["customers"][0]["projects"]] == ["Ops"]  # only enabled ones
+
+
+@pytest.mark.postgres
+def test_a_project_enabled_again_leaves_the_disabled_list(monkeypatch, app_db, tmp_path, frozen):
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _, old = _ids(db, "Globex", "Old")
+
+    assert client.post(f"/api/projects/{old}/enable", json={}).status_code == 200
+    view = client.get("/api/time", params={"span": "Day"}).json()
+
+    globex = next(c for c in view["customers"] if c["name"] == "Globex")
+    assert globex["disabled_projects"] == []
+    assert [p["name"] for p in globex["projects"]] == ["Ops", "Old"]
+
+
 @pytest.mark.parametrize("stored, shown", [
     ("#0ea5e9", "#0ea5e9"), ("#0EA5E9", "#0ea5e9"), (" #0ea5e9 ", "#0ea5e9"),
     (None, None), ("", None), ("red", None), ("#abc", None), ("#0ea5e9ff", None),
@@ -323,9 +362,13 @@ def test_another_users_customers_never_appear(monkeypatch, app_db, hosted, tmp_p
     hers.insert_customer("Acme", "2026-01-01", 500, currency="EUR")  # the same name is hers too
     hers.insert_project("Acme", "Design")
 
+    hers.insert_project("Acme", "Old")
+    hers.disable_project("Acme", "Old")
+
     view = client.get("/api/time", headers=ada, params={"span": "Year"}).json()
     assert [(c["name"], c["currency"], [p["name"] for p in c["projects"]])
             for c in view["customers"]] == [("Acme", "EUR", ["Design"])]
+    assert [p["name"] for p in view["customers"][0]["disabled_projects"]] == ["Old"]
     assert view["customers"][0]["id"] == _customer_id(hers, "Acme")
     assert view["customers"][0]["id"] != _customer_id(_data_layer(1, tmp_path), "Acme")
     assert client.get("/api/time", headers=bob, params={"span": "Year"}).json()["customers"] == []

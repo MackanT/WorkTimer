@@ -2,9 +2,11 @@
 /api/projects (a customer's projects, enabled or not), POST /api/projects
 (add, or enable a disabled one of that name again; an enabled one's name is a
 409) and PUT /api/projects/{id} (rename, set or clear the default work item;
-another project's name is a 409), with request ids that make a repeat count
-once, per user, and row-level security: another user's customer or project is
-not found.
+another project's name is a 409), and POST /api/projects/{id}/enable (spec
+next-ui-build-3, ticket 04: Add project's list and the card ⋮'s "Enable a
+project"; an enabled one answers as it is, a disabled customer's is a 409),
+with request ids that make a repeat count once, per user, and row-level
+security: another user's customer or project is not found.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -393,6 +395,98 @@ def test_a_repeated_update_with_the_same_request_id_counts_once(client, app_db, 
     assert _projects(db, "Acme")["Core"] == (build, True, 2)  # ...and nothing changed again
 
 
+# ── POST /api/projects/{id}/enable ──────────────────────────────────────────
+
+
+@pytest.mark.postgres
+def test_an_enable_brings_a_disabled_project_back_with_its_work_item(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme = _customer(db, "Acme")
+    old, _, _ = _projects(db, "Acme")["Old"]
+    assert "Old" not in _card(client, "Acme")
+
+    response = client.post(f"/api/projects/{old}/enable", json={})
+
+    assert (response.status_code, response.json()) == (200, {
+        "id": old, "customer_id": acme, "name": "Old", "enabled": True, "work_item_id": 77})
+    assert _projects(db, "Acme")["Old"] == (old, True, 77)
+    assert _card(client, "Acme") == ["Build", "Old", "Support"]
+
+
+@pytest.mark.postgres
+def test_an_enabled_project_answers_as_it_is(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    before = _projects(db, "Acme")
+    build, _, _ = before["Build"]
+
+    response = client.post(f"/api/projects/{build}/enable", json={})
+
+    assert response.status_code == 200
+    assert response.json() == {"id": build, "customer_id": _customer(db, "Acme"),
+                               "name": "Build", "enabled": True, "work_item_id": 4812}
+    assert _projects(db, "Acme") == before
+
+
+@pytest.mark.postgres
+def test_an_enable_of_a_disabled_customers_project_is_refused(client, app_db, tmp_path):
+    """As an add to a disabled customer is, and as NiceGUI's enable_project
+    changes nothing then: the project would stay off the Time Tracker."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.enable_customer("Initech")
+    db.insert_project("Initech", "Reports")
+    db.disable_project("Initech", "Reports")
+    db.disable_customer("Initech")
+    reports, _, _ = _projects(db, "Initech")["Reports"]
+
+    response = client.post(f"/api/projects/{reports}/enable", json={})
+
+    assert (response.status_code, response.json()) == (409, {"detail": "Initech is disabled"})
+    assert _projects(db, "Initech")["Reports"][1] is False
+
+
+@pytest.mark.postgres
+def test_an_enable_of_a_project_it_cannot_find_is_404(client, app_db, tmp_path):
+    _seed(_data_layer(1, tmp_path))
+
+    response = client.post("/api/projects/999999/enable", json={})
+
+    assert (response.status_code, response.json()) == (404, {"detail": "No such project"})
+
+
+@pytest.mark.postgres
+def test_a_repeated_enable_with_the_same_request_id_counts_once(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    old, _, _ = _projects(db, "Acme")["Old"]
+    body = {"request_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"}
+
+    first = client.post(f"/api/projects/{old}/enable", json=body)
+    db.disable_project("Acme", "Old")  # disabled again, on the Data Input page
+    again = client.post(f"/api/projects/{old}/enable", json=body)
+
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert again.json() == first.json()  # the first answer...
+    assert _projects(db, "Acme")["Old"][1] is False  # ...and nothing enabled again
+    assert client.post(f"/api/projects/{old}/enable", json={}).status_code == 200
+    assert _projects(db, "Acme")["Old"][1] is True
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("request_id", ["", "x" * 101])
+def test_an_enable_with_a_bad_request_id_is_422(client, app_db, tmp_path, request_id):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    old, _, _ = _projects(db, "Acme")["Old"]
+
+    response = client.post(f"/api/projects/{old}/enable", json={"request_id": request_id})
+
+    assert response.status_code == 422
+    assert _projects(db, "Acme")["Old"][1] is False
+
+
 # ── Each user's own ─────────────────────────────────────────────────────────
 
 
@@ -405,15 +499,19 @@ def test_another_users_customer_and_project_are_not_found(client, app_db, hosted
     before = _projects(db, "Acme")
     ada = {ACCESS_HEADER: token(sub=ADA)}
 
+    old, _, _ = before["Old"]
+
     listed = client.get("/api/projects", headers=ada, params={"customer_id": acme})
     added = client.post("/api/projects", headers=ada, json={"customer_id": acme, "name": "X"})
     updated = client.put(f"/api/projects/{build}", headers=ada,
                          json={"name": "X", "work_item_id": None})
+    enabled = client.post(f"/api/projects/{old}/enable", headers=ada, json={})
 
     assert (listed.status_code, listed.json()) == (404, {"detail": "No such customer"})
     assert (added.status_code, added.json()) == (404, {"detail": "No such customer"})
     assert (updated.status_code, updated.json()) == (404, {"detail": "No such project"})
-    assert _projects(db, "Acme") == before
+    assert (enabled.status_code, enabled.json()) == (404, {"detail": "No such project"})
+    assert _projects(db, "Acme") == before  # Old still disabled
 
 
 @pytest.mark.postgres
@@ -440,6 +538,30 @@ def test_each_user_adds_to_their_own_customers_and_their_request_ids_are_theirs(
 
 
 @pytest.mark.postgres
+def test_each_user_enables_their_own_and_their_request_ids_are_theirs(
+        client, app_db, hosted, tmp_path):
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+    bob = {ACCESS_HEADER: token(sub=BOB, email="bob@example.com")}
+    hers = _data_layer(client.get("/api/me", headers=ada).json()["user_key"], tmp_path)
+    his = _data_layer(client.get("/api/me", headers=bob).json()["user_key"], tmp_path)
+    for db, project in ((hers, "Design"), (his, "Reports")):
+        db.insert_customer("Acme", "2026-01-01", 500)
+        db.insert_project("Acme", project)
+        db.disable_project("Acme", project)
+    same = "2e1d0c9b-8a7f-4e6d-9c5b-4a3f2e1d0c9b"
+
+    first = client.post(f"/api/projects/{_projects(hers, 'Acme')['Design'][0]}/enable",
+                        headers=ada, json={"request_id": same})
+    second = client.post(f"/api/projects/{_projects(his, 'Acme')['Reports'][0]}/enable",
+                         headers=bob, json={"request_id": same})
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert second.json()["name"] == "Reports"  # not Ada's answer
+    assert _card(client, "Acme", **ada) == ["Design"]
+    assert _card(client, "Acme", **bob) == ["Reports"]
+
+
+@pytest.mark.postgres
 def test_cross_site_writes_are_refused(client, app_db, tmp_path):
     db = _data_layer(1, tmp_path)
     _seed(db)
@@ -450,15 +572,17 @@ def test_cross_site_writes_are_refused(client, app_db, tmp_path):
                         json={"customer_id": _customer(db, "Acme"), "name": "X"})
     updated = client.put(f"/api/projects/{before['Build'][0]}", headers=cross,
                          json={"name": "X", "work_item_id": None})
+    enabled = client.post(f"/api/projects/{before['Old'][0]}/enable", headers=cross, json={})
 
-    assert (added.status_code, updated.status_code) == (403, 403)
+    assert (added.status_code, updated.status_code, enabled.status_code) == (403, 403, 403)
     assert _projects(db, "Acme") == before
 
 
 def test_the_project_routes_need_a_sign_in(client, hosted):
     for response in (client.get("/api/projects", params={"customer_id": 1}),
                      client.post("/api/projects", json={"customer_id": 1, "name": "X"}),
-                     client.put("/api/projects/1", json={"name": "X", "work_item_id": None})):
+                     client.put("/api/projects/1", json={"name": "X", "work_item_id": None}),
+                     client.post("/api/projects/1/enable", json={})):
         assert response.status_code == 401
         assert response.json() == {"detail": "Not signed in"}
 
@@ -478,3 +602,22 @@ def test_niceguis_insert_and_update_project_are_as_they_were(app_db, tmp_path):
     db.update_project("Acme", "Build", "Build", 0)
     assert _projects(db, "Acme")["Build"][2] is None
     assert db.insert_project("Acme", "Old") is True  # enabled again, as add_project
+
+
+@pytest.mark.postgres
+def test_niceguis_enable_project_is_as_it_was(app_db, tmp_path):
+    """The new rules are in enable_project_again (spec next-ui-build-3 C4):
+    NiceGUI's enable_project still goes by names, and still changes nothing
+    for a disabled customer's project."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+
+    db.enable_project("Acme", "Old")
+    assert _projects(db, "Acme")["Old"][1] is True
+
+    db.enable_customer("Initech")
+    db.insert_project("Initech", "Reports")
+    db.disable_project("Initech", "Reports")
+    db.disable_customer("Initech")
+    db.enable_project("Initech", "Reports")
+    assert _projects(db, "Initech")["Reports"][1] is False

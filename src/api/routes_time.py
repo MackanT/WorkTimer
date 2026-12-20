@@ -10,6 +10,11 @@ its own currency (get_time_tracker_customers), so a customer without projects
 has one too. A card's colour is the customer's when it is #rrggbb, the Data
 Input dialog's picker's format; anything else stored (blank, a name typed into
 the field) gives no colour, so no dot (spec next-ui-build-2 decision 29).
+
+Each card also lists its customer's disabled projects, `disabled_projects`
+(spec next-ui-build-3 C1, decision 43; get_disabled_projects): the card ⋮'s
+"Enable a project (N)", which enables one through POST
+/api/projects/{id}/enable.
 """
 
 import re
@@ -21,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from .. import clock, helpers
 from .deps import ApiUser, CurrentUser
-from .models import Span, TimeCustomer, TimeProject, TimeView, ViewSpan
+from .models import DisabledProject, Span, TimeCustomer, TimeProject, TimeView, ViewSpan
 
 BOTH_DATES = "Give both start and end"
 SPAN_OR_DATES = "Give a span or start and end, not both"
@@ -43,10 +48,11 @@ async def time_tracker(
     end: Annotated[date | None, Query(
         description="Custom: the range's last day, YYYY-MM-DD (with start, without span)")] = None,
 ) -> TimeView:
-    """Every enabled customer in the user's order, each with its currency and
+    """Every enabled customer in the user's order, each with its currency,
     its enabled projects' hours and bonus in the range (running timers counted
-    up to now), and the range itself. 422 when only one of start and end is
-    given, when a span comes with them, or when start is after end."""
+    up to now) and its disabled projects, and the range itself. 422 when only
+    one of start and end is given, when a span comes with them, or when start
+    is after end."""
     view_span: ViewSpan
     if start is not None or end is not None:
         if start is None or end is None:
@@ -64,8 +70,10 @@ async def time_tracker(
                                end_date=_key(last))
     customers = await user.call("get_time_tracker_customers")
     running = await user.call("get_running_timers")
+    disabled = await user.call("get_disabled_projects")
     return TimeView(span=view_span, start=first, end=last,
-                    customers=_cards(customers, projects, _project_ids(running)))
+                    customers=_cards(customers, projects, _project_ids(running),
+                                     _disabled(disabled)))
 
 
 async def _span_range(user: ApiUser, span: Span) -> tuple[date, date]:
@@ -99,11 +107,22 @@ def _project_ids(running: pd.DataFrame) -> set[int]:
     return set() if running.empty else {int(p) for p in running["project_id"]}
 
 
-def _cards(customers, projects: pd.DataFrame, running: set[int]) -> list[TimeCustomer]:
+def _disabled(rows) -> dict[int, list[DisabledProject]]:
+    """get_disabled_projects' projects by customer, each customer's in its order."""
+    disabled: dict[int, list[DisabledProject]] = {}
+    for row in rows:
+        disabled.setdefault(row.customer_id, []).append(
+            DisabledProject(id=row.project_id, name=row.project_name))
+    return disabled
+
+
+def _cards(customers, projects: pd.DataFrame, running: set[int],
+           disabled: dict[int, list[DisabledProject]]) -> list[TimeCustomer]:
     """One card per customer of get_time_tracker_customers (its order, names
     and currencies), each with its rows of get_customer_ui_list (their order:
-    the user's). A customer the second read missed, enabled in between, comes
-    last, from the first read's row, without its colour until the next read."""
+    the user's) and its disabled projects. A customer the second read missed,
+    enabled in between, comes last, from the first read's row, without its
+    colour and disabled projects until the next read."""
     rows: dict[int, list[TimeProject]] = {}
     seen: dict[int, tuple[str, str]] = {}
     for row in projects.itertuples(index=False):
@@ -115,7 +134,8 @@ def _cards(customers, projects: pd.DataFrame, running: set[int]) -> list[TimeCus
         seen.setdefault(customer, (str(row.customer_name), str(row.currency)))
 
     cards = [TimeCustomer(id=c.customer_id, name=c.customer_name, currency=c.currency,
-                          color=_color(c.color), projects=rows.pop(c.customer_id, []))
+                          color=_color(c.color), projects=rows.pop(c.customer_id, []),
+                          disabled_projects=disabled.get(c.customer_id, []))
              for c in customers]
     cards += [TimeCustomer(id=customer, name=seen[customer][0], currency=seen[customer][1],
                            projects=left)

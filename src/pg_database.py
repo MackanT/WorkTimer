@@ -311,7 +311,8 @@ class EntryConflict(ValueError):
 class ProjectConflict(ValueError):
     """add_project or change_project refused: the name is another project's
     of the same customer (for add_project an enabled one's: a disabled one is
-    enabled again), or add_project's customer is disabled."""
+    enabled again), or add_project's or enable_project_again's customer is
+    disabled."""
 
 
 class DisableConflict(ValueError):
@@ -1467,10 +1468,11 @@ class PgDatabase:
     _RUNNING = "te.ended_at is null and te.deleted_at is null"
 
     def disable_idle_project(self, project_id: int) -> ProjectInfo:
-        """The project disabled (off the Time Tracker; the Data Input page
-        enables it again), and as it is then. DisableConflict "A timer runs on
-        <name>. Stop it first." while one runs on it; LookupError when the
-        user has no such project. A disabled project stays disabled."""
+        """The project disabled (off the Time Tracker; Add project, NiceGUI's
+        Data Input page and enable_project_again enable it again), and as it
+        is then. DisableConflict "A timer runs on <name>. Stop it first."
+        while one runs on it; LookupError when the user has no such project.
+        A disabled project stays disabled."""
         with self._tx() as conn:
             row = conn.execute(f"select {self._PROJECT_INFO} from projects "
                                f"where key_project = %s for update",
@@ -1490,7 +1492,8 @@ class PgDatabase:
 
     def disable_idle_customer(self, customer_id: int) -> CustomerInfo:
         """The customer disabled (it and its projects are off the Time
-        Tracker; the Data Input page enables it again), and as it is then.
+        Tracker; Add customer, NiceGUI's Data Input page and
+        enable_customer_again enable it again), and as it is then.
         DisableConflict "A timer runs on <project>. Stop it first." while one
         runs on any of its projects, enabled or not (the first by name);
         LookupError when the user has no such customer."""
@@ -1517,6 +1520,56 @@ class PgDatabase:
                          (int(customer_id),))
             self.log_engine.info(f"Disabled customer {customer_name}")
             return CustomerInfo(int(customer_id), customer_name, enabled=False)
+
+    # The new front end's Enable again (spec next-ui-build-3, ticket 04;
+    # decision 43): Add project's list of disabled projects and the customer
+    # ⋮'s "Enable a project", by key and typed (C4), so NiceGUI keeps its
+    # enable_project as it is. Customers come back through
+    # enable_customer_again.
+
+    def enable_project_again(self, project_id: int) -> ProjectInfo:
+        """The disabled project back on the Time Tracker, its default work
+        item and time as they were, and as it is then; an enabled one stays
+        as it is. ProjectConflict "<customer> is disabled" when its customer
+        is (as add_project refuses it, and NiceGUI's enable_project changes
+        nothing then); LookupError when the user has no such project. The
+        customer's row is locked first, as add_project's, so a disable of the
+        customer at the same time comes before or after it."""
+        with self._tx() as conn:
+            customer = self._one(conn, "select fk_customer from projects where key_project = %s",
+                                 (int(project_id),))
+            if customer is None:
+                raise LookupError(f"No project {project_id}")
+            customer_name, customer_enabled = conn.execute(
+                "select customer_name, is_enabled from customers "
+                "where key_customer = %s for update", (customer,)).fetchone()
+            if not customer_enabled:
+                raise ProjectConflict(f"{customer_name} is disabled")
+            row = conn.execute(f"select {self._PROJECT_INFO} from projects "
+                               f"where key_project = %s for update",
+                               (int(project_id),)).fetchone()
+            project = self._project_info(row)
+            if project.enabled:
+                return project
+            row = conn.execute(f"update projects set is_enabled = true where key_project = %s "
+                               f"returning {self._PROJECT_INFO}",
+                               (project.project_id,)).fetchone()
+        self.log_engine.info(f"Enabled project {project.project_name} of {customer_name} again")
+        return self._project_info(row)
+
+    def get_disabled_projects(self) -> list[ProjectInfo]:
+        """The disabled projects of the enabled customers, in the Time
+        Tracker's order (the customers', then each one's projects'): the
+        customer ⋮'s "Enable a project"."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select p.key_project, p.fk_customer, p.project_name, p.is_enabled, "
+                "p.bk_work_item "
+                "from projects p join customers c on c.key_customer = p.fk_customer "
+                "where c.is_enabled and not p.is_enabled "
+                f'order by {_CUSTOMER_ORDER}, p.sort_order, p.project_name collate "C"'
+            ).fetchall()
+        return [self._project_info(row) for row in rows]
 
     # The new front end's customer form (spec next-ui-build-2, ticket 04;
     # decisions 31 and 32): by key and typed (C5), so NiceGUI keeps

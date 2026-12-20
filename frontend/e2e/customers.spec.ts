@@ -13,10 +13,15 @@
  * Save asks first and re-prices the logged time, and the Time Tracker's
  * totals follow; ✕ removes a rate change after asking.
  *
+ * Enable again (spec next-ui-build-3, ticket 04; decision 43): Add customer
+ * lists the disabled customers under the form, each with Enable, which brings
+ * one back with a notification.
+ *
  * The specs share one seeded database: the customers added here are this
  * spec's own (made-up names), and each is disabled again through the API at
  * the end, as is Norrby Media after it is enabled, so the other specs find the
- * Time Tracker as seeded (its five cards, one without a colour).
+ * Time Tracker as seeded (its five cards, one without a colour). The customer
+ * enabled from Add customer's list is this spec's own too, disabled first.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -233,6 +238,38 @@ test("a disabled customer's name offers Enable instead, which brings it back", a
     await expect(notification(page, `${name} enabled again${RESTARTS}`)).toBeVisible();
     await expect(drawer).toBeHidden();
     await expect(card(page, name)).toBeVisible();
+    expect((await details(request, name)).rates).toHaveLength(1); // no rate change
+  } finally {
+    await disableAgain(request, name);
+  }
+});
+
+test("Add customer lists the disabled customers, and Enable brings one back", async ({
+  page,
+  request,
+}) => {
+  const name = "Lindholm Tryck";
+  await addCustomer(request, { name });
+  await disableAgain(request, name); // this spec's own, disabled first
+  await openTimeTracker(page);
+  await expect(card(page, name)).toHaveCount(0);
+  try {
+    await page.getByRole("button", { name: "Add customer", exact: true }).click();
+    const drawer = page.getByRole("dialog", { name: "Add customer" });
+    const list = drawer.getByRole("group", { name: "Disabled customers" });
+    await expect(list).toContainText(
+      "Enable one to bring it back with its projects, settings and rates.",
+    );
+    // The seed's disabled customers are listed too.
+    await expect(list.getByRole("listitem").filter({ hasText: "Kvarnby Tryck" })).toHaveCount(1);
+    await list.getByRole("button", { name: `Enable ${name}`, exact: true }).click();
+
+    await expect(notification(page, `${name} enabled again${RESTARTS}`)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    await expect(card(page, name)).toBeVisible();
+    expect((await customers(request)).find((c) => c.name === name)).toMatchObject({
+      enabled: true,
+    });
     expect((await details(request, name)).rates).toHaveLength(1); // no rate change
   } finally {
     await disableAgain(request, name);

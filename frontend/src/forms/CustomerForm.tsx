@@ -42,6 +42,13 @@
  * notifies "<name> added", "<name> updated" or "<name> enabled again", with
  * "· your tracker connection restarts" when the server says it does, and the
  * cards load again; a refusal keeps the form open with its message.
+ *
+ * Adding lists the disabled customers under the form, "Disabled customers"
+ * (spec next-ui-build-3, ticket 04; decision 43; from GET /api/customers),
+ * each with Enable, which enables it as "Enable X" does: the drawer closes,
+ * the card is back, and a notification says "<name> enabled again". The list
+ * is left out when there are none, when updating, and while the name typed is
+ * a disabled customer's (the form offers "Enable X" then).
  */
 import {
   Button,
@@ -72,6 +79,7 @@ import { todayIn } from "../time/clock";
 import { isPickedDay } from "../time/format";
 import { useRequestId } from "../timers/useTimers";
 import { FormDrawer, type Confirmation } from "./FormDrawer";
+import { EnableList } from "./ProjectForm";
 import { RateChangeSummary, RateSection, type RateDraft } from "./RateSection";
 import { TrackerFields, type TrackerValue } from "./TrackerFields";
 
@@ -92,6 +100,9 @@ export const RATE_LABEL = "Rate (SEK/h)";
 export const NEW_CURRENCY_NOTE = "A new customer is in SEK, as today.";
 export const ENABLE_NOTE =
   "It comes back with its projects, settings and hourly rates as they were. No rate changes.";
+export const DISABLED_CUSTOMERS = "Disabled customers";
+export const DISABLED_CUSTOMERS_NOTE =
+  "Enable one to bring it back with its projects, settings and rates.";
 export const RESTARTS = " · your tracker connection restarts";
 export const BAD_EXPECTED = "Expected work is a percentage from 0 to 999.99.";
 export const BAD_RATE = "A rate is a whole number, 0 or more.";
@@ -590,14 +601,19 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
           onConfirm: store,
         }
       : null;
-  const enable = () => {
-    if (!offer || busy) return;
+  const enableAgain = (id: number) => {
+    if (busy) return;
     setError(null);
     save.mutate(
-      { kind: "enable", id: offer.id },
+      { kind: "enable", id },
       { onSuccess: (saved) => done(saved, `${saved.name} enabled again`), onError: failed },
     );
   };
+  const enable = () => {
+    if (offer) enableAgain(offer.id);
+  };
+  // Adding: the disabled customers, to enable one again.
+  const disabled = adding ? (customers.data?.customers ?? []).filter((c) => !c.enabled) : [];
 
   const loadFailure = [me, customers, details, trackers].find(
     (query) => query.isError && !(query.error instanceof SignedOutError),
@@ -809,6 +825,16 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
               trackers={trackers.data?.trackers}
               disabled={frozen || (!adding && own === undefined)}
             />
+
+            {disabled.length > 0 && (
+              <EnableList
+                title={DISABLED_CUSTOMERS}
+                note={DISABLED_CUSTOMERS_NOTE}
+                items={disabled}
+                disabled={frozen}
+                onEnable={enableAgain}
+              />
+            )}
           </>
         )}
 

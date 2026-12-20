@@ -13,10 +13,20 @@ update_project as they are, and take request ids (C2): a repeat within 24
 hours gets the first answer and changes nothing.
 
 POST /api/projects/{project_id}/disable (ticket 03, decision 33) takes the
-project off the Time Tracker; the Data Input page enables it again. It is
-refused with 409 "A timer runs on <name>. Stop it first." while one runs on
-it, the check and the disable in one transaction (disable_idle_project, C5:
-NiceGUI keeps its disable_project), and takes a request id too.
+project off the Time Tracker; Add project and the customer ⋮'s "Enable a
+project" enable it again. It is refused with 409 "A timer runs on <name>.
+Stop it first." while one runs on it, the check and the disable in one
+transaction (disable_idle_project, C5: NiceGUI keeps its disable_project),
+and takes a request id too.
+
+POST /api/projects/{project_id}/enable (spec next-ui-build-3, ticket 04;
+decision 43) brings a disabled project back, its default work item and time
+as they were: Add project's list of the customer's disabled projects and the
+customer ⋮'s "Enable a project". An enabled one answers as it is; a project of
+a disabled customer is refused with 409 "<customer> is disabled", as an add
+to it is. It writes through a new typed data-layer method
+(enable_project_again, C4), so NiceGUI keeps its enable_project, and takes a
+request id (C2).
 
 A customer or project the user does not have is a 404, returned as JSON (spec
 B1): row-level security hides another user's, so it is not found either.
@@ -36,6 +46,7 @@ from .models import (
     ApiError,
     CustomerProjects,
     Disable,
+    EnableProject,
     Project,
     UpdateProject,
 )
@@ -45,7 +56,8 @@ NO_SUCH_CUSTOMER = "No such customer"
 NO_SUCH_PROJECT = "No such project"
 
 REQUESTS = RequestIds()
-"""The project requests' ids (add, update, disable), each user's, kept for 24 hours."""
+"""The project requests' ids (add, update, disable, enable), each user's, kept
+for 24 hours."""
 
 router = APIRouter(tags=["projects"])
 
@@ -145,9 +157,9 @@ async def disable_project(
     body: Disable,
 ) -> JSONResponse:
     """Disable the project, and answer it as it is then: it leaves the Time
-    Tracker, and the Data Input page can enable it again. 409 "A timer runs
-    on <project>. Stop it first." while one does. With a request id, a
-    repeat within 24 hours gets the first answer and changes nothing."""
+    Tracker, and Add project can enable it again. 409 "A timer runs on
+    <project>. Stop it first." while one does. With a request id, a repeat
+    within 24 hours gets the first answer and changes nothing."""
 
     async def disable() -> Answer:
         try:
@@ -159,6 +171,38 @@ async def disable_project(
         return Answer(200, jsonable_encoder(_project(row)))
 
     answer = await REQUESTS.answer(user.key, body.request_id, disable)
+    return JSONResponse(answer.body, status_code=answer.status)
+
+
+@router.post(
+    "/projects/{project_id}/enable",
+    response_model=Project,
+    responses={
+        404: {"model": ApiError, "description": "The user has no such project"},
+        409: {"model": ApiError, "description": "The project's customer is disabled"},
+    },
+)
+async def enable_project(
+    user: CurrentUser,
+    project_id: Annotated[int, Path(description="The project's key")],
+    body: EnableProject,
+) -> JSONResponse:
+    """Enable a disabled project again, its default work item and time as
+    they were, and answer it as it is then: it is back on the Time Tracker.
+    An enabled one stays as it is. 409 "<customer> is disabled" for a project
+    of a disabled customer. With a request id, a repeat within 24 hours gets
+    the first answer and changes nothing."""
+
+    async def enable() -> Answer:
+        try:
+            row = await user.call("enable_project_again", project_id)
+        except LookupError:
+            return Answer(404, {"detail": NO_SUCH_PROJECT})
+        except ProjectConflict as e:
+            return Answer(409, {"detail": str(e)})
+        return Answer(200, jsonable_encoder(_project(row)))
+
+    answer = await REQUESTS.answer(user.key, body.request_id, enable)
     return JSONResponse(answer.body, status_code=answer.status)
 
 
