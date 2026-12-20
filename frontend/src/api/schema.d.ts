@@ -47,11 +47,11 @@ export interface paths {
         /**
          * Update Customer
          * @description Rename the customer and set its settings, each as given (null clears
-         *     it), and with `rate` its hourly rate from a day, in one transaction: the
-         *     entries dated where the rate changes are re-priced. Its currency stays.
-         *     When that touches the tracker connection, it restarts in the background.
-         *     With a request id, a repeat within 24 hours gets the first answer and
-         *     changes nothing.
+         *     it; the colour left out stays as stored), and with `rate` its hourly rate
+         *     from a day, in one transaction: the entries dated where the rate changes
+         *     are re-priced. Its currency stays. When that touches the tracker
+         *     connection, it restarts in the background. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
          */
         put: operations["update_customer"];
         post?: never;
@@ -494,11 +494,12 @@ export interface paths {
         /**
          * Start Timer
          * @description Start the project's timer, now, at start_time (the user's clock) or at
-         *     the device's time, and answer it with its state. 422 {"detail": ...} when
-         *     the device's time is more than 2 minutes ahead ("device_time is in the
-         *     future"), and when start_time is ("The start is in the future"). With a
-         *     request id, a repeat within 24 hours gets the first answer and starts
-         *     nothing.
+         *     the device's time, and answer it with its state. start_time sets the
+         *     start when it is given; device_time is checked all the same, as for a
+         *     stop. 422 {"detail": ...} when the device's time is more than 2 minutes
+         *     ahead ("device_time is in the future"), with or without start_time, and
+         *     when start_time is ("The start is in the future"). With a request id, a
+         *     repeat within 24 hours gets the first answer and starts nothing.
          */
         post: operations["start_timer"];
         delete?: never;
@@ -1383,7 +1384,7 @@ export interface components {
         StartTimer: {
             /**
              * Device Time
-             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it and start_time, the timer starts now
+             * @description When the start happened on the device, ISO 8601 with its offset: the timer starts then, unless start_time is given. Not more than 2 minutes ahead of the server (else 422), with start_time too. Without it and start_time, the timer starts now
              */
             device_time?: string | null;
             /** Project Id */
@@ -1395,7 +1396,7 @@ export interface components {
             request_id?: string | null;
             /**
              * Start Time
-             * @description Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer starts then, whatever device_time says. Not more than 2 minutes ahead of now
+             * @description Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. It sets the start: the timer starts then, not at device_time. Not more than 2 minutes ahead of now (else 422). A device_time sent with it is still checked, as for a stop: more than 2 minutes ahead of the server is a 422
              */
             start_time?: string | null;
         };
@@ -1743,15 +1744,15 @@ export interface components {
         /**
          * UpdateCustomer
          * @description Change a customer's name and settings (PUT /api/customers/{id}): each
-         *     as given, null clearing it, and with `rate` its hourly rate from a day.
-         *     The currency stays as it is.
+         *     as given, null clearing it, the colour as it is when left out, and with
+         *     `rate` its hourly rate from a day. The currency stays as it is.
          */
         UpdateCustomer: {
             /**
              * Color
-             * @description Its colour, #rrggbb; null for none
+             * @description Its colour, #rrggbb; null for none. Left out, it stays as stored, also a colour that is not #rrggbb (which GET shows as null)
              */
-            color: string | null;
+            color?: string | null;
             /**
              * Expected Work Pct
              * @description How much of the user's time it is expected to take, in percent; null for none
@@ -1759,7 +1760,7 @@ export interface components {
             expected_work_pct: number | null;
             /**
              * Extra Tracker Projects
-             * @description The tracker projects it links beyond the main one (Azure DevOps); each kept once, the main one left out
+             * @description The tracker projects it links beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one
              */
             extra_tracker_projects: string[];
             /**
@@ -1781,7 +1782,7 @@ export interface components {
             tracker: string | null;
             /**
              * Tracker Project
-             * @description Its main tracker project; null for none
+             * @description Its main tracker project; null for none. Kept only with a tracker
              */
             tracker_project: string | null;
         };

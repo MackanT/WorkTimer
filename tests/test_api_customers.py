@@ -1,8 +1,9 @@
 """The customer form's routes (spec next-ui-build-2, ticket 04; decisions 31
 and 32): GET /api/customers (every customer, enabled or not), GET
 /api/customers/{id} (the form's customer), POST /api/customers (add, in SEK;
-any existing name a 409), PUT /api/customers/{id} (rename and settings;
-another customer's name a 409), POST /api/customers/{id}/enable, and the
+any existing name a 409), PUT /api/customers/{id} (rename and settings, the
+colour left out kept as stored; another customer's name a 409, also one a
+racing save took), POST /api/customers/{id}/enable, and the
 tracker section's GET /api/trackers and GET /api/trackers/{name}/projects
 (C7: a ready engine's projects, else those the customers on the tracker use;
 never connecting).
@@ -19,6 +20,8 @@ itself is tests/test_tracker_startup.py's: here it is only counted.
 """
 
 import logging
+import threading
+import time
 from datetime import date
 
 import pytest
@@ -147,13 +150,41 @@ def _cards(client, **headers) -> list[str]:
 
 
 def _update(db, customer: str, **changes) -> dict:
-    """A PUT body: the customer's settings as the form holds them, then `changes`."""
+    """A PUT body: the customer's settings as the form holds them, then
+    `changes`. The colour only when `changes` has one, as the form sends it
+    only once one is picked."""
     details = db.get_customer_details(_customer(db, customer))
-    body = {"name": details.customer_name, "color": details.color,
+    body = {"name": details.customer_name,
             "expected_work_pct": details.expected_work_pct, "tracker": details.tracker_name,
             "tracker_project": details.tracker_project,
             "extra_tracker_projects": list(details.extra_tracker_projects)}
     return {**body, **changes}
+
+
+def _store(admin: str, customer: str, **columns) -> None:
+    """The customer's `columns` written as given, past the data layer's
+    tidying: what NiceGUI's update_customer keeps as typed, or an import
+    left. `admin` is the database's admin conninfo (app_db)."""
+    import psycopg
+    from psycopg import sql
+
+    assignments = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c))
+                                     for c in columns)
+    with psycopg.connect(admin) as conn:
+        conn.execute(sql.SQL("update customers set {} where customer_name = %s")
+                     .format(assignments), (*columns.values(), customer))
+
+
+def _wait_for_a_lock_wait(admin: str) -> None:
+    """Until a statement on the database waits for a lock (for at most 10 s)."""
+    import psycopg
+
+    with psycopg.connect(admin, autocommit=True) as conn:
+        deadline = time.monotonic() + 10
+        while not conn.execute("select exists (select from pg_stat_activity where datname = "
+                               "current_database() and wait_event_type = 'Lock')").fetchone()[0]:
+            assert time.monotonic() < deadline, "no statement waits for a lock"
+            time.sleep(0.05)
 
 
 def _add(**changes) -> dict:
@@ -327,7 +358,7 @@ def test_names_count_as_typed_apart_from_spaces_around_them(client, app_db, tmp_
 @pytest.mark.postgres
 @pytest.mark.parametrize("change", [
     {"wage": -1}, {"wage": 10.5}, {"name": "  "}, {"color": "red"}, {"color": "#12345"},
-    {"expected_work_pct": -1}, {"expected_work_pct": 101}, {"valid_from": "someday"},
+    {"expected_work_pct": -1}, {"expected_work_pct": 1000}, {"valid_from": "someday"},
     {"tracker_project": " "}, {"extra_tracker_projects": [" "]}, {"request_id": ""},
 ])
 def test_an_add_with_a_bad_value_is_422_and_adds_nothing(client, app_db, tmp_path, change):
@@ -468,6 +499,73 @@ def test_more_tracker_projects_are_kept_each_once_without_the_main_one(client, a
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("customer, change, restarted", [
+    ("Globex", {"tracker_project": "GLX", "extra_tracker_projects": ["Ops"]}, False),
+    ("Acme", {"tracker": None}, True),  # its tracker projects go with it
+])
+def test_an_update_without_a_tracker_keeps_no_tracker_projects(client, app_db, restarts,
+                                                               tmp_path, customer, change,
+                                                               restarted):
+    """As an add keeps them: without a tracker, the projects sent are not kept."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    key = _customer(db, customer)
+
+    response = client.put(f"/api/customers/{key}", json=_update(db, customer, **change))
+
+    assert (response.status_code, response.json()["tracker_restarts"]) == (200, restarted)
+    after = db.get_customer_details(key)
+    assert (after.tracker_name, after.tracker_project, after.extra_tracker_projects) == (
+        None, None, ())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("change, stored", [
+    ({}, "red"),  # left out: the form sends a colour only once one is picked
+    ({"color": None}, None),  # None picked
+    ({"color": "#FB7185"}, "#fb7185"),  # another colour picked
+])
+def test_a_colour_left_out_stays_as_stored_also_one_that_is_not_hex(client, app_db, tmp_path,
+                                                                    change, stored):
+    """A stored "red" shows as no colour (C14), so the form has none to send
+    back: a rename leaves it out and the colour stays."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.update_customer("Globex", "Globex", color="red")
+    globex = _customer(db, "Globex")
+
+    response = client.put(f"/api/customers/{globex}",
+                          json=_update(db, "Globex", name="Globex Corp", **change))
+
+    assert response.status_code == 200
+    after = db.get_customer_details(globex)
+    assert (after.customer_name, after.color) == ("Globex Corp", stored)
+    # C14 still decides what is shown: "red" is no colour on the card and in the form.
+    shown = None if stored == "red" else stored
+    assert client.get(f"/api/customers/{globex}").json()["color"] == shown
+
+
+@pytest.mark.postgres
+def test_an_expected_work_above_100_is_saved_and_kept_by_an_update(client, app_db, tmp_path):
+    """0 to 999.99, as the column holds and NiceGUI takes (parity, decision
+    28): a customer saved with 120 can be updated."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.update_customer("Globex", "Globex", expected_work_pct=120)
+    globex = _customer(db, "Globex")
+
+    renamed = client.put(f"/api/customers/{globex}", json=_update(db, "Globex", name="Globex AB"))
+    added = client.post("/api/customers", json=_add(expected_work_pct=999.99))
+    raised = client.put(f"/api/customers/{globex}",
+                        json=_update(db, "Globex AB", expected_work_pct=150.5))
+
+    assert (renamed.status_code, added.status_code, raised.status_code) == (200, 201, 200)
+    assert db.get_customer_details(_customer(db, "Hooli")).expected_work_pct == 999.99
+    assert db.get_customer_details(globex).expected_work_pct == 150.5
+    assert client.get(f"/api/customers/{globex}").json()["expected_work_pct"] == 150.5
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("name, detail", [
     ("Globex", "Another customer is named Globex."),
     ("Old", "A disabled customer is named Old."),
@@ -482,6 +580,36 @@ def test_a_rename_onto_another_customers_name_is_409(client, app_db, restarts, t
 
     assert (response.status_code, response.json()) == (409, {"detail": detail})
     assert db.get_customer_details(acme).customer_name == "Acme"
+    assert restarts == []
+
+
+@pytest.mark.postgres
+def test_a_rename_racing_another_save_of_the_name_is_409(client, app_db, restarts, tmp_path):
+    """Another save takes the name after the rename's check and before its
+    update: the unique name refuses it, a 409 as the check's would be, and
+    nothing of it is saved. Forced here: the other save has not committed
+    when the rename checks, so the rename's update waits for it."""
+    import psycopg
+
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme = _customer(db, "Acme")
+    body = _update(db, "Acme", name="Hooli", color="#fbbf24")
+    answers = []
+
+    with psycopg.connect(app_db) as other:
+        other.execute("insert into customers (fk_user, customer_name) values (1, 'Hooli')")
+        rename = threading.Thread(
+            target=lambda: answers.append(client.put(f"/api/customers/{acme}", json=body)))
+        rename.start()
+        _wait_for_a_lock_wait(app_db)  # the rename's update, on the other save's name
+        other.commit()
+    rename.join(timeout=30)
+
+    assert [(r.status_code, r.json()) for r in answers] == [
+        (409, {"detail": "Another customer is named Hooli."})]
+    after = db.get_customer_details(acme)
+    assert (after.customer_name, after.color) == ("Acme", "#38BDF8")  # rolled back
     assert restarts == []
 
 
@@ -530,6 +658,30 @@ def test_an_update_restarts_the_tracker_connection_only_when_it_touches_it(
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("stored", [
+    {"tracker_project": " Web "},  # NiceGUI's update_customer keeps it as typed
+    {"extra_tracker_projects": ["Shared", "Infra", "Shared"]},  # a more one twice
+    {"extra_tracker_projects": ["Shared", " Infra ", "Web"]},  # padded, and the main one
+])
+def test_a_colour_change_on_untidy_stored_tracker_projects_restarts_nothing(
+        client, app_db, restarts, tmp_path, stored):
+    """The stored ones count as the new ones are stored, so what the form
+    sends back for them is no change to the tracker connection."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _store(app_db, "Acme", **stored)
+
+    response = client.put(f"/api/customers/{_customer(db, 'Acme')}",
+                          json=_update(db, "Acme", color="#fbbf24"))
+
+    assert (response.status_code, response.json()["tracker_restarts"]) == (200, False)
+    assert restarts == []
+    after = db.get_customer_details(_customer(db, "Acme"))
+    assert (after.color, after.tracker_project, after.extra_tracker_projects) == (
+        "#fbbf24", "Web", ("Shared", "Infra"))  # stored tidy from now on
+
+
+@pytest.mark.postgres
 def test_an_update_on_a_tracker_the_user_does_not_have_is_422(client, app_db, restarts,
                                                               tmp_path):
     db = _data_layer(1, tmp_path)
@@ -548,7 +700,8 @@ def test_an_update_on_a_tracker_the_user_does_not_have_is_422(client, app_db, re
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("change", [
-    {"name": ""}, {"color": "blue"}, {"expected_work_pct": 120},
+    {"name": ""}, {"color": "blue"}, {"expected_work_pct": 1000},
+    {"expected_work_pct": 999.995},  # past the column's 999.99 once rounded to 2 decimals
     {"extra_tracker_projects": [""]}, {"extra_tracker_projects": None},
 ])
 def test_an_update_with_a_bad_value_is_422(client, app_db, tmp_path, change):
@@ -563,7 +716,8 @@ def test_an_update_with_a_bad_value_is_422(client, app_db, tmp_path, change):
 
 @pytest.mark.postgres
 def test_an_update_must_say_every_setting(client, app_db, tmp_path):
-    """No setting is cleared by leaving it out: the body names each."""
+    """No setting is cleared by leaving it out: the body names each but the
+    colour, which stays as stored when left out."""
     db = _data_layer(1, tmp_path)
     _seed(db)
 

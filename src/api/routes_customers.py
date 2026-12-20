@@ -12,11 +12,14 @@ its menu." (a raise goes through Change rate, no longer through Add), a
 disabled one's that it is disabled; POST /api/customers/{customer_id}/enable
 brings that one back, with its projects, settings and rates as they were and
 no rate change. PUT /api/customers/{customer_id} renames it and sets its
-colour, expected work %, tracker, tracker project and more tracker projects;
-409 for a name another customer has, enabled or not. The currency never
-changes here. They write through new typed data-layer methods (add_customer,
-change_customer, enable_customer_again: C5), so NiceGUI keeps its
-insert_customer, update_customer and enable_customer as they are.
+colour, expected work %, tracker, tracker project and more tracker projects
+(the projects only with a tracker, as an add keeps them); a colour left out
+stays as stored, also one that is not #rrggbb, which GET shows as none (C14).
+409 for a name another customer has, enabled or not, also when another save
+took it a moment before. The currency never changes here. They write through
+new typed data-layer methods (add_customer, change_customer,
+enable_customer_again: C5), so NiceGUI keeps its insert_customer,
+update_customer and enable_customer as they are.
 
 Its rates (ticket 05, decision 31): POST /api/customers/{customer_id}/rate-preview
 tells what a rate from a day would re-price (preview_rate_change, as NiceGUI's
@@ -56,6 +59,7 @@ from fastapi.responses import JSONResponse
 
 from ..core import app as core_app
 from ..pg_database import (
+    KEEP_COLOR,
     CustomerConflict,
     CustomerDetails as CustomerRow,
     CustomerInfo,
@@ -166,17 +170,18 @@ async def update_customer(
     body: UpdateCustomer,
 ) -> JSONResponse:
     """Rename the customer and set its settings, each as given (null clears
-    it), and with `rate` its hourly rate from a day, in one transaction: the
-    entries dated where the rate changes are re-priced. Its currency stays.
-    When that touches the tracker connection, it restarts in the background.
-    With a request id, a repeat within 24 hours gets the first answer and
-    changes nothing."""
+    it; the colour left out stays as stored), and with `rate` its hourly rate
+    from a day, in one transaction: the entries dated where the rate changes
+    are re-priced. Its currency stays. When that touches the tracker
+    connection, it restarts in the background. With a request id, a repeat
+    within 24 hours gets the first answer and changes nothing."""
     rate = body.rate
+    color = body.color if "color" in body.model_fields_set else KEEP_COLOR
 
     async def update() -> Answer:
         try:
             changed = await user.call(
-                "change_customer", customer_id, body.name, body.color, body.expected_work_pct,
+                "change_customer", customer_id, body.name, color, body.expected_work_pct,
                 body.tracker, body.tracker_project, body.extra_tracker_projects,
                 wage=rate.wage if rate else None, rate_from=rate.valid_from if rate else None)
         except LookupError:

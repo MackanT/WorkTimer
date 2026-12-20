@@ -28,6 +28,8 @@ const ZONE = "Pacific/Kiritimati";
 
 const ACME: TimeCustomer = { id: 1, name: "Acme", currency: "SEK", color: "#38bdf8", projects: [] };
 const GLOBEX: TimeCustomer = { id: 2, name: "Globex", currency: "EUR", color: null, projects: [] };
+/** Saved elsewhere (NiceGUI): expected work above 100, its tracker projects as typed there. */
+const UMBRELLA: TimeCustomer = { id: 4, name: "Umbrella", currency: "SEK", color: null, projects: [] };
 
 /** GET /api/customers/{id}, by id. */
 const DETAILS: Record<number, CustomerDetails> = {
@@ -58,6 +60,18 @@ const DETAILS: Record<number, CustomerDetails> = {
     extra_tracker_projects: [],
     rates: [{ valid_from: "2025-01-01", valid_to: null, wage: 1250 }],
   },
+  4: {
+    id: 4,
+    name: "Umbrella",
+    enabled: true,
+    color: null,
+    expected_work_pct: 120,
+    currency: "SEK",
+    tracker: "Board",
+    tracker_project: " Web ",
+    extra_tracker_projects: ["Shared", "Shared", "Web"],
+    rates: [{ valid_from: "2025-01-01", valid_to: null, wage: 900 }],
+  },
 };
 
 /** GET /api/customers: Old is disabled. */
@@ -65,6 +79,7 @@ const LISTED = [
   { id: 1, name: "Acme", enabled: true },
   { id: 2, name: "Globex", enabled: true },
   { id: 3, name: "Old", enabled: false },
+  { id: 4, name: "Umbrella", enabled: true },
 ];
 
 const TRACKERS = [
@@ -409,7 +424,12 @@ describe("Add customer", () => {
     await user.type(form.name(), "Hooli");
     await user.type(form.rate(), "950");
 
-    await user.type(form.expected(), "150");
+    // Up to 999.99, as the column holds and NiceGUI takes.
+    await user.type(form.expected(), "999.99");
+    expect(form.drawer).not.toHaveTextContent(BAD_EXPECTED);
+    expect(form.button("Add")).toBeEnabled();
+    await user.clear(form.expected());
+    await user.type(form.expected(), "1000");
     expect(form.drawer).toHaveTextContent(BAD_EXPECTED);
     expect(form.button("Add")).toBeDisabled();
     await user.clear(form.expected());
@@ -511,6 +531,64 @@ describe("Update customer", () => {
       },
     ]);
     expect(notifications).toEqual([{ text: "Acme updated", intent: "success", sticky: false }]);
+  });
+
+  it("leaves the colour out until one is picked, so the stored one stays", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(ACME);
+
+    await user.type(form.name(), " AB");
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: "/api/customers/1",
+        body: {
+          name: "Acme AB",
+          expected_work_pct: 40,
+          tracker: "Board",
+          tracker_project: "Web",
+          extra_tracker_projects: ["Shared"],
+          request_id: expect.any(String),
+        },
+      },
+    ]);
+  });
+
+  it("saves a customer whose expected work is above 100", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(UMBRELLA);
+
+    expect(form.expected().value).toBe("120");
+    expect(form.drawer).not.toHaveTextContent(BAD_EXPECTED);
+    await user.type(form.name(), " Corp");
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({ name: "Umbrella Corp", expected_work_pct: 120 });
+  });
+
+  it("counts tracker projects as the server stores them: untidy ones are no change", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm(UMBRELLA);
+
+    // " Web " is Web, and Shared twice (and Web among the more) is Shared once.
+    expect(form.button("Save")).toBeDisabled();
+    await user.click(form.button("Teal"));
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()[0].body).toMatchObject({
+      color: "#2dd4bf",
+      tracker: "Board",
+      tracker_project: "Web",
+      extra_tracker_projects: ["Shared"],
+    });
   });
 
   it("is unchanged again when its colour is picked back", async () => {

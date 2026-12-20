@@ -369,6 +369,28 @@ def _extra_projects(values, main: str | None) -> list[str]:
     return list(dict.fromkeys(p for p in extras if p != main))
 
 
+def _tracker_settings(tracker, project, extras) -> tuple:
+    """A customer's tracker, tracker project and more tracker projects as
+    add_customer and change_customer store them: the projects only with a
+    tracker, the main one as _tracker_project keeps it, the more ones as
+    _extra_projects does. change_customer compares a customer's stored ones
+    this way too, so values NiceGUI kept as typed count as what they are."""
+    if tracker is None:
+        return None, None, []
+    main = _tracker_project(project)
+    return tracker, main, _extra_projects(extras, main)
+
+
+class _KeepColor:
+    def __repr__(self) -> str:
+        return "KEEP_COLOR"
+
+
+KEEP_COLOR = _KeepColor()
+"""change_customer's colour when the change leaves it as it is: a stored one
+that is not #rrggbb too, which the API shows as none (spec C14)."""
+
+
 def _code_only(query: str) -> str:
     """`query` with string literals, quoted identifiers, comments and
     dollar-quoted bodies blanked out — the SQL structure that is left."""
@@ -1539,10 +1561,8 @@ class PgDatabase:
                                      (customer_name,)).fetchone()
                 if taken is not None:
                     raise CustomerConflict(_customer_exists_text(customer_name, bool(taken[0])))
-                tracker = self._tracker_of(conn, tracker_name)
-                main = _tracker_project(tracker_project) if tracker is not None else None
-                extras = (_extra_projects(extra_tracker_projects or [], main)
-                          if tracker is not None else [])
+                tracker, main, extras = _tracker_settings(
+                    self._tracker_of(conn, tracker_name), tracker_project, extra_tracker_projects)
                 key = self._one(
                     conn,
                     "insert into customers (customer_name, currency, color, fk_tracker, "
@@ -1558,15 +1578,18 @@ class PgDatabase:
         self.log_engine.info(f"Added customer {customer_name}")
         return details
 
-    def change_customer(self, customer_id: int, customer_name: str, color: str | None,
+    def change_customer(self, customer_id: int, customer_name: str,
+                        color: str | None | _KeepColor,
                         expected_work_pct: float | None, tracker_name: str | None,
                         tracker_project: str | None,
                         extra_tracker_projects: list[str],
                         wage: int | None = None, rate_from=None) -> ChangedCustomer:
         """The customer renamed and its colour, expected work %, tracker,
         tracker project and more tracker projects set, None clearing each (as
-        update_customer's "" does; its None leaves a setting as it is). The
-        currency stays as it is. The more tracker projects are kept each once,
+        update_customer's "" does; its None leaves a setting as it is), and
+        KEEP_COLOR leaving the colour as stored. The currency stays as it is.
+        As add_customer keeps them, the tracker project and more tracker
+        projects are kept only with a tracker, the more ones each once and
         without the main one.
 
         With `wage` and `rate_from`, that rate applies from that day until the
@@ -1576,14 +1599,16 @@ class PgDatabase:
 
         `tracker_changed` says the change touched the user's tracker
         connection: a customer with a tracker, before or after, whose tracker,
-        tracker project or more tracker projects changed, or which was renamed
-        (the connections are per customer name); `entries_repriced` how many
-        finished entries the rate re-priced. CustomerConflict when another
-        customer, enabled or not, has the name; InvalidCustomer for a tracker
-        the user does not have or a negative rate; LookupError when the user
-        has no such customer. Its row is locked first."""
-        main = _tracker_project(tracker_project)
-        extras = _extra_projects(extra_tracker_projects, main)
+        tracker project or more tracker projects changed, the stored ones
+        normalised as the new ones are (_tracker_settings: spaces around a
+        stored tracker project, or a more one stored twice, are no change), or
+        which was renamed (the connections are per customer name);
+        `entries_repriced` how many finished entries the rate re-priced.
+        CustomerConflict when another customer, enabled or not, has the name,
+        also one that took it after the check (a save racing this one);
+        InvalidCustomer for a tracker the user does not have or a negative
+        rate; LookupError when the user has no such customer. Its row is
+        locked first."""
         rate = None if wage is None else _rate_values(wage, rate_from, InvalidCustomer)
         with self._tx() as conn:
             old = conn.execute(
@@ -1598,13 +1623,21 @@ class PgDatabase:
                 (customer_name, int(customer_id))).fetchone()
             if taken is not None:
                 raise CustomerConflict(_customer_taken_text(customer_name, bool(taken[0])))
-            tracker = self._tracker_of(conn, tracker_name)
-            conn.execute(
-                "update customers set customer_name = %s, color = %s, expected_work_pct = %s, "
-                "fk_tracker = %s, tracker_project = %s, extra_tracker_projects = %s "
-                "where key_customer = %s",
-                (customer_name, color or None, expected_work_pct, tracker, main, extras,
-                 int(customer_id)))
+            tracker, main, extras = _tracker_settings(
+                self._tracker_of(conn, tracker_name), tracker_project, extra_tracker_projects)
+            changes = {"customer_name": customer_name, "expected_work_pct": expected_work_pct,
+                       "fk_tracker": tracker, "tracker_project": main,
+                       "extra_tracker_projects": extras}
+            if color is not KEEP_COLOR:
+                changes["color"] = color or None
+            assignments = ", ".join(f"{column} = %({column})s" for column in changes)
+            try:
+                conn.execute(f"update customers set {assignments} where key_customer = %(key)s",
+                             {**changes, "key": int(customer_id)})
+            except pg_errors.UniqueViolation:
+                # Another save took the name after the check above: refused as if it had come
+                # first. The name is the only unique value this update can change.
+                raise CustomerConflict(_customer_taken_text(customer_name, True)) from None
             plan = None
             if rate is not None:
                 plan = self._rate_plan_for(conn, int(customer_id), *rate)
@@ -1613,7 +1646,7 @@ class PgDatabase:
         old_name, old_tracker, old_main, old_extras = old
         on_a_tracker = old_tracker is not None or tracker is not None
         tracker_changed = on_a_tracker and (
-            (old_tracker, old_main, list(old_extras or ())) != (tracker, main, extras)
+            _tracker_settings(old_tracker, old_main, old_extras) != (tracker, main, extras)
             or old_name != customer_name)
         self.log_engine.info(f"Updated customer {customer_name}")
         repriced = 0

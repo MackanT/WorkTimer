@@ -6,7 +6,8 @@
  * refuses an enabled customer's name as you type, offers a disabled one's back
  * ("Enable <name>"), and updates a customer's colour, its tracker project and
  * its more tracker projects (chips), saying the tracker connection restarts.
- * At phone width the drawer covers the screen.
+ * Expected work goes up to 999.99 %, as the column holds (ticket 11). At
+ * phone width the drawer covers the screen.
  *
  * Its rates (ticket 05): Change rate says what saving re-prices as you type,
  * Save asks first and re-prices the logged time, and the Time Tracker's
@@ -254,6 +255,32 @@ test("Update customer changes the colour", async ({ page, request }) => {
     );
     expect(await details(request, name)).toMatchObject({ color: "#2dd4bf", currency: "SEK" });
   } finally {
+    await disableAgain(request, name);
+  }
+});
+
+test("Update customer saves an expected work above 100", async ({ page, request }) => {
+  const name = "Lindqvist Bygg";
+  await addCustomer(request, { name, color: "#fb7185", expected_work_pct: 120 });
+  try {
+    await openTimeTracker(page);
+
+    const drawer = await openUpdate(page, name);
+    const expected = drawer.getByRole("spinbutton", { name: "Expected work" });
+    await expect(expected).toHaveValue("120");
+    await expect(drawer).not.toContainText("Expected work is a percentage");
+    await drawer.getByRole("textbox", { name: "Name" }).fill(`${name} AB`);
+    await expected.fill("150.5");
+    await drawer.getByRole("button", { name: "Save" }).click();
+
+    await expect(notification(page, `${name} AB updated`)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    expect(await details(request, `${name} AB`)).toMatchObject({
+      expected_work_pct: 150.5,
+      color: "#fb7185",
+    });
+  } finally {
+    await disableAgain(request, `${name} AB`);
     await disableAgain(request, name);
   }
 });

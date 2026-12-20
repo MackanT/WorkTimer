@@ -20,7 +20,7 @@
           "expected_work_pct": {
             "anyOf": [
               {
-                "maximum": 100.0,
+                "maximum": 999.99,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -1251,7 +1251,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the start happened on the device, ISO 8601 with its offset: the timer starts then. Not more than 2 minutes ahead of the server. Without it and start_time, the timer starts now",
+            "description": "When the start happened on the device, ISO 8601 with its offset: the timer starts then, unless start_time is given. Not more than 2 minutes ahead of the server (else 422), with start_time too. Without it and start_time, the timer starts now",
             "title": "Device Time"
           },
           "project_id": {
@@ -1282,7 +1282,7 @@
                 "type": "null"
               }
             ],
-            "description": "Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. The timer starts then, whatever device_time says. Not more than 2 minutes ahead of now",
+            "description": "Start from past time: the start on the user's clock, without an offset: YYYY-MM-DDTHH:MM[:SS]. It sets the start: the timer starts then, not at device_time. Not more than 2 minutes ahead of now (else 422). A device_time sent with it is still checked, as for a stop: more than 2 minutes ahead of the server is a 422",
             "title": "Start Time"
           }
         },
@@ -1863,7 +1863,7 @@
         "type": "object"
       },
       "UpdateCustomer": {
-        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it, and with `rate` its hourly rate from a day.\nThe currency stays as it is.",
+        "description": "Change a customer's name and settings (PUT /api/customers/{id}): each\nas given, null clearing it, the colour as it is when left out, and with\n`rate` its hourly rate from a day. The currency stays as it is.",
         "properties": {
           "color": {
             "anyOf": [
@@ -1875,13 +1875,13 @@
                 "type": "null"
               }
             ],
-            "description": "Its colour, #rrggbb; null for none",
+            "description": "Its colour, #rrggbb; null for none. Left out, it stays as stored, also a colour that is not #rrggbb (which GET shows as null)",
             "title": "Color"
           },
           "expected_work_pct": {
             "anyOf": [
               {
-                "maximum": 100.0,
+                "maximum": 999.99,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -1893,7 +1893,7 @@
             "title": "Expected Work Pct"
           },
           "extra_tracker_projects": {
-            "description": "The tracker projects it links beyond the main one (Azure DevOps); each kept once, the main one left out",
+            "description": "The tracker projects it links beyond the main one (Azure DevOps and the Demo tracker), kept only with a tracker, each once and without the main one",
             "items": {
               "minLength": 1,
               "type": "string"
@@ -1954,13 +1954,12 @@
                 "type": "null"
               }
             ],
-            "description": "Its main tracker project; null for none",
+            "description": "Its main tracker project; null for none. Kept only with a tracker",
             "title": "Tracker Project"
           }
         },
         "required": [
           "name",
-          "color",
           "expected_work_pct",
           "tracker",
           "tracker_project",
@@ -2294,7 +2293,7 @@
         ]
       },
       "put": {
-        "description": "Rename the customer and set its settings, each as given (null clears\nit), and with `rate` its hourly rate from a day, in one transaction: the\nentries dated where the rate changes are re-priced. Its currency stays.\nWhen that touches the tracker connection, it restarts in the background.\nWith a request id, a repeat within 24 hours gets the first answer and\nchanges nothing.",
+        "description": "Rename the customer and set its settings, each as given (null clears\nit; the colour left out stays as stored), and with `rate` its hourly rate\nfrom a day, in one transaction: the entries dated where the rate changes\nare re-priced. Its currency stays. When that touches the tracker\nconnection, it restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
         "operationId": "update_customer",
         "parameters": [
           {
@@ -3736,7 +3735,7 @@
     },
     "/api/timers/start": {
       "post": {
-        "description": "Start the project's timer, now, at start_time (the user's clock) or at\nthe device's time, and answer it with its state. 422 {\"detail\": ...} when\nthe device's time is more than 2 minutes ahead (\"device_time is in the\nfuture\"), and when start_time is (\"The start is in the future\"). With a\nrequest id, a repeat within 24 hours gets the first answer and starts\nnothing.",
+        "description": "Start the project's timer, now, at start_time (the user's clock) or at\nthe device's time, and answer it with its state. start_time sets the\nstart when it is given; device_time is checked all the same, as for a\nstop. 422 {\"detail\": ...} when the device's time is more than 2 minutes\nahead (\"device_time is in the future\"), with or without start_time, and\nwhen start_time is (\"The start is in the future\"). With a request id, a\nrepeat within 24 hours gets the first answer and starts nothing.",
         "operationId": "start_timer",
         "requestBody": {
           "content": {

@@ -136,12 +136,15 @@ class StartTimer(BaseModel):
     project_id: int
     start_time: NaiveDatetime | None = Field(
         None, description="Start from past time: the start on the user's clock, without an "
-                          "offset: YYYY-MM-DDTHH:MM[:SS]. The timer starts then, whatever "
-                          "device_time says. Not more than 2 minutes ahead of now")
+                          "offset: YYYY-MM-DDTHH:MM[:SS]. It sets the start: the timer starts "
+                          "then, not at device_time. Not more than 2 minutes ahead of now "
+                          "(else 422). A device_time sent with it is still checked, as for a "
+                          "stop: more than 2 minutes ahead of the server is a 422")
     device_time: AwareDatetime | None = Field(
         None, description="When the start happened on the device, ISO 8601 with its offset: "
-                          "the timer starts then. Not more than 2 minutes ahead of the "
-                          "server. Without it and start_time, the timer starts now")
+                          "the timer starts then, unless start_time is given. Not more than 2 "
+                          "minutes ahead of the server (else 422), with start_time too. "
+                          "Without it and start_time, the timer starts now")
     request_id: str | None = Field(
         None, min_length=1, max_length=100,
         description="An id the device made for this start (crypto.randomUUID()): a repeat "
@@ -372,8 +375,19 @@ CustomerName = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 TrackerProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 """A tracker project's name, spaces around it dropped; never empty."""
 
-ExpectedWorkPct = Annotated[float, Field(ge=0, le=100)]
-"""How much of the user's time the customer is expected to take, in percent."""
+MAX_EXPECTED_WORK_PCT = 999.99
+"""The largest expected work % the column holds (numeric(5,2)); NiceGUI's
+forms take any from 0 (parity, decision 28)."""
+
+ExpectedWorkPct = Annotated[float, Field(ge=0, le=MAX_EXPECTED_WORK_PCT)]
+"""How much of the user's time the customer is expected to take, in percent:
+0 to 999.99, kept to 2 decimals."""
+
+
+def _no_default(field_schema: dict) -> None:
+    """A field left out means something of its own: its schema shows no
+    default, which would say that leaving it out is sending null."""
+    field_schema.pop("default", None)
 
 MAX_WAGE = 2**31 - 1
 """The largest hourly rate the database holds (integer)."""
@@ -486,21 +500,25 @@ class RemoveRate(BaseModel):
 
 class UpdateCustomer(BaseModel):
     """Change a customer's name and settings (PUT /api/customers/{id}): each
-    as given, null clearing it, and with `rate` its hourly rate from a day.
-    The currency stays as it is."""
+    as given, null clearing it, the colour as it is when left out, and with
+    `rate` its hourly rate from a day. The currency stays as it is."""
 
     name: CustomerName = Field(description="Its name: no other customer's, enabled or not")
-    color: HexColor | None = Field(description="Its colour, #rrggbb; null for none")
+    color: HexColor | None = Field(
+        None, json_schema_extra=_no_default,
+        description="Its colour, #rrggbb; null for none. Left out, it stays as stored, also a "
+                    "colour that is not #rrggbb (which GET shows as null)")
     expected_work_pct: ExpectedWorkPct | None = Field(
         description="How much of the user's time it is expected to take, in percent; null "
                     "for none")
     tracker: str | None = Field(description="The name of one of the user's trackers; null "
                                             "for none")
     tracker_project: TrackerProjectName | None = Field(
-        description="Its main tracker project; null for none")
+        description="Its main tracker project; null for none. Kept only with a tracker")
     extra_tracker_projects: list[TrackerProjectName] = Field(
-        description="The tracker projects it links beyond the main one (Azure DevOps); each "
-                    "kept once, the main one left out")
+        description="The tracker projects it links beyond the main one (Azure DevOps and the "
+                    "Demo tracker), kept only with a tracker, each once and without the main "
+                    "one")
     rate: RateChange | None = Field(
         None, description="A new hourly rate from a day, saved with the rest in one "
                           "transaction, as the preview showed it; null or left out: the rates "

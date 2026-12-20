@@ -11,10 +11,12 @@ POST /api/timers/start starts a project's timer through the data layer's
 start_timer, which starts only: a project whose timer runs gets 409. It
 starts now, or at the device's time when one is given (spec B6: not more than
 2 minutes in the future, else 422). Start from past time (spec next-ui-build-2,
-ticket 07; decision 34) sends start_time, on the user's clock (C4): the timer
-starts then, whatever device_time says (as end_time does for a stop), and a
-start_time more than 2 minutes ahead of now is a 422 too. A request id makes
-a repeat count once (src/api/requests.py).
+ticket 07; decision 34) sends start_time, on the user's clock (C4): it sets
+the start, the timer starts then and not at device_time (as end_time sets a
+stop's end), and a start_time more than 2 minutes ahead of now is a 422 too.
+A device_time sent with it is still checked, as for a stop: more than 2
+minutes ahead of the server is a 422. A request id makes a repeat count once
+(src/api/requests.py).
 
 The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
 timer can be logged under when it stops (its customer's), POST
@@ -98,11 +100,12 @@ async def running_timers(user: CurrentUser) -> RunningTimers:
 )
 async def start_timer(user: CurrentUser, body: StartTimer) -> JSONResponse:
     """Start the project's timer, now, at start_time (the user's clock) or at
-    the device's time, and answer it with its state. 422 {"detail": ...} when
-    the device's time is more than 2 minutes ahead ("device_time is in the
-    future"), and when start_time is ("The start is in the future"). With a
-    request id, a repeat within 24 hours gets the first answer and starts
-    nothing."""
+    the device's time, and answer it with its state. start_time sets the
+    start when it is given; device_time is checked all the same, as for a
+    stop. 422 {"detail": ...} when the device's time is more than 2 minutes
+    ahead ("device_time is in the future"), with or without start_time, and
+    when start_time is ("The start is in the future"). With a request id, a
+    repeat within 24 hours gets the first answer and starts nothing."""
 
     async def start() -> Answer:
         if body.device_time is not None and \

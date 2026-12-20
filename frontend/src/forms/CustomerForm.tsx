@@ -24,7 +24,16 @@
  * customer's name. Names count as the server counts them: spaces around them
  * dropped, letter case as typed. Save waits for that list (and an update for
  * its customer, GET /api/customers/{id}), and stays disabled while the name is
- * empty or taken, a value is not one, or, when updating, nothing changed.
+ * empty or taken, a value is not one, or, when updating, nothing changed. The
+ * tracker part counts as the server stores it (savedTracker): no tracker
+ * projects without a tracker, each trimmed, the more ones once and without the
+ * main one, so a stored project with spaces around it or a more one twice is
+ * no change. Expected work is 0 to 999.99 %, as the column holds and NiceGUI
+ * takes (parity, decision 28).
+ *
+ * An update sends the colour only once one is picked (a swatch, None or a
+ * custom one): left out, the server keeps the stored colour, also one that is
+ * not #rrggbb, which the form shows as none (C14).
  *
  * Saving adds (POST /api/customers), updates (PUT /api/customers/{id}) or
  * enables (POST /api/customers/{id}/enable), each with a request id (C2). It
@@ -82,9 +91,12 @@ export const NEW_CURRENCY_NOTE = "A new customer is in SEK, as today.";
 export const ENABLE_NOTE =
   "It comes back with its projects, settings and hourly rates as they were. No rate changes.";
 export const RESTARTS = " · your tracker connection restarts";
-export const BAD_EXPECTED = "Expected work is a percentage from 0 to 100.";
+export const BAD_EXPECTED = "Expected work is a percentage from 0 to 999.99.";
 export const BAD_RATE = "A rate is a whole number, 0 or more.";
 export const BAD_FROM = "Pick the day the rate starts.";
+
+/** The largest expected work %: the column's (numeric(5,2)), as NiceGUI takes. */
+const MAX_EXPECTED = 999.99;
 
 /** How long the typing pauses before the rate's preview is asked, in ms. */
 const PREVIEW_DELAY_MS = 300;
@@ -140,13 +152,13 @@ function customerKey(id: number) {
   return ["customer", id] as const;
 }
 
-/** Expected work: none (empty), a percentage from 0 to 100, or not one. */
+/** Expected work: none (empty), a percentage from 0 to 999.99, or not one. */
 function parseExpected(text: string): number | null | "bad" {
   const value = text.trim();
   if (value === "") return null;
   if (!/^\d+(\.\d{1,2})?$/.test(value)) return "bad";
   const pct = Number(value);
-  return pct <= 100 ? pct : "bad";
+  return pct <= MAX_EXPECTED ? pct : "bad";
 }
 
 /** A rate: a whole number, 0 or more, or not one. */
@@ -199,6 +211,39 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
+/** The tracker part as the server stores it. */
+interface SavedTracker {
+  tracker: string | null;
+  project: string | null;
+  extras: string[];
+}
+
+/**
+ * The tracker part as add_customer and change_customer store it
+ * (_tracker_settings): no tracker projects without a tracker, the main one
+ * trimmed (null for none), the more ones each trimmed, once, in order, without
+ * blanks and without the main one.
+ */
+function savedTracker({ tracker, project, extras }: TrackerValue): SavedTracker {
+  if (tracker === null) return { tracker, project: null, extras: [] };
+  const main = project.trim() || null;
+  const more = extras.map((extra) => extra.trim()).filter((extra) => extra && extra !== main);
+  return { tracker, project: main, extras: [...new Set(more)] };
+}
+
+function sameTracker(a: SavedTracker, b: SavedTracker): boolean {
+  return a.tracker === b.tracker && a.project === b.project && sameList(a.extras, b.extras);
+}
+
+/** The tracker part of a customer as loaded. */
+function trackerOf(details: CustomerDetails): TrackerValue {
+  return {
+    tracker: details.tracker,
+    project: details.tracker_project ?? "",
+    extras: details.extra_tracker_projects,
+  };
+}
+
 /** The values a customer starts from: an update's, or empty with today's date. */
 function startingValues(details: CustomerDetails | undefined, today: string): Values {
   if (!details) {
@@ -217,11 +262,7 @@ function startingValues(details: CustomerDetails | undefined, today: string): Va
     expected: details.expected_work_pct === null ? "" : String(details.expected_work_pct),
     rate: "",
     from: "",
-    tracker: {
-      tracker: details.tracker,
-      project: details.tracker_project ?? "",
-      extras: details.extra_tracker_projects,
-    },
+    tracker: trackerOf(details),
   };
 }
 
@@ -327,7 +368,7 @@ function useSaveCustomer(customerId: number | undefined) {
     mutationFn: async (
       save:
         | { kind: "add"; values: Values }
-        | { kind: "update"; values: Values; rate?: RateChange }
+        | { kind: "update"; values: Values; colorPicked: boolean; rate?: RateChange }
         | { kind: "enable"; id: number },
     ): Promise<SavedCustomer | UpdatedCustomer> => {
       if (save.kind === "enable") {
@@ -338,23 +379,20 @@ function useSaveCustomer(customerId: number | undefined) {
       }
       const { values } = save;
       const expected = parseExpected(values.expected);
-      const { tracker, project, extras } = values.tracker;
-      const main = project.trim();
+      // As the server stores it: without a tracker, no tracker projects.
+      const tracker = savedTracker(values.tracker);
       const common = {
         name: values.name.trim(),
-        color: values.color,
         expected_work_pct: expected === "bad" ? null : expected,
-        tracker,
-        tracker_project: main || null,
-        // The main project is never one of the more.
-        extra_tracker_projects: extras.filter((extra) => extra !== main),
+        tracker: tracker.tracker,
+        tracker_project: tracker.project,
+        extra_tracker_projects: tracker.extras,
       };
       if (save.kind === "add") {
         return api.post("/api/customers", {
           body: {
             ...common,
-            // A new customer without a tracker has no tracker projects.
-            ...(tracker === null && { tracker_project: null, extra_tracker_projects: [] }),
+            color: values.color,
             wage: Number(values.rate.trim()),
             valid_from: values.from,
             request_id: requestId.take(),
@@ -363,7 +401,13 @@ function useSaveCustomer(customerId: number | undefined) {
       }
       return api.put("/api/customers/{customer_id}", {
         path: { customer_id: customerId ?? 0 },
-        body: { ...common, rate: save.rate, request_id: requestId.take() },
+        body: {
+          ...common,
+          // The colour only once one is picked: left out, the stored one stays (C14's none too).
+          ...(save.colorPicked && { color: values.color }),
+          rate: save.rate,
+          request_id: requestId.take(),
+        },
       });
     },
     onSettled: (saved, error) => {
@@ -445,19 +489,13 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
   // Adding waits for the user's zone (today's date comes from it, C4), updating for the customer.
   const loaded = customers.data !== undefined && (adding ? me.data !== undefined : own !== undefined);
 
-  const project = values.tracker.project.trim();
   const changed =
     adding ||
     (own !== undefined &&
       (trimmed !== own.name ||
         values.color !== own.color ||
         expected !== own.expected_work_pct ||
-        values.tracker.tracker !== own.tracker ||
-        project !== (own.tracker_project ?? "") ||
-        !sameList(
-          values.tracker.extras.filter((extra) => extra !== project),
-          own.extra_tracker_projects,
-        )));
+        !sameTracker(savedTracker(values.tracker), savedTracker(trackerOf(own)))));
   // Updating: the rate typed, its preview once the typing pauses, and
   // whether that preview is of what is typed now.
   const current = own ? periodOn(own, today) : undefined;
@@ -521,7 +559,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
     }
     const rateSaved = rateChange && { wage: rateChange.wage, valid_from: rateChange.valid_from };
     save.mutate(
-      { kind: "update", values, rate: rateSaved },
+      { kind: "update", values, colorPicked: "color" in edits, rate: rateSaved },
       {
         onSuccess: (saved) => {
           const repriced = "entries_repriced" in saved ? saved.entries_repriced : 0;
@@ -696,7 +734,7 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
                     className={styles.expectedInput}
                     type="number"
                     min={0}
-                    max={100}
+                    max={MAX_EXPECTED}
                     inputMode="decimal"
                     placeholder="0"
                     value={values.expected}
