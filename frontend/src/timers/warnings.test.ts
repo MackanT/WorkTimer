@@ -4,6 +4,7 @@ import { setNotifier, type Notification } from "../shell/notify";
 import type { RunningTimer } from "./useTimers";
 import {
   checkWarnings,
+  forgetOldWarned,
   readWarned,
   resetWarned,
   useTimerWarnings,
@@ -136,6 +137,42 @@ describe("the running timers' warnings", () => {
 
     rerender({ timers: [] }); // stopped
     expect(readWarned(USER)).toEqual([]);
+  });
+
+  it("delete 6.5.0's key for every user on load, and leave the per-user keys", () => {
+    window.localStorage.setItem(WARNED_KEY, JSON.stringify(["long:7", "long:3"]));
+    window.localStorage.setItem(warnedKey(3), JSON.stringify(["long:9"]));
+    window.localStorage.setItem(warnedKey(4), JSON.stringify(["yesterday:5"]));
+    window.localStorage.setItem("worktimer.other", "kept");
+
+    // Before /api/me or the timers have answered.
+    const { rerender } = renderHook(({ timers, user }) => useTimerWarnings(timers, user), {
+      initialProps: {
+        timers: undefined as RunningTimer[] | undefined,
+        user: undefined as number | undefined,
+      },
+    });
+
+    expect(window.localStorage.getItem(WARNED_KEY)).toBeNull();
+    expect(window.localStorage.getItem(warnedKey(3))).toBe('["long:9"]');
+    expect(window.localStorage.getItem(warnedKey(4))).toBe('["yesterday:5"]');
+    expect(window.localStorage.getItem("worktimer.other")).toBe("kept");
+
+    // The old list counted for no one: user 3 has not been shown long:7.
+    rerender({ timers: [timer(7, [{ id: "long:7", message: LONG }]), timer(9)], user: 3 });
+    expect(shown.map((n) => n.text)).toEqual([LONG]);
+    expect(readWarned(3)).toEqual(["long:7", "long:9"]); // timer 9 still runs
+    expect(window.localStorage.getItem(WARNED_KEY)).toBeNull();
+  });
+
+  it("leave the old key alone when the browser's storage is blocked", () => {
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+    expect(() => forgetOldWarned()).not.toThrow();
+    expect(() => renderHook(() => useTimerWarnings(longOnly(), USER))).not.toThrow();
+    expect(shown).toHaveLength(1);
   });
 
   it("are shown once on this page when the browser's storage is blocked", () => {

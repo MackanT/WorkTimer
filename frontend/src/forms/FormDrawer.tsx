@@ -10,6 +10,13 @@
  * asks (a confirmation) shows in the footer in their place, under an amber
  * line, with its text and two buttons, so nothing stacks.
  *
+ * It opens with the cursor in the body's first field (decision 44), so a name
+ * can be typed at once: Fluent's dialog puts it on the drawer's first control
+ * (the back arrow or ✕) after the form's own `autoFocus` has run, and the
+ * drawer moves it on from there. A first field that is not there yet or still
+ * disabled (a form loading its item) gets it once it can take it, unless the
+ * cursor has moved on meanwhile. A drawer without a field keeps Fluent's.
+ *
  * ✕, Esc and a click beside the drawer close it at once while nothing
  * changed. With changes they ask "Discard your changes?" in the footer (Keep
  * editing / Discard); the back arrow asks the same before it goes back. While
@@ -26,7 +33,7 @@ import {
   OverlayDrawer,
   tokens,
 } from "@fluentui/react-components";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { amber, slate } from "../theme";
@@ -178,6 +185,44 @@ export interface FormDrawerProps {
 
 type Leaving = "close" | "back";
 
+/** A form field: what takes the cursor when the drawer opens. */
+const FIELD = 'input:not([type="hidden"]), textarea, select';
+
+/**
+ * Puts the cursor in the first field of `body` when the drawer opens. A
+ * parent's effects run after its children's, so this runs after the one in
+ * Fluent's dialog that focuses the drawer's first control. A first field not
+ * there yet, or disabled, gets the cursor once it can take it, for as long as
+ * the cursor stays where the dialog put it.
+ */
+function useFirstFieldFocus(body: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const root = body.current;
+    if (!root) return;
+    const doc = root.ownerDocument;
+    const focusField = () => {
+      const field = root.querySelector<HTMLElement>(FIELD);
+      if (!field || field.matches(":disabled")) return false;
+      field.focus();
+      return true;
+    };
+    const placed = doc.activeElement;
+    if (focusField()) return;
+    const observer = new MutationObserver(() => {
+      const active = doc.activeElement;
+      const movedOn = active !== placed && active !== doc.body;
+      if (movedOn || focusField()) observer.disconnect();
+    });
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+    return () => observer.disconnect();
+  }, [body]);
+}
+
 export function FormDrawer({
   title,
   sub,
@@ -194,6 +239,8 @@ export function FormDrawer({
 }: FormDrawerProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
+  const body = useRef<HTMLDivElement>(null);
+  useFirstFieldFocus(body);
   // Leaving with changes: the discard question waits for an answer.
   const [leaving, setLeaving] = useState<Leaving | null>(null);
 
@@ -269,7 +316,9 @@ export function FormDrawer({
           />
         </div>
       </DrawerHeader>
-      <DrawerBody className={styles.body}>{children}</DrawerBody>
+      <DrawerBody ref={body} className={styles.body}>
+        {children}
+      </DrawerBody>
       <DrawerFooter className={mergeClasses(styles.footer, question ? styles.asking : undefined)}>
         {question ? (
           <Question key={question.title} confirmation={question} />

@@ -9,7 +9,8 @@
  *
  * Closing the drawer (decision 30, C15): with nothing changed, Esc and a click
  * beside it close it at once; with a change, both ask "Discard your changes?"
- * in the footer first.
+ * in the footer first. A drawer opens with the cursor in its first field
+ * (decision 44): a name is typed at once.
  *
  * The specs share one seeded database: these add projects of their own (on
  * Tallbacka Bygg, the customer without a colour) and change only those, so
@@ -209,6 +210,35 @@ test("adding a disabled project's name enables it again", async ({ page, request
       expect(response.ok()).toBe(true);
     }
   }
+});
+
+test("a drawer opens with the cursor in its first field: typing at once fills the name", async ({
+  page,
+  request,
+}) => {
+  await openTimeTracker(page);
+
+  await page.getByRole("button", { name: "Add customer", exact: true }).click();
+  const customer = page.getByRole("dialog", { name: "Add customer" });
+  await expect(customer).toBeVisible();
+  await page.keyboard.type("Typed at once");
+  const customerName = customer.getByRole("textbox", { name: "Name" });
+  await expect(customerName).toHaveValue("Typed at once");
+  await expect(customerName).toBeFocused();
+  // Discarded: nothing is added.
+  await customer.getByRole("button", { name: "Close" }).click();
+  await customer.getByRole("button", { name: "Discard" }).click();
+  await expect(customer).toBeHidden();
+
+  await card(page, CUSTOMER).getByRole("button", { name: "Add project" }).click();
+  const project = page.getByRole("dialog", { name: "Add project" });
+  await expect(project).toBeVisible();
+  await page.keyboard.type("Typed too");
+  await expect(project.getByRole("textbox", { name: "Name" })).toHaveValue("Typed too");
+  await project.getByRole("button", { name: "Close" }).click();
+  await project.getByRole("button", { name: "Discard" }).click();
+  await expect(project).toBeHidden();
+  expect((await projects(request, CUSTOMER)).has("Typed too")).toBe(false);
 });
 
 /** A click on the dimmed page beside the drawer: halfway between the page's left edge and it. */

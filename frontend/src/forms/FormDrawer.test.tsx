@@ -1,17 +1,23 @@
-import { Button, FluentProvider } from "@fluentui/react-components";
-import { act, fireEvent, render, within } from "@testing-library/react";
+import { Button, Field, FluentProvider, Input } from "@fluentui/react-components";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createQueryClient } from "../api/client";
+import type { components } from "../api/schema";
 import { PHONE_QUERY } from "../shell/nav";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { theme } from "../theme";
+import { CustomerForm } from "./CustomerForm";
 import { FormDrawer, type Confirmation, type FormDrawerProps } from "./FormDrawer";
+import { ProjectForm } from "./ProjectForm";
 
 type Props = Partial<FormDrawerProps>;
+type TimeCustomer = components["schemas"]["TimeCustomer"];
 
 /** A drawer with a Save button in its footer; `onClose` unmounts it, as FormHost does. */
-function Host({ onClose, ...props }: Props) {
+function Host({ onClose, children = <p>The form</p>, ...props }: Props) {
   const [open, setOpen] = useState(true);
   if (!open) return null;
   return (
@@ -26,7 +32,7 @@ function Host({ onClose, ...props }: Props) {
       }}
       {...props}
     >
-      <p>The form</p>
+      {children}
     </FormDrawer>
   );
 }
@@ -268,6 +274,194 @@ describe("the form drawer", () => {
       await user.click(inside(drawer).button("Keep editing"));
 
       expect(inside(drawer).question()).toHaveAccessibleName("Change the hourly rate of Acme?");
+    });
+  });
+
+  describe("the cursor", () => {
+    /** Two fields, the first one disabled while `loading`. */
+    function Fields({ loading = false }: { loading?: boolean }) {
+      return (
+        <>
+          <Field label="Name">
+            <Input disabled={loading} />
+          </Field>
+          <Field label="Note">
+            <Input />
+          </Field>
+        </>
+      );
+    }
+
+    function renderFields(loading: boolean) {
+      const result = render(
+        <FluentProvider theme={theme}>
+          <Host onBack={() => {}}>
+            <Fields loading={loading} />
+          </Host>
+        </FluentProvider>,
+      );
+      const reload = (stillLoading: boolean) =>
+        result.rerender(
+          <FluentProvider theme={theme}>
+            <Host onBack={() => {}}>
+              <Fields loading={stillLoading} />
+            </Host>
+          </FluentProvider>,
+        );
+      return { reload };
+    }
+
+    function field(drawer: HTMLElement, name: string) {
+      return within(drawer).getByRole("textbox", { name, hidden: true });
+    }
+
+    it("is in the first field when the drawer opens, not on its back arrow or ✕", async () => {
+      renderFields(false);
+      const drawer = await findOverlay("Add project");
+
+      await waitFor(() => expect(field(drawer, "Name")).toHaveFocus());
+      expect(inside(drawer).button("Back")).not.toHaveFocus();
+      expect(inside(drawer).button("Close")).not.toHaveFocus();
+    });
+
+    it("goes to a first field still disabled once it is enabled", async () => {
+      const { reload } = renderFields(true);
+      const drawer = await findOverlay("Add project");
+      expect(field(drawer, "Name")).toBeDisabled();
+      expect(field(drawer, "Name")).not.toHaveFocus();
+      expect(field(drawer, "Note")).not.toHaveFocus(); // the first field, not the first enabled
+
+      reload(false);
+
+      await waitFor(() => expect(field(drawer, "Name")).toHaveFocus());
+    });
+
+    it("stays where it was moved to meanwhile", async () => {
+      const user = userEvent.setup();
+      const { reload } = renderFields(true);
+      const drawer = await findOverlay("Add project");
+      await user.click(field(drawer, "Note"));
+
+      reload(false);
+
+      expect(field(drawer, "Name")).toBeEnabled();
+      expect(field(drawer, "Note")).toHaveFocus();
+    });
+
+    it("stays inside a drawer without a field", async () => {
+      renderDrawer();
+      const drawer = await findOverlay("Add project");
+
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+    });
+
+    describe("in the forms", () => {
+      const ACME: TimeCustomer = {
+        id: 1,
+        name: "Acme",
+        currency: "SEK",
+        color: "#38bdf8",
+        projects: [{ id: 11, name: "Build", hours: 0, bonus: 0, running: false }],
+      };
+
+      function json(body: unknown): Response {
+        return new Response(JSON.stringify(body), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      /** What the two forms read on opening; Acme's details wait for `details` when given. */
+      function stubApi(details?: Promise<void>) {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn<typeof fetch>(async (input) => {
+            const path = new URL(String(input), "http://localhost").pathname;
+            if (path === "/api/projects") {
+              return json({
+                projects: [
+                  { id: 11, customer_id: 1, name: "Build", enabled: true, work_item_id: null },
+                ],
+              });
+            }
+            if (path === "/api/me") {
+              return json({
+                is_owner: true,
+                long_timer_hours: 0,
+                timezone: "Europe/Stockholm",
+                user_key: 1,
+              });
+            }
+            if (path === "/api/customers") {
+              return json({ customers: [{ id: 1, name: "Acme", enabled: true }] });
+            }
+            if (path === "/api/trackers") return json({ trackers: [] });
+            if (path === "/api/customers/1") {
+              await details;
+              return json({
+                id: 1,
+                name: "Acme",
+                enabled: true,
+                color: "#38bdf8",
+                expected_work_pct: null,
+                currency: "SEK",
+                tracker: null,
+                tracker_project: null,
+                extra_tracker_projects: [],
+                rates: [{ valid_from: "2025-01-01", valid_to: null, wage: 1000 }],
+              });
+            }
+            return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+          }),
+        );
+      }
+
+      function renderForm(form: ReactNode) {
+        render(
+          <FluentProvider theme={theme}>
+            <QueryClientProvider client={createQueryClient()}>{form}</QueryClientProvider>
+          </FluentProvider>,
+        );
+      }
+
+      const name = (drawer: HTMLElement) => field(drawer, "Name");
+
+      it("opening Add project focuses Name", async () => {
+        stubApi();
+        renderForm(<ProjectForm customer={ACME} onClose={() => {}} />);
+        const drawer = await findOverlay("Add project");
+
+        await waitFor(() => expect(name(drawer)).toHaveFocus());
+      });
+
+      it("opening Update project focuses Name", async () => {
+        stubApi();
+        renderForm(<ProjectForm customer={ACME} project={ACME.projects[0]} onClose={() => {}} />);
+        const drawer = await findOverlay("Update project");
+
+        await waitFor(() => expect(name(drawer)).toHaveFocus());
+        expect(name(drawer)).toHaveValue("Build");
+      });
+
+      it("opening Add customer focuses Name", async () => {
+        stubApi();
+        renderForm(<CustomerForm onClose={() => {}} />);
+        const drawer = await findOverlay("Add customer");
+
+        await waitFor(() => expect(name(drawer)).toHaveFocus());
+      });
+
+      it("opening Update customer focuses Name once the customer has loaded", async () => {
+        let loaded: () => void = () => {};
+        stubApi(new Promise<void>((resolve) => (loaded = resolve)));
+        renderForm(<CustomerForm customer={ACME} onClose={() => {}} />);
+        const drawer = await findOverlay("Update customer");
+        expect(name(drawer)).toBeDisabled();
+
+        act(() => loaded());
+
+        await waitFor(() => expect(name(drawer)).toHaveFocus());
+        expect(name(drawer)).toHaveValue("Acme");
+      });
     });
   });
 
