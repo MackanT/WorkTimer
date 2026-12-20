@@ -213,6 +213,38 @@ def test_a_hosted_user_is_themselves_and_not_the_owner(monkeypatch, app_db, host
     assert wt_globals._shared_databases[(_database_url(), ada_key)].user_key == ada_key
 
 
+@pytest.mark.postgres
+def test_an_api_validation_error_leaves_out_the_input(monkeypatch, app_db):
+    """FastAPI echoes each bad value by default: under /api it does not, so a
+    token in a body never comes back in a 422 (spec next-ui-build-3 C3)."""
+    secret = "q7m2x9k4c1v8b5n3z6l0p4w7e2r9t5y8u1i3o6a0s4d7f2g5h8j1"
+    client = _client(monkeypatch, "1")
+
+    body = client.post("/api/trackers", json={"type": "devops", "token": secret})  # no name
+    query = client.get("/api/time", params={"span": secret})
+    path = client.get(f"/api/customers/{secret}")
+
+    for response in (body, query, path):
+        assert response.status_code == 422
+        assert secret not in response.text
+        errors = response.json()["detail"]
+        assert errors and all({"loc", "msg", "type"} <= set(e) and "input" not in e
+                              for e in errors), errors
+
+
+def test_a_validation_error_outside_the_api_keeps_fastapis_answer(monkeypatch):
+    client = _client(monkeypatch, "1")
+
+    @client.app.get("/elsewhere")
+    def elsewhere(n: int) -> dict:
+        return {"n": n}
+
+    response = client.get("/elsewhere", params={"n": "seven"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["input"] == "seven"
+
+
 def _database_url() -> str:
     from src.pg_connection import database_url
 

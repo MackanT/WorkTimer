@@ -750,14 +750,16 @@ def test_a_repeated_update_with_the_same_request_id_counts_once(client, app_db, 
 
 @pytest.mark.postgres
 def test_the_trackers_are_listed_by_name_with_their_type(client, app_db, tmp_path):
+    """What the customer form reads; the Trackers drawer's fields beside them
+    are tests/test_api_trackers.py's."""
     _seed(_data_layer(1, tmp_path))
 
     response = client.get("/api/trackers")
 
     assert response.status_code == 200
-    assert response.json() == {"trackers": [
+    assert [{"name": t["name"], "type": t["type"]} for t in response.json()["trackers"]] == [
         {"name": "Board", "type": "devops"}, {"name": "Demo board", "type": "demo"},
-        {"name": "Jira", "type": "jira"}]}
+        {"name": "Jira", "type": "jira"}]
 
 
 @pytest.mark.postgres

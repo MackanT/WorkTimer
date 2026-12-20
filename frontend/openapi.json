@@ -233,6 +233,95 @@
         "title": "AddProject",
         "type": "object"
       },
+      "AddTracker": {
+        "description": "Add a tracker (POST /api/trackers): Azure DevOps with its organisation\nand personal access token, or Jira with its site, account email and API\ntoken. The token is stored encrypted and never answered.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site: needed",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email, needed",
+            "title": "Email"
+          },
+          "name": {
+            "description": "Its name: no other tracker's of the user's",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The personal access token (Azure DevOps) or API token (Jira): needed",
+            "title": "Token"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null for none",
+            "title": "Token Expires"
+          },
+          "type": {
+            "description": "Azure DevOps or Jira; it never changes after",
+            "enum": [
+              "devops",
+              "jira"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "AddTracker",
+        "type": "object"
+      },
       "AddedEntry": {
         "description": "The time entry an add saved, and what the tracker answered.",
         "properties": {
@@ -342,6 +431,95 @@
           "detail"
         ],
         "title": "ApiError",
+        "type": "object"
+      },
+      "ConnectionResult": {
+        "description": "What Test connection found; nothing was saved.",
+        "properties": {
+          "message": {
+            "description": "The projects it lists, or why it did not connect (the tracker's own message, never the token)",
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "description": "The tracker answered and listed its projects",
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "message"
+        ],
+        "title": "ConnectionResult",
+        "type": "object"
+      },
+      "ConnectionTest": {
+        "description": "Test connection (POST /api/trackers/test): the tracker form's values,\ntried without saving anything. With `stored`, that tracker's stored token,\nJira email and address fill the fields left empty, when it is of the same\ntype and the address typed is its own or empty: a stored token is only\never sent where it came from.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email",
+            "title": "Email"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker whose stored credentials fill the empty fields (the update form's, by its saved name); null for a new one",
+            "title": "Stored"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token typed; empty: the stored one",
+            "title": "Token"
+          },
+          "type": {
+            "description": "The form's type",
+            "enum": [
+              "devops",
+              "jira",
+              "demo"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ConnectionTest",
         "type": "object"
       },
       "CustomerDetails": {
@@ -551,6 +729,27 @@
         "title": "DeleteEntry",
         "type": "object"
       },
+      "DeleteTracker": {
+        "description": "Delete a tracker (POST /api/trackers/{name}/delete): its customers\nkeep their projects and time, without a tracker.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "DeleteTracker",
+        "type": "object"
+      },
       "DeletedEntry": {
         "description": "The finished entry a delete deleted.",
         "properties": {
@@ -570,6 +769,29 @@
           "project_id"
         ],
         "title": "DeletedEntry",
+        "type": "object"
+      },
+      "DeletedTracker": {
+        "description": "A tracker a delete removed.",
+        "properties": {
+          "customers": {
+            "description": "The customers it was taken off, enabled or not: none has a tracker now",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "customers"
+        ],
+        "title": "DeletedTracker",
         "type": "object"
       },
       "Disable": {
@@ -1723,11 +1945,61 @@
         "type": "object"
       },
       "Tracker": {
-        "description": "One of the user's trackers, as the customer form's Tracker offers it.",
+        "description": "One of the user's trackers: what the customer form's Tracker offers and\nthe Trackers drawer lists. Never its token: only whether one is stored.",
         "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site; null when none is stored",
+            "title": "Address"
+          },
+          "customers": {
+            "description": "The user's enabled customers on it, in the Time Tracker's order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email, as stored with its API token; null for the other types or without one",
+            "title": "Email"
+          },
+          "has_token": {
+            "description": "A token is stored",
+            "title": "Has Token",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null for none",
+            "title": "Token Expires"
           },
           "type": {
             "enum": [
@@ -1741,7 +2013,12 @@
         },
         "required": [
           "name",
-          "type"
+          "type",
+          "address",
+          "has_token",
+          "token_expires",
+          "customers",
+          "email"
         ],
         "title": "Tracker",
         "type": "object"
@@ -2111,6 +2388,86 @@
           "work_item_id"
         ],
         "title": "UpdateProject",
+        "type": "object"
+      },
+      "UpdateTracker": {
+        "description": "Change a tracker (PUT /api/trackers/{name}): its name, address, token\nand expiry. Its type stays as it is; the Demo tracker's name and expiry\nare all that change.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site: needed for those",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email; empty or left out keeps the stored one",
+            "title": "Email"
+          },
+          "name": {
+            "description": "Its name: another renames it, to no other tracker's of the user's",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A new token; empty or left out keeps the stored one",
+            "title": "Token"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null clears it",
+            "title": "Token Expires"
+          }
+        },
+        "required": [
+          "name",
+          "token_expires"
+        ],
+        "title": "UpdateTracker",
         "type": "object"
       },
       "UpdatedCustomer": {
@@ -4096,7 +4453,7 @@
     },
     "/api/trackers": {
       "get": {
-        "description": "The user's trackers by name, each with its type: the customer form's\nTracker choices.",
+        "description": "The user's trackers by name, each with its type, address, whether a\ntoken is stored and its expiry, its enabled customers and, for Jira, the\naccount email: the customer form's Tracker choices and the Trackers\ndrawer's list. Never a token.",
         "operationId": "trackers",
         "responses": {
           "200": {
@@ -4121,6 +4478,274 @@
           }
         },
         "summary": "Trackers",
+        "tags": [
+          "tracker"
+        ]
+      },
+      "post": {
+        "description": "Add a tracker, its token stored encrypted, and answer it as it is\nthen (without the token). Azure DevOps needs its organisation and\npersonal access token, Jira its site, account email and API token. The\nuser's tracker connection restarts in the background. With a request id,\na repeat within 24 hours gets the first answer and adds nothing.",
+        "operationId": "add_tracker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has a tracker of that name"
+          },
+          "422": {
+            "description": "A value the tracker needs is missing or bad"
+          }
+        },
+        "summary": "Add Tracker",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/test": {
+      "post": {
+        "description": "Try the tracker form's values without saving anything: the provider\nconnects in a worker thread, for 15 seconds at most, and the answer says\nwhether it did and what it lists, or the tracker's message why not (the\ntokens taken out). With `stored`, that tracker's stored token, Jira email\nand address fill the fields left empty, when it is of the same type and\nthe address is its own or empty. The Demo tracker answers in demo mode\nonly.",
+        "operationId": "test_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionTest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Test Connection",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}": {
+      "put": {
+        "description": "Rename the tracker and set its address, token and expiry, and answer\nit as it is then (without the token). An empty or missing token keeps\nthe stored one, and so does an empty Jira email; a null expiry clears\nit; the type stays, and the Demo tracker changes its name and expiry\nonly. Its customers keep it. The user's tracker connection restarts in\nthe background. With a request id, a repeat within 24 hours gets the\nfirst answer and changes nothing.",
+        "operationId": "update_tracker",
+        "parameters": [
+          {
+            "description": "The tracker's name, as saved",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name, as saved",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another tracker of the user's has the name"
+          },
+          "422": {
+            "description": "A value the tracker needs is missing or bad"
+          }
+        },
+        "summary": "Update Tracker",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}/delete": {
+      "post": {
+        "description": "Delete the tracker, and answer the customers it was taken off: they\nkeep their projects and time, without a tracker. The user's tracker\nconnection restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
+        "operationId": "delete_tracker",
+        "parameters": [
+          {
+            "description": "The tracker's name",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedTracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Tracker",
         "tags": [
           "tracker"
         ]

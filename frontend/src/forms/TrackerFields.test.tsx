@@ -11,10 +11,13 @@ import { PROJECT_HINT, TrackerFields, type TrackerValue } from "./TrackerFields"
 
 type Tracker = components["schemas"]["Tracker"];
 
+/** What GET /api/trackers says beside the name and type, which is all the section reads. */
+const DETAILS = { address: null, has_token: true, token_expires: null, customers: [], email: null };
+
 const TRACKERS: Tracker[] = [
-  { name: "Board", type: "devops" },
-  { name: "Demo board", type: "demo" },
-  { name: "Jira", type: "jira" },
+  { ...DETAILS, name: "Board", type: "devops" },
+  { ...DETAILS, name: "Demo board", type: "demo" },
+  { ...DETAILS, name: "Jira", type: "jira" },
 ];
 
 /** GET /api/trackers/{name}/projects, by tracker: what a connection or the customers list. */

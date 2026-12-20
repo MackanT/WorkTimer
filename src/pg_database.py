@@ -35,7 +35,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.numeric import FloatLoader
 
 from . import clock
-from .pat_crypto import decrypt_pat, encrypt_pat
+from .pat_crypto import decrypt_pat, encrypt_pat, is_encrypted
 from .pg_connection import LOCAL_USER, Pools
 
 _CENT = Decimal("0.01")
@@ -265,10 +265,33 @@ class RatePlan:
 
 @dataclass(frozen=True)
 class TrackerInfo:
-    """One of the user's trackers: its name and type (devops, jira, demo)."""
+    """One of the user's trackers as the new front end shows it (spec
+    next-ui-build-3 C1, C9): never its token (decision 40), only whether one
+    is stored and when it expires."""
 
     tracker_name: str
     integration_type: str
+    """devops, jira or demo."""
+    address: str | None
+    """The Azure DevOps organisation or the Jira site, as stored; None for none."""
+    has_token: bool
+    """A token is stored (it may still be one the key can't read)."""
+    token_expires: date | None
+    customers: tuple[str, ...]
+    """The user's enabled customers on it, in the Time Tracker's order."""
+    email: str | None
+    """Jira's account email: the part before the ":" of its decrypted
+    credentials, never the token; None for other types, or without one."""
+
+
+@dataclass(frozen=True)
+class RemovedTracker:
+    """A tracker remove_tracker deleted, and the customers it was taken off."""
+
+    tracker_name: str
+    customers: tuple[str, ...]
+    """Its customers, enabled or not, in the Time Tracker's order: none of
+    them has a tracker now."""
 
 
 @dataclass(frozen=True)
@@ -335,6 +358,18 @@ class RateConflict(ValueError):
     the customer's first, which has no earlier rate to take its place."""
 
 
+class TrackerConflict(ValueError):
+    """add_tracker or change_tracker refused the name: another tracker of the
+    user's has it."""
+
+
+class InvalidTracker(ValueError):
+    """add_tracker or change_tracker refused a value: no name, a type that is
+    not Azure DevOps or Jira (add_tracker), an Azure DevOps tracker without its
+    organisation, a Jira one without its site, account email or API token, or
+    a new tracker without its token. Its message never holds the token."""
+
+
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 END_BEFORE_START = "The end is before the start"
@@ -358,6 +393,57 @@ def _customer_taken_text(name: str, enabled: bool) -> str:
     """Why change_customer refused `name`: another customer has it."""
     return f"Another customer is named {name}." if enabled else \
         f"A disabled customer is named {name}."
+
+
+TRACKER_TYPES = ("devops", "jira")
+"""The tracker types add_tracker makes; the Demo tracker is only seeded."""
+TRACKER_NEEDS_NAME = "A tracker needs a name"
+TRACKER_TYPE_UNKNOWN = "A tracker is Azure DevOps or Jira"
+DEVOPS_NEEDS_ORGANISATION = "An Azure DevOps tracker needs its organisation"
+JIRA_NEEDS_SITE = "A Jira tracker needs its site"
+JIRA_NEEDS_EMAIL = "A Jira tracker needs the account email"
+JIRA_NEEDS_TOKEN = "A Jira tracker needs its API token"
+NEW_TRACKER_NEEDS_TOKEN = "A new tracker needs its token"
+TOKEN_NOT_ENCRYPTED = "The token can't be encrypted here, so the tracker was not saved"
+
+
+def _tracker_exists_text(name: str) -> str:
+    """Why add_tracker or change_tracker refused `name`."""
+    return f"A tracker named {name} already exists."
+
+
+def _text(value) -> str:
+    """A form value as stored: spaces around it dropped, "" for none."""
+    return str(value or "").strip()
+
+
+def _tracker_address(kind: str, address) -> str:
+    """The organisation (Azure DevOps) or site (Jira) as stored, or
+    InvalidTracker without one."""
+    text = _text(address)
+    if not text:
+        raise InvalidTracker(JIRA_NEEDS_SITE if kind == "jira" else DEVOPS_NEEDS_ORGANISATION)
+    return text
+
+
+def _tracker_expiry(token_expires) -> date | None:
+    """A token's expiry as stored (None clears it), or InvalidTracker."""
+    if token_expires is None or isinstance(token_expires, date):
+        return token_expires
+    try:
+        return _clean_expiry(token_expires)
+    except ValueError as e:
+        raise InvalidTracker(str(e)) from None
+
+
+def jira_parts(credentials: str) -> tuple[str, str]:
+    """(email, API token) of Jira's decrypted "email:token" credentials;
+    ("", "") for anything else, so a token stored without its email is never
+    taken for an email."""
+    if ":" not in (credentials or ""):
+        return "", ""
+    email, _, token = credentials.partition(":")
+    return email.strip(), token.strip()
 
 
 def _tracker_project(value) -> str | None:
@@ -2319,16 +2405,166 @@ class PgDatabase:
             order by {_CUSTOMER_ORDER}
             """)
 
-    # The new front end's customer form (spec next-ui-build-2, ticket 04):
-    # typed (C5), and never a token.
+    # The new front end's customer form (spec next-ui-build-2, ticket 04) and
+    # Trackers drawer (spec next-ui-build-3, ticket 05): typed (C5, C4), and
+    # never a token (decision 40). NiceGUI keeps insert_tracker,
+    # update_tracker and delete_tracker as they are.
 
     def get_tracker_list(self) -> list[TrackerInfo]:
-        """Every tracker of the user's, by name, with its type: the customer
-        form's Tracker choices."""
+        """Every tracker of the user's, by name: its type, address, whether a
+        token is stored and its expiry, its enabled customers and, for Jira,
+        the account email (C9). The customer form's Tracker choices and the
+        Trackers drawer's list."""
         with self._tx() as conn:
-            rows = conn.execute("select tracker_name, integration_type from trackers "
-                                'order by tracker_name collate "C"').fetchall()
-        return [TrackerInfo(name, kind) for name, kind in rows]
+            return self._trackers(conn)
+
+    def _trackers(self, conn, key_tracker: int | None = None) -> list[TrackerInfo]:
+        """The user's trackers as TrackerInfo, by name; with `key_tracker`
+        that one only. Jira's credentials are decrypted here for the email
+        and go no further."""
+        rows = conn.execute(
+            f"""
+            select t.tracker_name, t.integration_type, t.org_url,
+                   coalesce(t.pat_token, '') <> '', t.token_expires,
+                   case when t.integration_type = 'jira' then t.pat_token end,
+                   array(select c.customer_name from customers c
+                         where c.fk_tracker = t.key_tracker and c.is_enabled
+                         order by {_CUSTOMER_ORDER})
+            from trackers t
+            where %(key)s::integer is null or t.key_tracker = %(key)s
+            order by t.tracker_name collate "C"
+            """, {"key": key_tracker}).fetchall()
+        trackers = []
+        for name, kind, address, has_token, expires, jira, customers in rows:
+            email = None
+            if jira:
+                email = jira_parts(decrypt_pat(jira, self.db_file, self.log_engine))[0] or None
+            trackers.append(TrackerInfo(name, kind, address or None, bool(has_token), expires,
+                                        tuple(customers), email))
+        return trackers
+
+    def _encrypted(self, secret: str) -> str:
+        """`secret` encrypted for the trackers table; RuntimeError, before the
+        database is reached, when it can't be: the schema refuses a plain
+        token, and its refusal would quote the row, token and all."""
+        encrypted = encrypt_pat(secret, self.db_file, self.log_engine)
+        if not is_encrypted(encrypted):
+            raise RuntimeError(TOKEN_NOT_ENCRYPTED)
+        return encrypted
+
+    def add_tracker(self, tracker_name: str, integration_type: str, address: str,
+                    token: str, email: str | None = None,
+                    token_expires=None) -> TrackerInfo:
+        """A new tracker of the user's, and the tracker as it is then: Azure
+        DevOps with its organisation and personal access token, or Jira with
+        its site, account email and API token (stored encrypted as
+        "email:token", as insert_tracker packs it), each without the spaces
+        around it; `token_expires` a date or None. InvalidTracker for a value
+        it lacks or a type that is neither; TrackerConflict when the user has
+        a tracker of that name, also one another request added a moment
+        before."""
+        name = _text(tracker_name)
+        if not name:
+            raise InvalidTracker(TRACKER_NEEDS_NAME)
+        kind = _text(integration_type).lower()
+        if kind not in TRACKER_TYPES:
+            raise InvalidTracker(TRACKER_TYPE_UNKNOWN)
+        address = _tracker_address(kind, address)
+        email, token = _text(email), _text(token)
+        if kind == "jira" and not email:
+            raise InvalidTracker(JIRA_NEEDS_EMAIL)
+        if not token:
+            raise InvalidTracker(NEW_TRACKER_NEEDS_TOKEN)
+        expires = _tracker_expiry(token_expires)
+        secret = self._encrypted(f"{email}:{token}" if kind == "jira" else token)
+        try:
+            with self._tx() as conn:
+                if self._one(conn, "select key_tracker from trackers where tracker_name = %s",
+                             (name,)) is not None:
+                    raise TrackerConflict(_tracker_exists_text(name))
+                key = self._one(
+                    conn,
+                    "insert into trackers (tracker_name, integration_type, org_url, pat_token, "
+                    "token_expires) values (%s, %s, %s, %s, %s) returning key_tracker",
+                    (name, kind, address, secret, expires))
+                [tracker] = self._trackers(conn, key)
+        except pg_errors.UniqueViolation:
+            # Another request added the name a moment before: refused as if it had come first.
+            raise TrackerConflict(_tracker_exists_text(name)) from None
+        self.log_engine.info(f"Added tracker {name}")
+        return tracker
+
+    def change_tracker(self, tracker_name: str, new_name: str, address: str | None = None,
+                       token: str | None = None, email: str | None = None,
+                       token_expires=None) -> TrackerInfo:
+        """The tracker renamed to `new_name`, its address and token expiry set
+        (None clears the expiry), and the tracker as it is then; its type never
+        changes. An empty token keeps the stored one, as does an empty Jira
+        email (C9). Azure DevOps needs its organisation, Jira its site and an
+        account email and API token, given or stored; the Demo tracker has
+        neither, so only its name and expiry change. Its customers keep it.
+        InvalidTracker for a value it lacks; TrackerConflict when another
+        tracker of the user's has the name, also one that took it after the
+        check; LookupError when the user has no such tracker. Its row is
+        locked first."""
+        name = _text(new_name)
+        if not name:
+            raise InvalidTracker(TRACKER_NEEDS_NAME)
+        expires = _tracker_expiry(token_expires)
+        with self._tx() as conn:
+            old = conn.execute("select key_tracker, integration_type, pat_token from trackers "
+                               "where tracker_name = %s for update", (tracker_name,)).fetchone()
+            if old is None:
+                raise LookupError(f"No tracker {tracker_name}")
+            key, kind, stored = old
+            changes = {"tracker_name": name, "token_expires": expires}
+            if kind in TRACKER_TYPES:
+                changes["org_url"] = _tracker_address(kind, address)
+                token = _text(token)
+                if kind == "jira":
+                    old_email, old_token = jira_parts(
+                        decrypt_pat(stored or "", self.db_file, self.log_engine) or "")
+                    email = _text(email) or old_email
+                    if not email:
+                        raise InvalidTracker(JIRA_NEEDS_EMAIL)
+                    if not (token or old_token):
+                        raise InvalidTracker(JIRA_NEEDS_TOKEN)
+                    if token or email != old_email:
+                        changes["pat_token"] = self._encrypted(f"{email}:{token or old_token}")
+                elif token:
+                    changes["pat_token"] = self._encrypted(token)
+            if self._one(conn, "select key_tracker from trackers "
+                               "where tracker_name = %s and key_tracker <> %s",
+                         (name, key)) is not None:
+                raise TrackerConflict(_tracker_exists_text(name))
+            assignments = ", ".join(f"{column} = %({column})s" for column in changes)
+            try:
+                conn.execute(f"update trackers set {assignments} where key_tracker = %(key)s",
+                             {**changes, "key": key})
+            except pg_errors.UniqueViolation:
+                # Another save took the name after the check above: refused as if it had come
+                # first. The name is the only unique value this update can change.
+                raise TrackerConflict(_tracker_exists_text(name)) from None
+            [tracker] = self._trackers(conn, key)
+        self.log_engine.info(f"Updated tracker {name}")
+        return tracker
+
+    def remove_tracker(self, tracker_name: str) -> RemovedTracker:
+        """The tracker deleted, and the customers it was taken off, enabled
+        or not: they have no tracker now (the foreign key detaches them, as
+        delete_tracker does). LookupError when the user has no such
+        tracker."""
+        with self._tx() as conn:
+            key = self._one(conn, "select key_tracker from trackers "
+                                  "where tracker_name = %s for update", (tracker_name,))
+            if key is None:
+                raise LookupError(f"No tracker {tracker_name}")
+            customers = tuple(name for (name,) in conn.execute(
+                f"select c.customer_name from customers c where c.fk_tracker = %s "
+                f"order by {_CUSTOMER_ORDER}", (key,)))
+            conn.execute("delete from trackers where key_tracker = %s", (key,))
+        self.log_engine.info(f"Deleted tracker {tracker_name}")
+        return RemovedTracker(tracker_name, customers)
 
     def get_tracker_use(self, tracker_name: str) -> TrackerUse:
         """The tracker, its enabled customers in the Time Tracker's order,

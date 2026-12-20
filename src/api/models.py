@@ -580,23 +580,128 @@ class UpdatedCustomer(SavedCustomer):
                     "says so; 0 without a rate change")
 
 
-# ── Trackers (GET /api/trackers, GET /api/trackers/{name}/projects) ─────────
+# ── Trackers (/api/trackers, spec next-ui-build-3 C1, C3, C6, C9) ───────────
+# A token goes in only to be encrypted and stored (decision 40): no model the
+# API answers has a token field.
 
 TrackerType = Literal["devops", "jira", "demo"]
 """A tracker's type: Azure DevOps, Jira Cloud, or the Demo tracker (local work and tests)."""
 
+NewTrackerType = Literal["devops", "jira"]
+"""The types a tracker is added as: the Demo tracker is only seeded (spec C7)."""
+
+TrackerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""A tracker's name, spaces around it dropped; never empty."""
+
+FormText = Annotated[str, StringConstraints(strip_whitespace=True)]
+"""A form's text, spaces around it dropped: an address, an email or a token."""
+
 
 class Tracker(BaseModel):
-    """One of the user's trackers, as the customer form's Tracker offers it."""
+    """One of the user's trackers: what the customer form's Tracker offers and
+    the Trackers drawer lists. Never its token: only whether one is stored."""
 
     name: str
     type: TrackerType
+    address: str | None = Field(
+        description="The Azure DevOps organisation or the Jira site; null when none is stored")
+    has_token: bool = Field(description="A token is stored")
+    token_expires: date | None = Field(description="The token's expiry date; null for none")
+    customers: list[str] = Field(
+        description="The user's enabled customers on it, in the Time Tracker's order")
+    email: str | None = Field(
+        description="Jira: the account email, as stored with its API token; null for the "
+                    "other types or without one")
 
 
 class Trackers(BaseModel):
     """The user's trackers by name (GET /api/trackers)."""
 
     trackers: list[Tracker]
+
+
+class AddTracker(BaseModel):
+    """Add a tracker (POST /api/trackers): Azure DevOps with its organisation
+    and personal access token, or Jira with its site, account email and API
+    token. The token is stored encrypted and never answered."""
+
+    name: TrackerName = Field(description="Its name: no other tracker's of the user's")
+    type: NewTrackerType = Field(description="Azure DevOps or Jira; it never changes after")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site: needed")
+    email: FormText | None = Field(None, description="Jira: the account email, needed")
+    token: FormText | None = Field(
+        None, description="The personal access token (Azure DevOps) or API token (Jira): needed")
+    token_expires: date | None = Field(None, description="The token's expiry date; null for none")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class UpdateTracker(BaseModel):
+    """Change a tracker (PUT /api/trackers/{name}): its name, address, token
+    and expiry. Its type stays as it is; the Demo tracker's name and expiry
+    are all that change."""
+
+    name: TrackerName = Field(description="Its name: another renames it, to no other "
+                                          "tracker's of the user's")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site: needed for those")
+    email: FormText | None = Field(
+        None, description="Jira: the account email; empty or left out keeps the stored one")
+    token: FormText | None = Field(
+        None, description="A new token; empty or left out keeps the stored one")
+    token_expires: date | None = Field(
+        description="The token's expiry date; null clears it")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeleteTracker(BaseModel):
+    """Delete a tracker (POST /api/trackers/{name}/delete): its customers
+    keep their projects and time, without a tracker."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeletedTracker(BaseModel):
+    """A tracker a delete removed."""
+
+    name: str
+    customers: list[str] = Field(
+        description="The customers it was taken off, enabled or not: none has a tracker now")
+
+
+class ConnectionTest(BaseModel):
+    """Test connection (POST /api/trackers/test): the tracker form's values,
+    tried without saving anything. With `stored`, that tracker's stored token,
+    Jira email and address fill the fields left empty, when it is of the same
+    type and the address typed is its own or empty: a stored token is only
+    ever sent where it came from."""
+
+    type: TrackerType = Field(description="The form's type")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site")
+    email: FormText | None = Field(None, description="Jira: the account email")
+    token: FormText | None = Field(None, description="The token typed; empty: the stored one")
+    stored: str | None = Field(
+        None, description="The tracker whose stored credentials fill the empty fields (the "
+                          "update form's, by its saved name); null for a new one")
+
+
+class ConnectionResult(BaseModel):
+    """What Test connection found; nothing was saved."""
+
+    ok: bool = Field(description="The tracker answered and listed its projects")
+    message: str = Field(
+        description="The projects it lists, or why it did not connect (the tracker's own "
+                    "message, never the token)")
 
 
 class TrackerProjects(BaseModel):

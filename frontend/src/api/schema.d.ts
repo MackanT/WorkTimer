@@ -599,12 +599,97 @@ export interface paths {
         };
         /**
          * Trackers
-         * @description The user's trackers by name, each with its type: the customer form's
-         *     Tracker choices.
+         * @description The user's trackers by name, each with its type, address, whether a
+         *     token is stored and its expiry, its enabled customers and, for Jira, the
+         *     account email: the customer form's Tracker choices and the Trackers
+         *     drawer's list. Never a token.
          */
         get: operations["trackers"];
         put?: never;
+        /**
+         * Add Tracker
+         * @description Add a tracker, its token stored encrypted, and answer it as it is
+         *     then (without the token). Azure DevOps needs its organisation and
+         *     personal access token, Jira its site, account email and API token. The
+         *     user's tracker connection restarts in the background. With a request id,
+         *     a repeat within 24 hours gets the first answer and adds nothing.
+         */
+        post: operations["add_tracker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Connection
+         * @description Try the tracker form's values without saving anything: the provider
+         *     connects in a worker thread, for 15 seconds at most, and the answer says
+         *     whether it did and what it lists, or the tracker's message why not (the
+         *     tokens taken out). With `stored`, that tracker's stored token, Jira email
+         *     and address fill the fields left empty, when it is of the same type and
+         *     the address is its own or empty. The Demo tracker answers in demo mode
+         *     only.
+         */
+        post: operations["test_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/{tracker_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Tracker
+         * @description Rename the tracker and set its address, token and expiry, and answer
+         *     it as it is then (without the token). An empty or missing token keeps
+         *     the stored one, and so does an empty Jira email; a null expiry clears
+         *     it; the type stays, and the Demo tracker changes its name and expiry
+         *     only. Its customers keep it. The user's tracker connection restarts in
+         *     the background. With a request id, a repeat within 24 hours gets the
+         *     first answer and changes nothing.
+         */
+        put: operations["update_tracker"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/{tracker_name}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Tracker
+         * @description Delete the tracker, and answer the customers it was taken off: they
+         *     keep their projects and time, without a tracker. The user's tracker
+         *     connection restarts in the background. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["delete_tracker"];
         delete?: never;
         options?: never;
         head?: never;
@@ -784,6 +869,50 @@ export interface components {
             work_item_id?: number | null;
         };
         /**
+         * AddTracker
+         * @description Add a tracker (POST /api/trackers): Azure DevOps with its organisation
+         *     and personal access token, or Jira with its site, account email and API
+         *     token. The token is stored encrypted and never answered.
+         */
+        AddTracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site: needed
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email, needed
+             */
+            email?: string | null;
+            /**
+             * Name
+             * @description Its name: no other tracker's of the user's
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Token
+             * @description The personal access token (Azure DevOps) or API token (Jira): needed
+             */
+            token?: string | null;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null for none
+             */
+            token_expires?: string | null;
+            /**
+             * Type
+             * @description Azure DevOps or Jira; it never changes after
+             * @enum {string}
+             */
+            type: "devops" | "jira";
+        };
+        /**
          * AddedEntry
          * @description The time entry an add saved, and what the tracker answered.
          */
@@ -849,6 +978,58 @@ export interface components {
         ApiError: {
             /** Detail */
             detail: string;
+        };
+        /**
+         * ConnectionResult
+         * @description What Test connection found; nothing was saved.
+         */
+        ConnectionResult: {
+            /**
+             * Message
+             * @description The projects it lists, or why it did not connect (the tracker's own message, never the token)
+             */
+            message: string;
+            /**
+             * Ok
+             * @description The tracker answered and listed its projects
+             */
+            ok: boolean;
+        };
+        /**
+         * ConnectionTest
+         * @description Test connection (POST /api/trackers/test): the tracker form's values,
+         *     tried without saving anything. With `stored`, that tracker's stored token,
+         *     Jira email and address fill the fields left empty, when it is of the same
+         *     type and the address typed is its own or empty: a stored token is only
+         *     ever sent where it came from.
+         */
+        ConnectionTest: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email
+             */
+            email?: string | null;
+            /**
+             * Stored
+             * @description The tracker whose stored credentials fill the empty fields (the update form's, by its saved name); null for a new one
+             */
+            stored?: string | null;
+            /**
+             * Token
+             * @description The token typed; empty: the stored one
+             */
+            token?: string | null;
+            /**
+             * Type
+             * @description The form's type
+             * @enum {string}
+             */
+            type: "devops" | "jira" | "demo";
         };
         /**
          * CustomerDetails
@@ -967,6 +1148,18 @@ export interface components {
             request_id?: string | null;
         };
         /**
+         * DeleteTracker
+         * @description Delete a tracker (POST /api/trackers/{name}/delete): its customers
+         *     keep their projects and time, without a tracker.
+         */
+        DeleteTracker: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
          * DeletedEntry
          * @description The finished entry a delete deleted.
          */
@@ -981,6 +1174,19 @@ export interface components {
              * @description The project it was logged under
              */
             project_id: number;
+        };
+        /**
+         * DeletedTracker
+         * @description A tracker a delete removed.
+         */
+        DeletedTracker: {
+            /**
+             * Customers
+             * @description The customers it was taken off, enabled or not: none has a tracker now
+             */
+            customers: string[];
+            /** Name */
+            name: string;
         };
         /**
          * Disable
@@ -1686,11 +1892,37 @@ export interface components {
         };
         /**
          * Tracker
-         * @description One of the user's trackers, as the customer form's Tracker offers it.
+         * @description One of the user's trackers: what the customer form's Tracker offers and
+         *     the Trackers drawer lists. Never its token: only whether one is stored.
          */
         Tracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site; null when none is stored
+             */
+            address: string | null;
+            /**
+             * Customers
+             * @description The user's enabled customers on it, in the Time Tracker's order
+             */
+            customers: string[];
+            /**
+             * Email
+             * @description Jira: the account email, as stored with its API token; null for the other types or without one
+             */
+            email: string | null;
+            /**
+             * Has Token
+             * @description A token is stored
+             */
+            has_token: boolean;
             /** Name */
             name: string;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null for none
+             */
+            token_expires: string | null;
             /**
              * Type
              * @enum {string}
@@ -1889,6 +2121,44 @@ export interface components {
              * @description Its default work item (Git ID); null clears it
              */
             work_item_id: number | null;
+        };
+        /**
+         * UpdateTracker
+         * @description Change a tracker (PUT /api/trackers/{name}): its name, address, token
+         *     and expiry. Its type stays as it is; the Demo tracker's name and expiry
+         *     are all that change.
+         */
+        UpdateTracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site: needed for those
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email; empty or left out keeps the stored one
+             */
+            email?: string | null;
+            /**
+             * Name
+             * @description Its name: another renames it, to no other tracker's of the user's
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Token
+             * @description A new token; empty or left out keeps the stored one
+             */
+            token?: string | null;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null clears it
+             */
+            token_expires: string | null;
         };
         /**
          * UpdatedCustomer
@@ -3390,6 +3660,221 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has a tracker of that name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the tracker needs is missing or bad */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionTest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionResult"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tracker's name, as saved */
+                tracker_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another tracker of the user's has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the tracker needs is missing or bad */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tracker's name */
+                tracker_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedTracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
