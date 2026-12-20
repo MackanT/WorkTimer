@@ -10,10 +10,11 @@
  * comment" without one), Edit and Delete. A day in another year than today's
  * on the user's clock shows its year. Delete asks in the row ("Delete this
  * entry? 1.50 h on Mon 2 Mar", Cancel / Delete), so nothing stacks; Delete
- * there deletes it (POST /api/entries/{id}/delete, with a request id: a retry
- * after a network error sends the lost request's) and notifies "Entry
- * deleted". "No finished entries in this range." when there are none. The
- * footer counts them ("3 entries · 4.25 h") beside "Add time entry".
+ * there deletes it (useDeleteEntry.ts: POST /api/entries/{id}/delete, with a
+ * request id; a retry after a network error sends the lost request's) and
+ * notifies "Entry deleted". "No finished entries in this range." when there
+ * are none. The footer counts them ("3 entries · 4.25 h") beside "Add time
+ * entry".
  *
  * Edit and Add time entry open the entry form (EntryForm) through the page's
  * FormHost, with a back arrow to this list, where saving returns. Every
@@ -28,7 +29,7 @@ import {
   Spinner,
   tokens,
 } from "@fluentui/react-components";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
@@ -37,13 +38,12 @@ import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { todayIn } from "../time/clock";
 import { formatHours, rangeLabel, type DayRange } from "../time/format";
-import { requestIdKeeper, type RequestId } from "../timers/useTimers";
 import { FormDrawer } from "./FormDrawer";
+import { useDeleteEntry } from "./useDeleteEntry";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
 type TimeEntry = components["schemas"]["TimeEntry"];
-type ProjectEntries = components["schemas"]["ProjectEntries"];
 type ViewSpan = components["schemas"]["TimeView"]["span"];
 
 export const ENTRIES_TITLE = "Entries";
@@ -202,42 +202,6 @@ export interface EntryWhenProps {
 /** An entry's day and its start → end, as the list's rows show them (the edit form's Delete). */
 export function EntryWhen({ entry }: EntryWhenProps) {
   return <When entry={entry} thisYear={useThisYear()} />;
-}
-
-// ── Deleting ────────────────────────────────────────────────────────────────
-
-/**
- * Deletes an entry, `mutate(entry)`, each with a request id of its own, kept
- * until a try gets an answer; then the list and the cards load again. The
- * edit form's Delete has its own (EntryForm.tsx), the same request.
- */
-function useDeleteEntry() {
-  const queryClient = useQueryClient();
-  const [requestIds] = useState(() => new Map<number, RequestId>());
-  const idFor = (entryId: number) => {
-    let keeper = requestIds.get(entryId);
-    if (!keeper) requestIds.set(entryId, (keeper = requestIdKeeper()));
-    return keeper;
-  };
-  return useMutation({
-    mutationFn: (entry: TimeEntry) =>
-      api.post("/api/entries/{entry_id}/delete", {
-        path: { entry_id: entry.id },
-        body: { request_id: idFor(entry.id).take() },
-      }),
-    // Off the list at once, before it loads again.
-    onSuccess: (_, entry) =>
-      queryClient.setQueriesData<ProjectEntries>({ queryKey: ["entries"] }, (old) =>
-        old && { entries: old.entries.filter((e) => e.id !== entry.id) },
-      ),
-    onSettled: (_, error, entry) => {
-      idFor(entry.id).settle(error);
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["entries"] }),
-        queryClient.invalidateQueries({ queryKey: ["time"] }),
-      ]);
-    },
-  });
 }
 
 // ── A row ───────────────────────────────────────────────────────────────────

@@ -12,7 +12,9 @@
  * In Edit order (ticket 09, decision 35; `edit`) the header gets ← / → before
  * the name, each row ↑ / ↓, and the bottom "Sort by use (60 days)" beside Add
  * project; on desktop the rows also drag, within this card only
- * (EditOrder.tsx). A card without projects moves like the rest.
+ * (EditOrder.tsx). A card without projects moves like the rest. Its ⋮ menu,
+ * its rows' and Add project are disabled meanwhile, titled "Not while editing
+ * the order" (C18).
  */
 import { Button, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useId } from "react";
@@ -21,6 +23,7 @@ import type { OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 import {
   CardMoves,
+  NOT_WHILE_EDITING,
   SortableProjects,
   SortableRow,
   SortByUse,
@@ -166,7 +169,7 @@ export function CustomerCard({ customer, showBonus, onOpenForm, edit }: Customer
           {customer.name}
         </h2>
         <span className={styles.total}>{total}</span>
-        <CustomerMenu customer={customer} onOpenForm={onOpenForm} />
+        <CustomerMenu customer={customer} onOpenForm={onOpenForm} disabled={edit !== undefined} />
       </div>
       {projects.length > 0 &&
         (edit?.drag ? (
@@ -184,6 +187,8 @@ export function CustomerCard({ customer, showBonus, onOpenForm, edit }: Customer
             size="small"
             className={styles.add}
             icon={<Icon name="plus" size={16} />}
+            disabledFocusable={edit !== undefined}
+            title={edit ? NOT_WHILE_EDITING : undefined}
             onClick={() => onOpenForm({ kind: "project", customer })}
           >
             {ADD_PROJECT}

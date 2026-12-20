@@ -28,7 +28,8 @@
  * section or work item. Save (PUT /api/entries/{id}, with a request id) sends
  * a time left as it was with its seconds, so a comment-only edit re-prices
  * nothing; it notifies "Entry saved: 1.50 h". The footer's Delete asks there
- * ("Delete this entry?") and deletes it (POST /api/entries/{id}/delete).
+ * ("Delete this entry?") and deletes it as the list's rows do (useDeleteEntry.ts:
+ * POST /api/entries/{id}/delete).
  *
  * Opened from the list (a back arrow), Cancel and saving go back to it, also
  * for Add time entry; else they close the drawer. Every change loads the
@@ -62,6 +63,7 @@ import { useTracker } from "../timers/useTracker";
 import { DELETE_QUESTION, DELETED_TEXT, EntryWhen } from "./EntriesList";
 import { FormDrawer, type Confirmation } from "./FormDrawer";
 import { NOT_A_NUMBER } from "./ProjectForm";
+import { useDeleteEntry } from "./useDeleteEntry";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
@@ -266,15 +268,14 @@ function useAddEntry() {
   return useMutation({
     mutationFn: (values: EntryValues) =>
       api.post("/api/entries", {
-        body: {
+        body: requestId.stamp("POST /api/entries", {
           project_id: values.projectId,
           start: values.start,
           end: values.end,
           comment: values.comment.trim() ? values.comment : null,
           work_item_id: values.workItemId,
           store_to_tracker: values.storeToTracker,
-          request_id: requestId.take(),
-        },
+        }),
       }),
     onSettled: (_, error) => {
       requestId.settle(error);
@@ -307,32 +308,11 @@ function useEditEntry() {
     mutationFn: (values: EditValues) =>
       api.put("/api/entries/{entry_id}", {
         path: { entry_id: values.id },
-        body: {
+        body: requestId.stamp(`PUT /api/entries/${values.id}`, {
           start: values.start,
           end: values.end,
           comment: values.comment.trim() ? values.comment : null,
-          request_id: requestId.take(),
-        },
-      }),
-    onSettled: (_, error) => {
-      requestId.settle(error);
-      return invalidateEntries(queryClient);
-    },
-  });
-}
-
-/**
- * Edit's Delete, with the form's request id for it; then the cards and the
- * list load again. The list's rows delete as EntriesList.tsx's does.
- */
-function useDeleteEntry() {
-  const queryClient = useQueryClient();
-  const requestId = useRequestId();
-  return useMutation({
-    mutationFn: (entryId: number) =>
-      api.post("/api/entries/{entry_id}/delete", {
-        path: { entry_id: entryId },
-        body: { request_id: requestId.take() },
+        }),
       }),
     onSettled: (_, error) => {
       requestId.settle(error);
@@ -581,7 +561,7 @@ function EditEntryForm({
         onCancel: () => setAsking(false),
         onConfirm: () => {
           setError(null);
-          remove.mutate(entry.id, {
+          remove.mutate(entry, {
             onSuccess: () => {
               notify(DELETED_TEXT, "success");
               leave();

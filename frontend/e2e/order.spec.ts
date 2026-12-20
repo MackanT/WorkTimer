@@ -5,6 +5,8 @@
  * "Sort by use (60 days)" puts a card's most used projects first. "Save
  * order" saves every position: after a reload the cards are in that order.
  * "Cancel" throws the changes away. At phone width there are the arrows only.
+ * Meanwhile nothing but the order changes: the ⋮ menus, "Add project" and the
+ * dashed "Add customer" card are disabled (spec C18).
  *
  * The specs share one seeded database: each test here puts the order back as
  * it found it, through PUT /api/order, so the other specs find the Time
@@ -189,6 +191,37 @@ test("Cancel throws the changes away", async ({ page, request }) => {
   await page.reload();
   await expect(cardNames(page)).toHaveText(names(before));
   expect(orderOf(await timeView(request, { span: "Day" }))).toEqual(orderOf(before));
+});
+
+test("only the order changes: the menus and the add buttons are disabled, and say why", async ({
+  page,
+}) => {
+  const granvik = projectNames(before, GRANVIK);
+  await openTimeTracker(page);
+  await startEditing(page);
+  const disabled = [
+    card(page, GRANVIK).getByRole("button", { name: `${GRANVIK} menu` }),
+    projectRow(page, GRANVIK, granvik[0]).getByRole("button", { name: `${granvik[0]} menu` }),
+    card(page, GRANVIK).getByRole("button", { name: "Add project" }),
+    page.getByRole("button", { name: "Add customer", exact: true }),
+  ];
+
+  for (const each of disabled) {
+    await expect(each).toBeDisabled();
+    await expect(each).toHaveAttribute("title", "Not while editing the order");
+    await each.click({ force: true }); // a click on it anyway
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+
+  // The order still moves, and Cancel ends edit mode with everything enabled again.
+  await page.getByRole("button", { name: `Move ${granvik[0]} down` }).click();
+  await expect(rowNames(page, GRANVIK)).toHaveText(swapped(granvik, 0));
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Edit order" })).toBeVisible();
+  for (const each of disabled) await expect(each).toBeEnabled();
+  await disabled[0].click();
+  await expect(page.getByRole("menu")).toBeVisible();
 });
 
 test("a row drags within its card, with the keyboard and the mouse", async ({ page, request }) => {

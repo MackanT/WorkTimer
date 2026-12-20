@@ -18,7 +18,8 @@
  * In Edit order (ticket 09, decision 35) the box starts no timer and stops
  * none (a running one stays ticked and keeps running), ↑ / ↓ before the menu
  * move the row within its card, and on desktop the row drags (EditOrder.tsx's
- * SortableRow hands it `drag`), its grip at its start.
+ * SortableRow hands it `drag`), its grip at its start. The menu is disabled
+ * meanwhile (C18).
  */
 import { Checkbox, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useQueryClient } from "@tanstack/react-query";
@@ -183,7 +184,12 @@ export function ProjectRow({
           onMove={edit.onMove}
         />
       )}
-      <ProjectMenu customer={customer} project={project} onOpenForm={onOpenForm} />
+      <ProjectMenu
+        customer={customer}
+        project={project}
+        onOpenForm={onOpenForm}
+        disabled={edit !== undefined}
+      />
       {stopping && (
         <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />
       )}

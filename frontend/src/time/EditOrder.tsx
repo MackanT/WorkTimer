@@ -17,6 +17,10 @@
  *
  * Every arrow works with the keyboard: after a move the arrow used keeps the
  * focus, or the other one when the item reached an end.
+ *
+ * Edit order is only ordering (C18): meanwhile the ⋮ menus of rows and cards,
+ * "Add project" and the dashed "Add customer" card are disabled, each titled
+ * NOT_WHILE_EDITING, and no box starts or stops a timer.
  */
 import {
   closestCenter,
@@ -61,6 +65,8 @@ export const CANCEL_ORDER = "Cancel";
 export const ORDER_SAVED = "Order saved";
 export const SORT_BY_USE = "Sort by use (60 days)";
 export const SORTED_TEXT = "Sorted by use: Save order keeps it";
+/** Why a menu or an add button is disabled in Edit order (C18). */
+export const NOT_WHILE_EDITING = "Not while editing the order";
 
 /** How to drag a row with the keyboard, read out when its grip has the focus. */
 export const DRAG_INSTRUCTIONS =

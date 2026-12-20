@@ -6,8 +6,9 @@
  * are past the user's limit and which warnings are due), when the window gets
  * focus, and after a start; `fetchRunningTimers()` loads it again at once.
  * `useStartTimer()` starts a project's timer with a request id (spec B6), kept
- * by `useRequestId()`: a retry after a request that got no answer sends the
- * same id, so it counts once; then the timers and the Time Tracker load again.
+ * by `useRequestId()`: a retry of the same request after one that got no
+ * answer sends the same id, so it counts once, and any other request gets a
+ * new one; then the timers and the Time Tracker load again.
  *
  * A timer ticks from its start, an instant (epoch seconds), on this device's
  * clock: `useNow()`, one clock for the page, and `formatElapsed()`.
@@ -72,19 +73,50 @@ export function wasAnswered(error: unknown): boolean {
   return !(error instanceof ApiError && error.status === 0);
 }
 
-/** One action's request id: the same for each try until one gets an answer. */
+/**
+ * One action's request id: the same for each try of the same request until
+ * one gets an answer, a new one for any other request.
+ *
+ * A request is its kind, the method and the path with the item's id in it
+ * ("POST /api/customers/3/enable"), and its JSON body without the id. The
+ * server keeps an id's first answer whatever is sent with it again (spec B6):
+ * another request with a lost one's id would get that answer and change
+ * nothing.
+ */
 export interface RequestId {
-  /** The id to send: the last try's when it got no answer, else a new one. */
-  take: () => string;
+  /**
+   * `body` with the id to send it with: the last try's when that got no
+   * answer and was this same request (`kind` and `body`), else a new one.
+   */
+  stamp: <B extends object>(kind: string, body: B) => B & { request_id: string };
   /** The try ended, with its error or none: an answer makes the next try's id new. */
   settle: (error: unknown) => void;
 }
 
+/**
+ * One text for a request: its kind and its body, each object's keys sorted,
+ * so two bodies with the same values read the same.
+ */
+function requestKey(kind: string, body: object): string {
+  return JSON.stringify([kind, body], (_, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : value,
+  );
+}
+
 /** A request id kept across the tries of one action (spec B6), outside React. */
 export function requestIdKeeper(): RequestId {
-  let pending: string | null = null;
+  // The last try's request and id, while it has no answer.
+  let pending: { key: string; id: string } | null = null;
   return {
-    take: () => (pending ??= newRequestId()),
+    stamp: (kind, body) => {
+      const key = requestKey(kind, body);
+      if (pending?.key !== key) pending = { key, id: newRequestId() };
+      return { ...body, request_id: pending.id };
+    },
     settle: (error) => {
       if (wasAnswered(error)) pending = null;
     },
@@ -93,8 +125,9 @@ export function requestIdKeeper(): RequestId {
 
 /**
  * The request id of one of a component's actions (a start, the dialog's Save,
- * its Delete): a retry after a network error sends the id the lost request
- * had, so the server counts the two once; a new id after any answer.
+ * its Delete): a retry of the same request after a network error sends the id
+ * the lost request had, so the server counts the two once; another request,
+ * or any try after an answer, gets a new id.
  */
 export function useRequestId(): RequestId {
   const [keeper] = useState(requestIdKeeper);
@@ -112,7 +145,7 @@ export function useStartTimer() {
   return useMutation({
     mutationFn: (projectId: number) =>
       api.post("/api/timers/start", {
-        body: { project_id: projectId, request_id: requestId.take() },
+        body: requestId.stamp("POST /api/timers/start", { project_id: projectId }),
       }),
     onError: (error) => {
       if (!(error instanceof SignedOutError)) notify(errorMessage(error), "error");

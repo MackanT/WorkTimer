@@ -120,18 +120,20 @@ function useSaveProject(customerId: number, projectId: number | undefined) {
     mutationFn: async ({ name, workItemId }: { name: string; workItemId: number | null }) => {
       if (projectId === undefined) {
         const added = await api.post("/api/projects", {
-          body: {
+          body: requestId.stamp("POST /api/projects", {
             customer_id: customerId,
             name,
             work_item_id: workItemId,
-            request_id: requestId.take(),
-          },
+          }),
         });
         return added.enabled_again ? `${name} enabled again` : `${name} added`;
       }
       await api.put("/api/projects/{project_id}", {
         path: { project_id: projectId },
-        body: { name, work_item_id: workItemId, request_id: requestId.take() },
+        body: requestId.stamp(`PUT /api/projects/${projectId}`, {
+          name,
+          work_item_id: workItemId,
+        }),
       });
       return `${name} updated`;
     },

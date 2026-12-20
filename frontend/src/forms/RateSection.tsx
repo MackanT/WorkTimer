@@ -329,7 +329,9 @@ export function RateSection({
     mutationFn: (validFrom: string) =>
       api.post("/api/customers/{customer_id}/rates/remove", {
         path: { customer_id: customerId },
-        body: { valid_from: validFrom, request_id: requestId.take() },
+        body: requestId.stamp(`POST /api/customers/${customerId}/rates/remove`, {
+          valid_from: validFrom,
+        }),
       }),
     onSettled: (_, error) => {
       requestId.settle(error);

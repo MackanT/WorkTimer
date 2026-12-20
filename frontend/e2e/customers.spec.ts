@@ -45,6 +45,15 @@ function notification(page: Page, text: string) {
   return page.getByRole("listitem", { name: text });
 }
 
+/**
+ * A notification shown while a drawer stays open: the toast is drawn above it, but
+ * the modal drawer hides the rest of the page from the accessibility tree (the
+ * Toaster's live region still announces it), as entries.spec.ts finds it.
+ */
+function notificationBehind(page: Page, text: string) {
+  return page.getByRole("listitem", { name: text, includeHidden: true });
+}
+
 /** Every customer of the user's, enabled or not (GET /api/customers). */
 async function customers(request: APIRequestContext): Promise<CustomerSummary[]> {
   const response = await request.get("/api/customers");
@@ -420,7 +429,7 @@ test("✕ removes a rate change after asking, and the form stays open", async ({
     await question.getByRole("button", { name: "Remove" }).click();
 
     await expect(
-      notification(page, `Rate change on ${dayText(day)} removed · 1 entry re-priced`),
+      notificationBehind(page, `Rate change on ${dayText(day)} removed · 1 entry re-priced`),
     ).toBeVisible();
     await expect(drawer).toBeVisible(); // saved at once; the form stays open
     await expect(drawer.getByRole("table", { name: "Rate history" }).getByRole("row")).toHaveCount(2);

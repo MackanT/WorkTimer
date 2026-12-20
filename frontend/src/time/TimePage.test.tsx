@@ -1,9 +1,11 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { MIDNIGHT_MARGIN_MS, NEW_DAY_TEXT, RUNNING_REFRESH_MS } from "../pages/TimePage";
+import { NOT_WHILE_EDITING } from "./EditOrder";
 
 /** What /api/time gives for each span, as on Sunday 1 March 2026. */
 const RANGES: Record<string, [string, string]> = {
@@ -86,10 +88,14 @@ function timeView(url: URL, running: boolean, disabled: Disabled, saved: SavedOr
 /** What the mock API was sent to PUT /api/order, in turn. */
 const savedOrders: unknown[] = [];
 
+/** While true, GET /api/time fails with a 500 (a refresh that fails). */
+let timeFails = false;
+
 function mockApi({ zone = "Europe/Stockholm", running = false, orderFails = false }: Api = {}) {
   const disabled: Disabled = { projects: new Set(), customers: new Set() };
   let saved: SavedOrder | null = null;
   savedOrders.length = 0;
+  timeFails = false;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     if (url.pathname === "/api/order" && init?.method === "PUT") {
@@ -116,7 +122,10 @@ function mockApi({ zone = "Europe/Stockholm", running = false, orderFails = fals
         version: "6.5.0",
       });
     }
-    if (url.pathname === "/api/time") return json(timeView(url, running, disabled, saved));
+    if (url.pathname === "/api/time") {
+      if (timeFails) return new Response("Internal Server Error", { status: 500 });
+      return json(timeView(url, running, disabled, saved));
+    }
     if (url.pathname === "/api/projects" && init?.method === "POST") {
       return new Response(JSON.stringify({ id: 99, enabled_again: false }), {
         status: 201,
@@ -164,6 +173,7 @@ function rangeButton() {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
 });
 
 describe("the Time Tracker", () => {
@@ -303,6 +313,38 @@ describe("the forms", () => {
     expect(within(drawer).getByRole("textbox", { name: "Name", hidden: true })).toHaveValue(
       "Support",
     );
+  });
+
+  it("keeps an open form and what was typed when a refresh fails, the error above the cards", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    const drawer = await findOverlay("Add project");
+    const name = within(drawer).getByRole("textbox", { name: "Name", hidden: true });
+    await user.type(name, "Ops");
+    const before = timeRequests(fetchMock).length;
+
+    // The window gets focus again: the cards load again, and that fails (after its retries).
+    timeFails = true;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    const error = await screen.findByText(
+      "WorkTimer had a problem (HTTP 500): try again",
+      undefined,
+      { timeout: 10_000 },
+    );
+    expect(timeRequests(fetchMock).length).toBeGreaterThan(before);
+    // The page behind the drawer is hidden from the accessibility tree meanwhile.
+    const acme = screen.getByRole("region", { name: "Acme", hidden: true });
+    expect(error.compareDocumentPosition(acme) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(acme).getByText("3.75 h")).toBeInTheDocument();
+    expect(name.isConnected).toBe(true); // the same form, never drawn again
+    expect(name).toHaveValue("Ops");
+    expect(await findOverlay("Add project")).toBe(drawer);
   });
 
   it("loads the cards again after a save", async () => {
@@ -558,6 +600,41 @@ describe("Edit order", () => {
 
     expect(within(card("Acme")).queryByRole("button", { name: /^Drag / })).toBeNull();
     expect(button("Move Build down")).toBeEnabled();
+  });
+
+  it("disables the menus, Add project and Add customer meanwhile, each saying why", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    const disabled = () => [
+      button("Acme menu"),
+      button("Build menu"),
+      button("Globex menu"),
+      within(card("Acme")).getByRole("button", { name: "Add project" }),
+      within(card("Globex")).getByRole("button", { name: "Add project" }),
+      button("Add customer"),
+    ];
+
+    for (const each of disabled()) {
+      expect(each).toHaveAttribute("aria-disabled", "true");
+      expect(each).toHaveAttribute("title", NOT_WHILE_EDITING);
+      await user.click(each);
+    }
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(anyOverlay()).toBeNull();
+    // Only the order changes: moving and Cancel work as before.
+    await user.click(button("Move Acme right"));
+    expect(cardNames()).toEqual(["Globex", "Acme"]);
+    await user.click(button("Cancel"));
+    for (const each of disabled()) {
+      expect(each).not.toHaveAttribute("aria-disabled");
+      expect(each).not.toHaveAttribute("title", NOT_WHILE_EDITING);
+    }
+    await user.click(button("Acme menu"));
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
   });
 
   it("is discarded when the page is left while editing", async () => {

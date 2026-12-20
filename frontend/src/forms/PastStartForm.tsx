@@ -96,11 +96,10 @@ function useStartFromPast() {
   return useMutation({
     mutationFn: (values: PastStart) =>
       api.post("/api/timers/start", {
-        body: {
+        body: requestId.stamp("POST /api/timers/start", {
           project_id: values.projectId,
           start_time: values.startTime,
-          request_id: requestId.take(),
-        },
+        }),
       }),
     onSettled: (_, error) => {
       requestId.settle(error);

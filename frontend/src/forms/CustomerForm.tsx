@@ -36,7 +36,9 @@
  * not #rrggbb, which the form shows as none (C14).
  *
  * Saving adds (POST /api/customers), updates (PUT /api/customers/{id}) or
- * enables (POST /api/customers/{id}/enable), each with a request id (C2). It
+ * enables (POST /api/customers/{id}/enable), each with a request id (C2):
+ * the lost request's again only for a retry of that same request, so an Add
+ * whose answer was lost and then Enable of another name are two requests. It
  * notifies "<name> added", "<name> updated" or "<name> enabled again", with
  * "· your tracker connection restarts" when the server says it does, and the
  * cards load again; a refusal keeps the form open with its message.
@@ -374,7 +376,7 @@ function useSaveCustomer(customerId: number | undefined) {
       if (save.kind === "enable") {
         return api.post("/api/customers/{customer_id}/enable", {
           path: { customer_id: save.id },
-          body: { request_id: requestId.take() },
+          body: requestId.stamp(`POST /api/customers/${save.id}/enable`, {}),
         });
       }
       const { values } = save;
@@ -390,24 +392,23 @@ function useSaveCustomer(customerId: number | undefined) {
       };
       if (save.kind === "add") {
         return api.post("/api/customers", {
-          body: {
+          body: requestId.stamp("POST /api/customers", {
             ...common,
             color: values.color,
             wage: Number(values.rate.trim()),
             valid_from: values.from,
-            request_id: requestId.take(),
-          },
+          }),
         });
       }
+      const id = customerId ?? 0;
       return api.put("/api/customers/{customer_id}", {
-        path: { customer_id: customerId ?? 0 },
-        body: {
+        path: { customer_id: id },
+        body: requestId.stamp(`PUT /api/customers/${id}`, {
           ...common,
           // The colour only once one is picked: left out, the stored one stays (C14's none too).
           ...(save.colorPicked && { color: values.color }),
           rate: save.rate,
-          request_id: requestId.take(),
-        },
+        }),
       });
     },
     onSettled: (saved, error) => {

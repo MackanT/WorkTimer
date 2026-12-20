@@ -16,16 +16,23 @@
  * Manage entries lists a project's entries in the span and the days the cards
  * show (ticket 08), which the page hands FormHost.
  *
+ * A refresh that fails once the cards have loaded shows its error above them,
+ * and the cards and FormHost stay, so an open form keeps what was typed; a
+ * signed-out tab shows no cards (its banner says why).
+ *
  * Edit order (ticket 09, decision 35, C11): the toolbar's "Edit order" keeps
  * the order being edited in this page's state, the keys of the cards and of
  * each card's projects, and shows the cards in it: a card or project that
  * arrives meanwhile (added, enabled, a refresh) comes last, one that is gone
  * is left out. The cards' arrows, their "Sort by use (60 days)" and, on
- * desktop, dragging a row change it; no box starts a timer meanwhile. "Save
- * order" saves every position at once (PUT /api/order, with a request id):
- * "Order saved", and the cards keep the order; a failure shows its error and
- * stays in edit mode. "Cancel", or leaving the page, throws the changes away:
- * the cards show the order they had.
+ * desktop, dragging a row change it; no box starts a timer meanwhile, and
+ * the ⋮ menus, "Add project" and the dashed "Add customer" card are disabled,
+ * so only the order changes (C18). "Save order" saves every position at once
+ * (PUT /api/order, with a request id; a retry of the same order after a lost
+ * answer sends the lost request's): "Order saved", and the cards keep the
+ * order; a failure shows its error and stays in edit mode. "Cancel", or
+ * leaving the page, throws the changes away: the cards show the order they
+ * had.
  */
 import {
   makeStyles,
@@ -48,7 +55,13 @@ import { notify } from "../shell/notify";
 import { AMBER } from "../theme";
 import { useRequestId } from "../timers/useTimers";
 import { CustomerCard } from "../time/CustomerCard";
-import { ORDER_SAVED, type CardEdit, type ProjectUsage, type Step } from "../time/EditOrder";
+import {
+  NOT_WHILE_EDITING,
+  ORDER_SAVED,
+  type CardEdit,
+  type ProjectUsage,
+  type Step,
+} from "../time/EditOrder";
 import { msUntilNextMidnight, type DayRange } from "../time/format";
 import { Toolbar, type Span } from "../time/Toolbar";
 
@@ -125,6 +138,19 @@ const useStyles = makeStyles({
       outlineOffset: "2px",
     },
   },
+  // Edit order: there, but it opens nothing (C18).
+  addCustomerDisabled: {
+    color: tokens.colorNeutralForegroundDisabled,
+    borderTopColor: tokens.colorNeutralStrokeDisabled,
+    borderRightColor: tokens.colorNeutralStrokeDisabled,
+    borderBottomColor: tokens.colorNeutralStrokeDisabled,
+    borderLeftColor: tokens.colorNeutralStrokeDisabled,
+    cursor: "not-allowed",
+    ":hover": {
+      backgroundColor: "transparent",
+      color: tokens.colorNeutralForegroundDisabled,
+    },
+  },
 });
 
 export function TimePage() {
@@ -163,7 +189,7 @@ export function TimePage() {
 
   const saveOrder = useMutation({
     mutationFn: (saving: Order) =>
-      api.put("/api/order", { body: { ...saving, request_id: saveRequest.take() } }),
+      api.put("/api/order", { body: saveRequest.stamp("PUT /api/order", saving) }),
     onSuccess: (_, saved) => {
       // The cards keep the order at once, before they load again.
       queryClient.setQueriesData<TimeView>(
@@ -188,16 +214,21 @@ export function TimePage() {
       ? { start: selection.start, end: selection.end }
       : time.data && { start: time.data.start, end: time.data.end };
 
+  const editing = order !== null;
+  // A failed load's error; a signed-out tab's banner says it instead.
+  const failed = time.isError && !(time.error instanceof SignedOutError);
+  const error = failed && (
+    <MessageBar intent="error">
+      <MessageBarBody>{errorMessage(time.error)}</MessageBarBody>
+    </MessageBar>
+  );
+
   let body;
   if (time.isPending) {
     body = <Spinner label="Loading…" />;
-  } else if (time.isError) {
-    body =
-      time.error instanceof SignedOutError ? null : (
-        <MessageBar intent="error">
-          <MessageBarBody>{errorMessage(time.error)}</MessageBarBody>
-        </MessageBar>
-      );
+  } else if (time.data === undefined || time.error instanceof SignedOutError) {
+    // Nothing loaded yet, or signed out: the error alone (build 1's page).
+    body = error || null;
   } else {
     const { span, start, end } = time.data;
     const customers = order ? arrange(time.data.customers, order) : time.data.customers;
@@ -216,35 +247,46 @@ export function TimePage() {
         busy: saveOrder.isPending,
       };
     };
+    // A failed refresh's error above the cards, which stay with FormHost and its open form.
     body = (
-      <FormHost span={span} range={{ start, end }}>
-        {(openForm) => (
-          <>
-            {customers.length === 0 && (
-              <Text className={styles.empty}>{NO_CUSTOMERS_TEXT}</Text>
-            )}
-            <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
-              {customers.map((customer, index) => (
-                <CustomerCard
-                  key={customer.id}
-                  customer={customer}
-                  showBonus={showBonus}
-                  onOpenForm={openForm}
-                  edit={order ? edit(customer, index) : undefined}
-                />
-              ))}
-              <button
-                type="button"
-                className={styles.addCustomer}
-                onClick={() => openForm({ kind: "customer" })}
-              >
-                <Icon name="plus" size={24} />
-                {ADD_CUSTOMER}
-              </button>
-            </div>
-          </>
-        )}
-      </FormHost>
+      <>
+        {error}
+        <FormHost span={span} range={{ start, end }}>
+          {(openForm) => (
+            <>
+              {customers.length === 0 && (
+                <Text className={styles.empty}>{NO_CUSTOMERS_TEXT}</Text>
+              )}
+              <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
+                {customers.map((customer, index) => (
+                  <CustomerCard
+                    key={customer.id}
+                    customer={customer}
+                    showBonus={showBonus}
+                    onOpenForm={openForm}
+                    edit={order ? edit(customer, index) : undefined}
+                  />
+                ))}
+                <button
+                  type="button"
+                  className={mergeClasses(
+                    styles.addCustomer,
+                    editing && styles.addCustomerDisabled,
+                  )}
+                  aria-disabled={editing || undefined}
+                  title={editing ? NOT_WHILE_EDITING : undefined}
+                  onClick={() => {
+                    if (!editing) openForm({ kind: "customer" });
+                  }}
+                >
+                  <Icon name="plus" size={24} />
+                  {ADD_CUSTOMER}
+                </button>
+              </div>
+            </>
+          )}
+        </FormHost>
+      </>
     );
   }
 
@@ -261,7 +303,7 @@ export function TimePage() {
         onSpan={(span) => setSelection({ span })}
         onCustom={(custom) => setSelection({ span: "Custom", ...custom })}
         onBonus={setShowBonus}
-        editing={order !== null}
+        editing={editing}
         saving={saveOrder.isPending}
         orderDisabled={!time.data}
         onEditOrder={() => time.data && setOrder(orderOf(time.data.customers))}

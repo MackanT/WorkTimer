@@ -149,15 +149,14 @@ export function DisableDialog({ target, onClose }: DisableDialogProps) {
   // row, and with it this dialog, is gone once the cards have loaded again.
   const disable = useMutation({
     mutationFn: () => {
-      const body = { request_id: requestId.take() };
       return target.kind === "project"
         ? api.post("/api/projects/{project_id}/disable", {
             path: { project_id: target.project.id },
-            body,
+            body: requestId.stamp(`POST /api/projects/${target.project.id}/disable`, {}),
           })
         : api.post("/api/customers/{customer_id}/disable", {
             path: { customer_id: target.customer.id },
-            body,
+            body: requestId.stamp(`POST /api/customers/${target.customer.id}/disable`, {}),
           });
     },
     onSuccess: () => {

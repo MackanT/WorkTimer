@@ -12,6 +12,9 @@
  * Disable project and Disable customer, ticket 04 Update customer, ticket 06
  * Add time entry and the divider, ticket 07 Start from past time, ticket 08
  * Manage entries.
+ *
+ * In Edit order (C18) both are disabled: the ⋮ stays where it is, focusable,
+ * titled "Not while editing the order", and opens nothing.
  */
 import {
   makeStyles,
@@ -30,6 +33,7 @@ import type { components } from "../api/schema";
 import { DisableDialog } from "../forms/DisableDialog";
 import type { OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
+import { NOT_WHILE_EDITING } from "./EditOrder";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
@@ -61,9 +65,10 @@ const useStyles = makeStyles({
 
 /**
  * The ⋮ that opens a menu, named "<name> menu": an element, not a component of
- * its own, so MenuTrigger hands it its ref and handlers.
+ * its own, so MenuTrigger hands it its ref and handlers. Disabled (Edit order)
+ * it keeps the focus it can take, and its title says why.
  */
-function moreButton(name: string, size: number, className: string) {
+function moreButton(name: string, size: number, className: string, disabled = false) {
   return (
     <MenuButton
       appearance="subtle"
@@ -72,7 +77,8 @@ function moreButton(name: string, size: number, className: string) {
       icon={<Icon name="more" size={size} strokeWidth={3} />}
       menuIcon={null}
       aria-label={`${name} menu`}
-      title="More"
+      title={disabled ? NOT_WHILE_EDITING : "More"}
+      disabledFocusable={disabled}
     />
   );
 }
@@ -81,12 +87,15 @@ export interface ProjectMenuProps {
   customer: TimeCustomer;
   project: TimeProject;
   onOpenForm: OpenForm;
+  /** Edit order: the ⋮ opens nothing (C18). */
+  disabled?: boolean;
 }
 
 /** A project row's ⋮ menu. */
-export function ProjectMenu({ customer, project, onOpenForm }: ProjectMenuProps) {
+export function ProjectMenu({ customer, project, onOpenForm, disabled }: ProjectMenuProps) {
   const styles = useStyles();
   const [disabling, setDisabling] = useState(false);
+  if (disabled) return moreButton(project.name, 16, styles.button, true);
   return (
     <>
       <Menu positioning={{ position: "below", align: "end" }}>
@@ -143,12 +152,15 @@ export function ProjectMenu({ customer, project, onOpenForm }: ProjectMenuProps)
 export interface CustomerMenuProps {
   customer: TimeCustomer;
   onOpenForm: OpenForm;
+  /** Edit order: the ⋮ opens nothing (C18). */
+  disabled?: boolean;
 }
 
 /** A card header's ⋮ menu. */
-export function CustomerMenu({ customer, onOpenForm }: CustomerMenuProps) {
+export function CustomerMenu({ customer, onOpenForm, disabled }: CustomerMenuProps) {
   const styles = useStyles();
   const [disabling, setDisabling] = useState(false);
+  if (disabled) return moreButton(customer.name, 18, styles.button, true);
   return (
     <>
       <Menu positioning={{ position: "below", align: "end" }}>

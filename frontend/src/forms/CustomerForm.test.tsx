@@ -3,7 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createQueryClient } from "../api/client";
+import { createQueryClient, NETWORK_ERROR } from "../api/client";
 import type { components } from "../api/schema";
 import { setNotifier, type Notification } from "../shell/notify";
 import { findOverlay } from "../test/overlays";
@@ -400,6 +400,39 @@ describe("Add customer", () => {
     expect(notifications.map((n) => n.text)).toEqual([
       "Old enabled again · your tracker connection restarts",
     ]);
+  });
+
+  it("sends Enable of another name after an Add whose answer was lost with a new request id", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      add: () => {
+        throw new TypeError("Failed to fetch"); // perhaps added, but the answer never came
+      },
+    });
+    const form = await renderForm();
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+    await user.click(form.button("Add"));
+    expect(await within(form.drawer).findByText(NETWORK_ERROR)).toBeInTheDocument();
+    await user.click(form.button("Add"));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(await within(form.drawer).findByText(NETWORK_ERROR)).toBeInTheDocument();
+
+    await user.clear(form.name());
+    await user.type(form.name(), "Old");
+    await user.click(form.button("Enable Old"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    const [add, addAgain, enable] = writes();
+    expect([add.path, addAgain.path, enable.path]).toEqual([
+      "/api/customers",
+      "/api/customers",
+      "/api/customers/3/enable",
+    ]);
+    // The retry of the same Add keeps its id; Enable is another request.
+    expect(addAgain.body?.request_id).toBe(add.body?.request_id);
+    expect(enable.body?.request_id).toEqual(expect.any(String));
+    expect(enable.body?.request_id).not.toBe(add.body?.request_id);
   });
 
   it("keeps the form open with the server's refusal", async () => {

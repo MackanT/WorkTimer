@@ -8,6 +8,7 @@ import { createQueryClient } from "../api/client";
 import type { OpenForm } from "../forms/FormHost";
 import { theme } from "../theme";
 import type { TimeCustomer } from "./CustomerCard";
+import { NOT_WHILE_EDITING } from "./EditOrder";
 import { CustomerMenu, ProjectMenu } from "./menus";
 
 const BUILD = { id: 11, name: "Build", hours: 2.5, bonus: 1000, running: false };
@@ -173,6 +174,38 @@ describe("a project row's menu", () => {
     expect(openForm).not.toHaveBeenCalled();
     const asked = fetchMock.mock.calls.map(([, init]) => init?.method ?? "GET");
     expect(asked).not.toContain("POST");
+  });
+});
+
+describe("in Edit order", () => {
+  it.each([
+    [
+      "a project row's",
+      "Build menu",
+      (openForm: OpenForm) => (
+        <ProjectMenu customer={ACME} project={BUILD} onOpenForm={openForm} disabled />
+      ),
+    ],
+    [
+      "a card's",
+      "Acme menu",
+      (openForm: OpenForm) => <CustomerMenu customer={ACME} onOpenForm={openForm} disabled />,
+    ],
+  ])("%s ⋮ is disabled, says why and opens nothing", async (_, name, menu) => {
+    const user = userEvent.setup();
+    const openForm = vi.fn<OpenForm>();
+    inTheme(menu(openForm));
+
+    const button = screen.getByRole("button", { name });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("title", NOT_WHILE_EDITING);
+    await user.click(button);
+    button.focus(); // it still takes the focus, so its title reaches the keyboard too
+    await user.keyboard("{Enter}");
+    await user.keyboard("{ArrowDown}");
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(openForm).not.toHaveBeenCalled();
   });
 });
 

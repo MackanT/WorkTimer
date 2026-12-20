@@ -12,9 +12,10 @@
  * done?"), and Delete (red, on the left), Cancel and Save.
  *
  * Save stops the timer (POST /api/timers/stop) and Delete discards it (POST
- * /api/timers/discard), each with its request id (spec B6): a retry after a
- * network error sends the lost request's id, so the server counts both once;
- * any answer makes the next one new. Success closes the dialog and notifies
+ * /api/timers/discard), each with its request id (spec B6): a retry of the
+ * same request after a network error sends the lost request's id, so the
+ * server counts both once; a changed request or any answer makes the next one
+ * new. Success closes the dialog and notifies
  * "Entry saved" / "Entry deleted"; a refusal keeps it open with its message.
  * Cancel, Escape and the close button leave the timer running.
  *
@@ -182,15 +183,14 @@ function useStopTimer() {
   return useMutation({
     mutationFn: (values: StopValues) =>
       api.post("/api/timers/stop", {
-        body: {
+        body: requestId.stamp("POST /api/timers/stop", {
           project_id: values.projectId,
           comment: values.comment.trim() ? values.comment : null,
           new_project_id: values.newProjectId ?? null,
           end_time: values.endTime ?? null,
           work_item_id: values.workItemId,
           store_to_tracker: values.storeToTracker,
-          request_id: requestId.take(),
-        },
+        }),
       }),
     onSuccess: (_, values) => forgetTimer(queryClient, values.projectId),
     onSettled: (_, error) => {
@@ -207,7 +207,7 @@ function useDiscardTimer() {
   return useMutation({
     mutationFn: (projectId: number) =>
       api.post("/api/timers/discard", {
-        body: { project_id: projectId, request_id: requestId.take() },
+        body: requestId.stamp("POST /api/timers/discard", { project_id: projectId }),
       }),
     onSuccess: (_, projectId) => forgetTimer(queryClient, projectId),
     onSettled: (_, error) => {
