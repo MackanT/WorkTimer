@@ -296,7 +296,8 @@ describe("the forms", () => {
     await user.click(within(drawer).getByRole("button", { name: "Close", hidden: true }));
     await waitFor(() => expect(anyOverlay()).toBeNull());
 
-    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    const globex = await screen.findByRole("region", { name: "Globex" });
+    await user.click(within(globex).getByRole("button", { name: "Add project" }));
     expect(await findOverlay("Add project")).toHaveTextContent("Globex");
     expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
   });
