@@ -25,7 +25,8 @@ from src.pages import root  # noqa: E402
 from src.trackers import process as proc  # noqa: E402
 from src.user_paths import pref_key  # noqa: E402
 
-from _smoke import app_url, isolated_app, page_built, projects_engine  # noqa: E402, F401
+from _smoke import (app_url, isolated_app, page_built, projects_engine,  # noqa: E402, F401
+                    readonly_url)
 
 pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
               pytest.mark.postgres]

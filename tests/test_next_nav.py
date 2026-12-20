@@ -25,7 +25,7 @@ from src.core import app as core_app  # noqa: E402
 from src.pages import root  # noqa: E402
 from src.ui import elements  # noqa: E402
 
-from _smoke import app_url, isolated_app, page_built  # noqa: E402, F401
+from _smoke import app_url, isolated_app, page_built, readonly_url  # noqa: E402, F401
 
 pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
               pytest.mark.postgres]
