@@ -24,7 +24,7 @@ import re
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from textwrap import dedent
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -888,9 +888,31 @@ class PgDatabase:
     # ── time entries: the one write path ────────────────────────────────────
 
     @staticmethod
+    def _hold_bonuses(conn) -> None:
+        """The user's bonuses held for a write that takes a bonus snapshot or
+        computes a user_bonus (a start, a stop, an added or edited entry, a
+        rate's re-pricing), until it commits: the user's row for share. A
+        bonus change or removal holds that row for no key update
+        (_lock_bonuses), so the two take turns: when the bonus write comes
+        first, this write waits and then reads its periods and the snapshot
+        it gave; when this write comes first, the bonus write waits and then
+        reads what this one wrote, a stop's user_bonus and a start's new
+        entry, and re-prices them. Writes that only share it do not wait for
+        each other. This is the least locking that holds both ways: the bonus
+        writes reading their entries for update instead would hold back a
+        stop, but not a start, whose new entry they cannot see before it
+        commits. Taken again in one transaction it changes nothing; taken
+        before the write locks an entry (stop_timer, edit_finished_entry),
+        since a bonus write holding the row may be waiting for that entry."""
+        conn.execute("select key_user from users where key_user = app_user() for share")
+
+    @staticmethod
     def _snapshots(conn, key_project: int, day: date) -> tuple[int, Decimal]:
         """(wage, bonus) in force on `day`. Before a customer's first wage
-        period the first wage applies; with no bonus period, no bonus."""
+        period the first wage applies; with no bonus period, no bonus. The
+        user's bonuses are held first (_hold_bonuses), so a bonus write at
+        the same time cannot leave the entry with the snapshot it replaced."""
+        PgDatabase._hold_bonuses(conn)
         wage = conn.execute(
             """
             select w.wage
@@ -934,7 +956,11 @@ class PgDatabase:
     @staticmethod
     def _stop(conn, key_time_entry: int, ended: datetime, **changes) -> None:
         """End (or re-price) an entry from its stored start and snapshots;
-        `changes` are further columns to set in the same update."""
+        `changes` are further columns to set in the same update. The user's
+        bonuses are held before the snapshot is read (_hold_bonuses): a bonus
+        write at the same time either comes first, and the entry is priced
+        at the snapshot it gave, or waits and re-prices the ended entry."""
+        PgDatabase._hold_bonuses(conn)
         started, wage, bonus = conn.execute(
             "select started_at, wage_snapshot, bonus_pct_snapshot from time_entries "
             "where key_time_entry = %s", (key_time_entry,)).fetchone()
@@ -957,7 +983,10 @@ class PgDatabase:
         (clock.end_instant: in the autumn's repeated hour, the second pass
         when the first is before the start, decision 45); a stop now is now's
         own moment (clock.now_in keeps its fold). InvalidStop(STOP_BEFORE_START)
-        for a stop before the start, and nothing is written (decision 46)."""
+        for a stop before the start, and nothing is written (decision 46).
+        Both are compared as UTC moments, as end_instant compares them: two
+        times in one zone compare by their wall clocks, dropping the fold,
+        and the stored start comes back in the session's zone."""
         with self._tx() as conn:
             tz = self._timezone(conn)
             now = clock.now_in(tz).replace(microsecond=0)
@@ -975,8 +1004,8 @@ class PgDatabase:
             # Only a typed time needs the rule: `now` is naive but keeps its
             # fold (the second pass of the autumn hour), which end_instant drops.
             ended = (clock.end_instant(_parse_local(end_time), tz, started) if end_time
-                     else now.replace(tzinfo=tz))
-            if ended < started:
+                     else now.replace(tzinfo=tz).astimezone(timezone.utc))
+            if ended < started.astimezone(timezone.utc):
                 raise InvalidStop(STOP_BEFORE_START)
             moving = new_project_id is not None and int(new_project_id) != int(project_id)
             changes = {"comment": comment, "bk_work_item": _work_item(git_id)}
@@ -1067,13 +1096,15 @@ class PgDatabase:
         starts, unlike the toggling insert_time_row: LookupError when the
         user has no such project, TimerConflict when no timer runs on it,
         InvalidStop for a stop before the timer's start or a move to any
-        other project. The running entry is locked first, so two stops at
-        once end it once."""
+        other project. The user's bonuses are held first (_hold_bonuses: a
+        bonus write at the same time takes turns with the stop), then the
+        running entry is locked, so two stops at once end it once."""
         if ended_at is not None and ended_at.tzinfo is None:
             raise ValueError("ended_at must be timezone-aware")
         if end_time is not None and end_time.tzinfo is not None:
             raise ValueError("end_time is a naive time on the user's clock")
         with self._tx() as conn:
+            self._hold_bonuses(conn)  # before the entry's lock, which a bonus write may wait for
             found = conn.execute(
                 "select project_name, fk_customer from projects where key_project = %s",
                 (int(project_id),)).fetchone()
@@ -1245,11 +1276,13 @@ class PgDatabase:
         the entry then belongs to. The end is read after the start as
         add_time_entry reads it (decision 45). InvalidEntry for an end before
         the start (from _edit_time_entry); EntryConflict for a running timer's
-        entry; LookupError when the user has no such entry."""
+        entry; LookupError when the user has no such entry. The user's
+        bonuses are held before the entry is locked (_hold_bonuses)."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
+            self._hold_bonuses(conn)  # before the entry's lock, which a bonus write may wait for
             key = self._lock_finished_entry(conn, time_id)
             self._edit_time_entry(conn, key, start_time=f"{start:%Y-%m-%d %H:%M:%S}",
                                   end_time=f"{end:%Y-%m-%d %H:%M:%S}", comment=comment or "")
@@ -1307,7 +1340,11 @@ class PgDatabase:
         read after the entry's (new) start (clock.end_instant: in the
         autumn's repeated hour, the second pass when the first is before the
         start, decision 45); InvalidEntry(END_BEFORE_START) when the entry
-        would end before it starts, before anything is written."""
+        would end before it starts, before anything is written. The user's
+        bonuses are held before the entry is read (_hold_bonuses), so a
+        bonus write at the same time cannot leave it priced at a bonus it
+        replaced."""
+        self._hold_bonuses(conn)
         row = conn.execute(
             "select fk_project, started_at, ended_at, fk_date, wage_snapshot, bonus_pct_snapshot "
             "from time_entries where key_time_entry = %s and deleted_at is null", (key,)).fetchone()
@@ -1498,7 +1535,10 @@ class PgDatabase:
     def _rate_plan_for(conn, key: int, wage: int, start: date) -> dict:
         """What `wage` from `start` changes for the customer `key`: its rate
         periods before and after, and each time entry it re-prices (the
-        `changes` the write makes, with their `days`)."""
+        `changes` the write makes, with their `days`). A re-priced entry's
+        user_bonus is computed from its bonus snapshot, so the user's bonuses
+        are held before the entries are read (_hold_bonuses)."""
+        PgDatabase._hold_bonuses(conn)
         customer_name, currency = conn.execute(
             "select customer_name, currency from customers where key_customer = %s",
             (key,)).fetchone()
@@ -2108,9 +2148,13 @@ class PgDatabase:
         bonus_pct_snapshot and a user_bonus from its own wage snapshot; a
         running timer gets the snapshot, and its user_bonus when it stops.
         BonusConflict for a date on or before the latest period's start
-        ("Pick a date after 5 Nov 2026, when 10 % started.") and for the
-        percent the open period already has; InvalidBonus for a percent
-        outside 0 to 100. With no bonus yet any date starts the first period."""
+        ("Pick a date after 5 Nov 2026, when 10 % started.", or "starts."
+        when that period starts after today on the user's calendar) and for
+        the percent the open period already has; InvalidBonus for a percent
+        outside 0 to 100. With no bonus yet any date starts the first period.
+        A start, a stop or another write of an entry's bonus at the same time
+        takes turns with it (_lock_bonuses, _hold_bonuses): it either comes
+        first and is re-priced here, or waits and takes the new bonus."""
         bonus, start = _bonus_values(percent, valid_from)
         with self._tx() as conn:
             self._lock_bonuses(conn)
@@ -2125,9 +2169,15 @@ class PgDatabase:
         """The bonus change on `valid_from` removed, and what that did: the
         period before it takes its days (up to its end, or open when it was
         the open one), the entries dated where the bonus changes re-priced as
-        change_bonus re-prices them. The removed period is kept as history
-        (deleted_at). BonusConflict when no period starts that day, or for
-        the first period, which has no earlier bonus."""
+        change_bonus re-prices them. Only the removed change's days change:
+        when the period before ends earlier than the day before the removed
+        one starts (a gap, as imported 5.x data can have), the gap keeps no
+        bonus, and the removed change's days get the earlier bonus as a
+        period of their own. The removed period is kept as history (deleted_at).
+        BonusConflict when no period starts that day, or for the first
+        period, which has no earlier bonus. Takes turns with a start, a stop
+        or another write of an entry's bonus at the same time, as
+        change_bonus does."""
         start = date.fromisoformat(str(valid_from)[:10])
         with self._tx() as conn:
             self._lock_bonuses(conn)
@@ -2138,8 +2188,11 @@ class PgDatabase:
             if index == 0:
                 raise BonusConflict("The first bonus can't be removed: no earlier bonus "
                                     "takes its place.")
-            (first, _, bonus), (_, end, _) = before[index - 1], before[index]
-            after = [*before[:index - 1], (first, end, bonus), *before[index + 1:]]
+            (first, earlier_end, bonus), (_, end, _) = before[index - 1], before[index]
+            if earlier_end == start - timedelta(days=1):  # the period before runs on
+                after = [*before[:index - 1], (first, end, bonus), *before[index + 1:]]
+            else:  # a gap before the removed change: it stays without a bonus
+                after = [*before[:index], (start, end, bonus), *before[index + 1:]]
             plan = self._bonus_plan_for(conn, before, after, bonus, start)
             self._apply_bonus_plan(conn, plan)
         typed = _typed_bonus_plan(plan)
@@ -2156,22 +2209,31 @@ class PgDatabase:
 
     @staticmethod
     def _lock_bonuses(conn) -> None:
-        """Two bonus writes of the user's take turns: the bonuses have no
-        parent row, so the user's own row is held (no key update: inserts
-        that only reference it are not held up)."""
+        """A bonus write's turn, taken before it reads anything: the bonuses
+        have no parent row, so the user's own row is held, for no key update.
+        Two bonus writes take turns on it, and so do a bonus write and a
+        write that takes a bonus snapshot or computes a user_bonus, which
+        holds the row for share (_hold_bonuses): whichever comes second
+        waits, then reads what the first wrote. Inserts that only reference
+        the row (key share) are not held up."""
         conn.execute("select key_user from users where key_user = app_user() "
                      "for no key update")
 
     def _bonus_change_plan(self, conn, bonus: Decimal, start: date) -> dict:
         """What `bonus` from `start` changes: the latest period ends the day
-        before (when it runs that far) and a new open one starts."""
+        before (when it runs that far) and a new open one starts. A start on
+        or before the latest period's is refused, naming that period as one
+        that "started", or that "starts" when it begins after today on the
+        user's calendar."""
         before = self._bonus_periods(conn)
         after = [(start, None, bonus)]
         if before:
             first, end, latest = before[-1]
             if start <= first:
+                today = clock.today_local(self._timezone(conn))
+                begins = "started" if first <= today else "starts"
                 raise BonusConflict(f"Pick a date after {_day_text(first)}, when "
-                                    f"{_percent_text(latest)} % started.")
+                                    f"{_percent_text(latest)} % {begins}.")
             if end is None and bonus == latest:
                 raise BonusConflict(f"Your bonus is {_percent_text(latest)} % already.")
             if end is None or end >= start:
@@ -2213,17 +2275,21 @@ class PgDatabase:
         # A period's valid_from is unique among the live ones (no overlaps):
         # a removed one is kept as history first, then ends move, then a new
         # one starts, so the exclusion constraint holds after each statement.
+        # A period that keeps its first day but gets another bonus (a removal
+        # after a gap) is a removed one and a new one.
         before = {first: rest for first, *rest in plan["before"]}
         after = {first: rest for first, *rest in plan["after"]}
-        for first in sorted(before.keys() - after.keys()):
+        kept = {first for first in before.keys() & after.keys()
+                if before[first][1] == after[first][1]}
+        for first in sorted(before.keys() - kept):
             conn.execute("update bonuses set deleted_at = now() "
                          "where deleted_at is null and valid_from = %s", (first,))
-        for first in sorted(before.keys() & after.keys()):
+        for first in sorted(kept):
             if before[first] != after[first]:
                 conn.execute("update bonuses set valid_to = %s "
                              "where deleted_at is null and valid_from = %s",
                              (after[first][0], first))
-        for first in sorted(after.keys() - before.keys()):
+        for first in sorted(after.keys() - kept):
             end, bonus = after[first]
             conn.execute("insert into bonuses (bonus_pct, valid_from, valid_to) "
                          "values (%s, %s, %s)", (bonus, first, end))

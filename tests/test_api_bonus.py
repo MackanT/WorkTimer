@@ -10,10 +10,14 @@ dated from then whose bonus it changes gets the new bonus_pct_snapshot and a
 user_bonus from its own wage snapshot, so NiceGUI's Time Tracker, which sums
 user_bonus (get_customer_ui_list), shows what the preview said, per currency.
 A running timer takes the new bonus but is not counted. A date on or before
-the latest period's start and the bonus it already is are 409s; a percent
-outside 0 to 100 a 422. Request ids make a repeat count once; row-level
-security keeps each user's bonus and entries their own. NiceGUI's
-insert_bonus is as it was (C4).
+the latest period's start and the bonus it already is are 409s, the refusal
+naming a later period as one that starts; a percent outside 0 to 100 a 422.
+A removal changes only the removed change's days: a gap before it keeps no
+bonus. A start or a stop at the same time as a change or a removal takes
+turns with it (review of 2026-12-20): whichever comes second waits, and the
+entry ends up with the new bonus either way. Request ids make a repeat count
+once; row-level security keeps each user's bonus and entries their own.
+NiceGUI's insert_bonus is as it was (C4).
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -21,6 +25,8 @@ ones carrying simulated Access tokens (tests/_access.py).
 """
 
 import logging
+import threading
+import time
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -303,6 +309,33 @@ def test_a_day_on_or_before_the_current_bonus_and_the_same_percent_are_409(
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("path", ["/api/bonus/preview", "/api/bonus"])
+@pytest.mark.parametrize("zone, now, detail", [
+    # 15 Sep: 12 % from 1 Oct is still to come.
+    ("Europe/Stockholm", MID_SEPTEMBER, "Pick a date after 1 Oct 2026, when 12 % starts."),
+    # 00:30 on 1 Oct in Stockholm, while UTC is still 30 Sep: it starts today, so it started.
+    ("Europe/Stockholm", datetime(2026, 9, 30, 22, 30, tzinfo=timezone.utc),
+     "Pick a date after 1 Oct 2026, when 12 % started."),
+    # 18:30 on 30 Sep in New York at that instant: still to come there.
+    ("America/New_York", datetime(2026, 9, 30, 22, 30, tzinfo=timezone.utc),
+     "Pick a date after 1 Oct 2026, when 12 % starts."),
+])
+def test_the_refusal_names_a_period_after_today_as_one_that_starts(
+        client, app_db, tmp_path, monkeypatch, path, zone, now, detail):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.change_bonus(12, "2026-10-01")
+    db.set_user_timezone(zone)
+    _freeze(monkeypatch, now)
+    periods = _periods(client)
+
+    response = client.post(path, json={"percent": 14, "valid_from": "2026-09-20"})
+
+    assert (response.status_code, response.json()) == (409, {"detail": detail})
+    assert _periods(client) == periods
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("path", ["/api/bonus/preview", "/api/bonus"])
 @pytest.mark.parametrize("body", [
     {"percent": -1, "valid_from": "2026-07-01"},
     {"percent": 100.5, "valid_from": "2026-07-01"},
@@ -465,6 +498,41 @@ def test_removing_a_change_in_the_middle_gives_the_period_before_its_days_only(
 
 
 @pytest.mark.postgres
+def test_removing_a_change_after_a_gap_re_prices_only_its_own_days(client, app_db, tmp_path):
+    """Imported 5.x data can leave a gap between periods: 10 % to 31 March,
+    no bonus in April, 12 % from 1 May. Removing May's change gives its days
+    the earlier 10 %, as a period of their own; April keeps no bonus."""
+    db = _data_layer(1, tmp_path)
+    db.insert_bonus("2026-01-01", 10)
+    db.execute_query("update bonuses set valid_to = '2026-03-31'")
+    db.insert_bonus("2026-05-01", 12)
+    db.insert_customer("Acme", "2025-01-01", 1000)
+    db.insert_project("Acme", "Build")
+    build = _ids(db, "Acme", "Build")
+    db.insert_manual_time_row(*build, "2026-04-15 09:00", "2026-04-15 11:00")  # 2 h, no bonus
+    db.insert_manual_time_row(*build, "2026-05-20 09:00", "2026-05-20 11:00")  # 2 h at 12 %
+    march = {"valid_from": "2026-01-01", "valid_to": "2026-03-31", "percent": 10.0}
+
+    response = client.post("/api/bonus/remove", json={"valid_from": "2026-05-01"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "percent": 10.0, "valid_from": "2026-05-01",
+        "before": [{"valid_from": "2026-05-01", "valid_to": None, "percent": 12.0}, march],
+        "after": [{"valid_from": "2026-05-01", "valid_to": None, "percent": 10.0}, march],
+        "entries": 1, "first_day": "2026-05-20", "last_day": "2026-05-20",  # May's, not April's
+        "amounts": [{"currency": "SEK", "entries": 1, "before": 240.0, "after": 200.0}],
+    }
+    assert _periods(client) == response.json()["after"]
+    assert _entries(db) == [(20260415, 0.0, 0.0),  # unchanged: still no bonus
+                            (20260520, 0.1, 200.0)]
+    # The removed period is kept as history.
+    assert db.fetch_query("select valid_from, bonus_pct::float8 as bonus from bonuses "
+                          "where deleted_at is not null").to_dict("records") == [
+        {"valid_from": date(2026, 5, 1), "bonus": 0.12}]
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("valid_from, detail", [
     ("2026-01-01", "The first bonus can't be removed: no earlier bonus takes its place."),
     ("2026-07-01", "No bonus change starts on 1 Jul 2026."),
@@ -551,6 +619,170 @@ def test_the_bonus_routes_need_a_sign_in(client, hosted):
                      client.post("/api/bonus/remove", json={"valid_from": "2026-06-01"})):
         assert response.status_code == 401
         assert response.json() == {"detail": "Not signed in"}
+
+
+# ── A start or a stop at the same time ──────────────────────────────────────
+#
+# Each write runs in a thread of its own, on its own connection from the
+# user's pool. The first is held inside its transaction, after the step that
+# writes, until the second waits on the user's row: the bonus writes hold it
+# for no key update, the starts and stops for share.
+
+
+def _thread(work) -> tuple[threading.Thread, list]:
+    """`work()` in a thread of its own; the list gets its answer, or what it raised."""
+    done = []
+
+    def run():
+        try:
+            done.append(work())
+        except Exception as e:  # handed to the test
+            done.append(e)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, done
+
+
+def _held_after(monkeypatch, db, step: str) -> tuple[threading.Event, threading.Event]:
+    """db's `step` runs, then waits inside its write's transaction, its locks
+    held, until released: (held, release)."""
+    held, release = threading.Event(), threading.Event()
+    real = getattr(db, step)
+
+    def step_then_wait(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        held.set()
+        release.wait(30)
+        return answer
+
+    monkeypatch.setattr(db, step, step_then_wait)
+    return held, release
+
+
+def _waits_on_the_users_row(admin: str) -> bool:
+    """Whether a statement on the user's row waits for a lock, within 10 s."""
+    import psycopg
+
+    with psycopg.connect(admin, autocommit=True) as conn:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if conn.execute("select exists (select from pg_stat_activity "
+                            "where datname = current_database() and wait_event_type = 'Lock' "
+                            "and query like '%from users%')").fetchone()[0]:
+                return True
+            time.sleep(0.05)
+    return False
+
+
+def _one_then_the_other(admin, monkeypatch, db, first, step: str, second) -> tuple:
+    """`first()` held after its `step`, then `second()`, which must wait on
+    the user's row; then both done. Their answers."""
+    held, release = _held_after(monkeypatch, db, step)
+    one, first_done = _thread(first)
+    assert held.wait(10), f"the first write never reached {step}"
+    other, second_done = _thread(second)
+    try:
+        waited = _waits_on_the_users_row(admin)
+    finally:
+        release.set()
+        one.join(30)
+        other.join(30)
+    for answer in (*first_done, *second_done):
+        if isinstance(answer, Exception):
+            raise answer
+    assert waited, "the second write did not wait for the first"
+    return first_done[0], second_done[0]
+
+
+BONUS_WRITES = {
+    # 12 % from 1 Jul: the entry on 20 Jul at 12 %; 2 h at 1000 SEK, 240 of
+    # bonus. The finished entries it re-prices: 1 Jul, 15 Jul (Globex), 3 Aug.
+    "a change": (lambda db: db.change_bonus(12, "2026-07-01"), 0.12, 240.0, 3),
+    # The change on 1 Jun removed: 8 % from 1 Jan on; 160. Re-prices 15 Jun too.
+    "a removal": (lambda db: db.remove_bonus_change("2026-06-01"), 0.08, 160.0, 4),
+}
+"""How the bonus is written: (the write, the snapshot and user_bonus of a
+2-hour entry on 20 Jul after it, how many finished entries it re-prices
+without that one)."""
+
+STOPS = {
+    "the API's stop": lambda db, cid, pid: db.stop_timer(pid, end_time=datetime(2026, 7, 20, 11)),
+    "NiceGUI's stop": lambda db, cid, pid: db.insert_time_row(cid, pid,
+                                                               end_time="2026-07-20 11:00"),
+}
+"""A stop at 11:00 of the timer started at 09:00 on 20 Jul."""
+
+STARTS = {
+    "the API's start": lambda db, cid, pid: db.start_timer(
+        pid, datetime(2026, 7, 20, 7, 0, tzinfo=timezone.utc)),
+    "NiceGUI's start": lambda db, cid, pid: db.insert_timer_start_row(cid, pid,
+                                                                       "2026-07-20 09:00"),
+}
+"""A timer started at 09:00 on 20 Jul, in Stockholm."""
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("write", BONUS_WRITES)
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("first", ["the bonus", "the stop"])
+def test_a_stop_and_a_bonus_write_at_the_same_time_take_turns(app_db, tmp_path, monkeypatch,
+                                                               first, stop, write):
+    """Either way the stopped entry has the new bonus and its user_bonus: a
+    stop that comes second prices it at the new snapshot, and a bonus write
+    that comes second re-prices the ended entry (and counts it) instead of
+    clearing its user_bonus."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    build = _ids(db, "Acme", "Build")
+    db.insert_timer_start_row(*build, "2026-07-20 09:00")  # at 10 %
+    bonus_write, snapshot, user_bonus, repriced = BONUS_WRITES[write]
+
+    def write_bonus():
+        return bonus_write(db)
+
+    def stopping():
+        return STOPS[stop](db, *build)
+
+    if first == "the bonus":
+        plan, _ = _one_then_the_other(app_db, monkeypatch, db, write_bonus,
+                                      "_apply_bonus_plan", stopping)
+    else:
+        _, plan = _one_then_the_other(app_db, monkeypatch, db, stopping, "_stop", write_bonus)
+
+    assert _on(db, 20260720) == (20260720, snapshot, user_bonus)
+    # A running timer is not counted; the entry stopped before the bonus write is.
+    assert plan.entries == repriced + (first == "the stop")
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("write", BONUS_WRITES)
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("first", ["the bonus", "the start"])
+def test_a_start_and_a_bonus_write_at_the_same_time_take_turns(app_db, tmp_path, monkeypatch,
+                                                                first, start, write):
+    """Either way the started timer has the new bonus: a start that comes
+    second reads the new periods, and a bonus write that comes second sees
+    the new entry and gives it the new snapshot."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    build = _ids(db, "Acme", "Build")
+    bonus_write, snapshot, _, repriced = BONUS_WRITES[write]
+
+    def write_bonus():
+        return bonus_write(db)
+
+    def starting():
+        return STARTS[start](db, *build)
+
+    if first == "the bonus":
+        plan, _ = _one_then_the_other(app_db, monkeypatch, db, write_bonus,
+                                      "_apply_bonus_plan", starting)
+    else:
+        _, plan = _one_then_the_other(app_db, monkeypatch, db, starting, "_start", write_bonus)
+
+    assert _on(db, 20260720) == (20260720, snapshot, None)  # running, at the new bonus
+    assert plan.entries == repriced
 
 
 # ── The data layer ──────────────────────────────────────────────────────────

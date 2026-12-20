@@ -5,6 +5,7 @@ the write path's snapshot and rounding rules, the query editor's row edit
 user.
 """
 
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -162,6 +163,37 @@ def test_niceguis_stop_now_before_the_timers_start_is_refused(db, monkeypatch):
 
     [e] = _entries(db)
     assert (e["ended_at"], e["duration_hours"]) == (None, None)
+
+
+def test_niceguis_stop_now_is_compared_in_utc_whatever_the_sessions_zone(db, monkeypatch):
+    """The pools set the session's TimeZone to UTC; with the user's own zone
+    there instead, the stored start comes back on the user's clock, and
+    compared as wall-clock times in one zone the fold would drop: 02:10 in
+    the second pass is not before 02:50 in the first, but 20 minutes after
+    it (as clock.end_instant compares, in UTC)."""
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    db.start_timer(pid, datetime(2026, 10, 25, 0, 50, tzinfo=timezone.utc))  # 02:50, first pass
+    in_utc = db._tx
+
+    @contextmanager
+    def in_the_users_zone():
+        with in_utc() as conn:
+            conn.execute("set local time zone 'Europe/Stockholm'")
+            yield conn
+
+    monkeypatch.setattr(db, "_tx", in_the_users_zone)
+    second_pass = datetime(2026, 10, 25, 1, 10, tzinfo=timezone.utc)  # 02:10, second pass
+    monkeypatch.setattr(clock, "now_in",
+                        lambda tz: second_pass.astimezone(tz).replace(tzinfo=None))
+
+    db.insert_time_row(cid, pid)
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), _utc(e, "ended_at")) == ("2026-10-25 00:50",
+                                                            "2026-10-25 01:10")
+    assert e["duration_hours"] == pytest.approx(1 / 3, abs=1e-4)  # numeric(10,4)
+    assert e["cost"] == pytest.approx(333.33)
 
 
 def test_niceguis_manual_entry_ending_before_its_start_is_refused(db):

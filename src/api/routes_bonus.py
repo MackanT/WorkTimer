@@ -13,14 +13,18 @@ from then whose bonus it changes gets the new bonus_pct_snapshot and a
 user_bonus from its own wage snapshot; a running timer gets the snapshot and
 is priced when it stops, so it is not counted (build 2's C17). POST
 /api/bonus/remove removes a change: the period before it takes its days, and
-their entries are re-priced back. The amounts are per currency, the entries'
-customers': money is never totalled across currencies. They write through new
+their entries are re-priced back; only those days change, so a gap before the
+removed change (imported 5.x data) keeps no bonus. A start or a stop at the
+same time as a change or a removal takes turns with it in the data layer,
+and is priced at the new bonus either way. The amounts are per currency, the
+entries' customers': money is never totalled across currencies. They write through new
 typed data-layer methods (preview_bonus_change, change_bonus,
 remove_bonus_change: C4), so NiceGUI keeps its insert_bonus, which re-prices
 nothing, as it is.
 
 A date on or before the latest period's start is a 409 ("Pick a date after
-<date>, when <percent> % started."), as is the percent the open period
+<date>, when <percent> % started.", or "starts." when that period begins
+after today on the user's calendar), as is the percent the open period
 already has, the first period's removal and a day no period starts on; a
 percent outside 0 to 100 is a 422 (C2). With no bonus yet any date starts
 the first period. The preview refuses what a save would, with the same

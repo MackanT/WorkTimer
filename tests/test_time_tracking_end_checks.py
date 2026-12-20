@@ -1,10 +1,12 @@
 """NiceGUI's Time Tracker and an end before its start (spec next-ui-build-3,
-ticket 11; decisions 45 and 46).
+ticket 11; decisions 45 and 46), or a start in the future (ticket 12;
+decision 48).
 
 The stop dialog, Add time entry and Manage entries' edit no longer compare
 times as text: the data layer judges them and refuses an end before the
 start, and the page shows its message as a warning. The dialog (or the edit)
-stays open, nothing is written and no ERROR is logged. A time typed in the
+stays open, nothing is written and no ERROR is logged; Start from past time
+does the same with a start more than 2 minutes ahead. A time typed in the
 hour the autumn change repeats is read after its start and saved: on Sunday
 25 October 2026 Stockholm's 02:00–02:59 comes twice, first in summer time
 (00:00–00:59 UTC), then in winter time (01:00–01:59 UTC).
@@ -18,7 +20,7 @@ that logger's ERRORs itself.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,7 +35,12 @@ from src import clock  # noqa: E402
 from src.core import app as core_app  # noqa: E402
 from src.pages import root  # noqa: E402
 from src.pg_connection import PgConfig, Pools  # noqa: E402
-from src.pg_database import END_BEFORE_START, STOP_BEFORE_START, PgDatabase  # noqa: E402
+from src.pg_database import (  # noqa: E402
+    END_BEFORE_START,
+    START_IN_THE_FUTURE,
+    STOP_BEFORE_START,
+    PgDatabase,
+)
 
 from _smoke import app_url, isolated_app, page_built, readonly_url  # noqa: E402, F401
 
@@ -254,4 +261,43 @@ async def test_the_entry_edit_warns_of_an_end_before_the_start_and_stays_open(us
     await _until(lambda: "Entry updated" in user.notify.messages, "the edit saved")
     assert _entries(data, pid) == [{"started": "2026-10-25 00:45", "ended": "2026-10-25 01:30",
                                     "hours": 0.75}]
+    assert errors.records == []
+
+
+async def test_the_start_dialog_warns_of_a_start_in_the_future_and_stays_open(user: User,
+                                                                             data):
+    """Start from past time and a start more than 2 minutes ahead (spec
+    next-ui-build-3, ticket 12; decision 48): the data layer refuses it with
+    the API's message, the page shows it as a warning, and the dialog stays
+    open. Times are typed on user 1's clock, minutes only, as the field
+    takes them."""
+    _, pid = _add_project(data, "Start AB", "Morning")
+    zone = ZoneInfo(clock.DEFAULT_ZONE)
+    now = clock.now_in(zone).replace(second=0, microsecond=0)
+    _, errors = await _open_time(user)
+
+    _click(user, _menu_item(user, "Start from past time", "Morning"))
+    await _until(lambda: _inputs(user, "Start time"), "the start dialog")
+    [start] = _inputs(user, "Start time")
+    dialog = next(a for a in start.ancestors() if isinstance(a, ui.dialog))
+    card = next(a for a in start.ancestors() if isinstance(a, ui.card))
+    with user.client:
+        start.value = f"{now + timedelta(minutes=10):%Y-%m-%d %H:%M}"
+    _click(user, _button(card, "Start"))
+
+    await _until(lambda: (START_IN_THE_FUTURE, "warning") in user.notify.typed, "the warning")
+    await asyncio.sleep(0.3)  # time to close, were it to
+    assert dialog.value
+    assert _entries(data, pid) == []  # nothing started
+
+    typed = now - timedelta(minutes=30)
+    with user.client:
+        start.value = f"{typed:%Y-%m-%d %H:%M}"
+    _click(user, _button(card, "Start"))
+
+    await _until(lambda: not dialog.value, "the dialog closing")
+    started = clock.start_instant(typed, zone, clock.now_utc())  # the pass the data layer reads
+    assert _entries(data, pid) == [{"started": f"{started:%Y-%m-%d %H:%M}", "ended": None,
+                                    "hours": None}]
+    assert "Timer started!" in user.notify.messages
     assert errors.records == []
