@@ -14,6 +14,10 @@
  *
  * Choosing another tracker starts its project and more projects afresh. The
  * section shows what the form holds (`value`) and tells it every change.
+ *
+ * Under the tracker choice, "Manage trackers" opens the Trackers drawer, and
+ * with no trackers at all the section says so and offers "Add a tracker"
+ * instead of the choice (spec next-ui-build-3, ticket 06; decision 39).
  */
 import {
   Button,
@@ -42,6 +46,9 @@ export const PROJECT_PLACEHOLDER = "Pick or type a project";
 export const MORE_PROJECTS = "More tracker projects";
 export const ADD_PROJECT_LABEL = "Add a tracker project";
 export const NO_TRACKER = "None";
+export const MANAGE_TRACKERS = "Manage trackers";
+export const ADD_A_TRACKER = "Add a tracker";
+export const NO_TRACKERS = "No trackers yet. Add one to store time to Azure DevOps or Jira.";
 
 /** How a tracker's type reads in its choice: "DevOps · Board". */
 const TYPE_LABELS: Record<TrackerType, string> = { devops: "DevOps", jira: "Jira", demo: "Demo" };
@@ -124,6 +131,26 @@ const useStyles = makeStyles({
   chipRemove: { minWidth: "24px", height: "24px", borderRadius: "12px" },
   add: { display: "flex", gap: tokens.spacingHorizontalS },
   addInput: { flexGrow: 1, minWidth: 0 },
+  manage: {
+    alignSelf: "flex-start",
+    minWidth: 0,
+    height: "30px",
+    marginTop: "-4px",
+    marginLeft: "-8px",
+    padding: "0 8px",
+    gap: "4px",
+    color: tokens.colorBrandForeground1,
+    fontWeight: tokens.fontWeightSemibold,
+    ":hover": { color: tokens.colorBrandForeground2 },
+    ":hover:active": { color: tokens.colorBrandForeground2 },
+  },
+  empty: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: "10px",
+    color: tokens.colorNeutralForeground2,
+  },
 });
 
 /** A tracker as the select names it: "<type> · <name>". */
@@ -145,17 +172,34 @@ export interface TrackerFieldsProps {
   trackers: Tracker[] | undefined;
   /** While the form saves. */
   disabled?: boolean;
+  /** Starts open whatever is chosen (else folded away while there is no tracker). */
+  defaultOpen?: boolean;
+  /** "Manage trackers" under the tracker choice opens the Trackers drawer; none without it. */
+  onManage?: () => void;
+  /** With no trackers, "Add a tracker" opens Add tracker; none without it. */
+  onAddTracker?: () => void;
 }
 
-export function TrackerFields({ value, onChange, trackers, disabled = false }: TrackerFieldsProps) {
+export function TrackerFields({
+  value,
+  onChange,
+  trackers,
+  disabled = false,
+  defaultOpen,
+  onManage,
+  onAddTracker,
+}: TrackerFieldsProps) {
   const styles = useStyles();
   const fieldsId = useId();
   const listId = useId();
   // Folded away while there is no tracker; the reader opens and closes it.
-  const [open, setOpen] = useState(value.tracker !== null);
+  const [open, setOpen] = useState(defaultOpen ?? value.tracker !== null);
   const [adding, setAdding] = useState("");
 
   const chosen = trackers?.find((tracker) => tracker.name === value.tracker);
+  // No tracker to choose: the section offers to add one instead.
+  const noTrackers =
+    onAddTracker !== undefined && trackers?.length === 0 && value.tracker === null;
   const linksMore = chosen?.type === "devops" || chosen?.type === "demo";
   const projects = useQuery({
     queryKey: ["tracker-projects", value.tracker],
@@ -210,26 +254,47 @@ export function TrackerFields({ value, onChange, trackers, disabled = false }: T
       </Button>
       {open && (
         <div id={fieldsId} className={styles.fields}>
-          <Field label="Tracker">
-            <Select
-              value={value.tracker ?? ""}
-              disabled={disabled || trackers === undefined}
-              onChange={(_, data) =>
-                // Another tracker: its own projects, chosen afresh.
-                onChange({ tracker: data.value || null, project: "", extras: [] })
-              }
+          {noTrackers ? (
+            <div className={styles.empty}>
+              <span>{NO_TRACKERS}</span>
+              <Button disabled={disabled} onClick={onAddTracker}>
+                {ADD_A_TRACKER}
+              </Button>
+            </div>
+          ) : (
+            <Field label="Tracker">
+              <Select
+                value={value.tracker ?? ""}
+                disabled={disabled || trackers === undefined}
+                onChange={(_, data) =>
+                  // Another tracker: its own projects, chosen afresh.
+                  onChange({ tracker: data.value || null, project: "", extras: [] })
+                }
+              >
+                <option value="">{NO_TRACKER}</option>
+                {trackers?.map((tracker) => (
+                  <option key={tracker.name} value={tracker.name}>
+                    {trackerLabel(tracker)}
+                  </option>
+                ))}
+                {value.tracker !== null && trackers && !chosen && (
+                  <option value={value.tracker}>{value.tracker}</option>
+                )}
+              </Select>
+            </Field>
+          )}
+          {onManage && !noTrackers && (
+            <Button
+              appearance="transparent"
+              className={styles.manage}
+              icon={<Icon name="chevron" size={16} />}
+              iconPosition="after"
+              disabled={disabled}
+              onClick={onManage}
             >
-              <option value="">{NO_TRACKER}</option>
-              {trackers?.map((tracker) => (
-                <option key={tracker.name} value={tracker.name}>
-                  {trackerLabel(tracker)}
-                </option>
-              ))}
-              {value.tracker !== null && trackers && !chosen && (
-                <option value={value.tracker}>{value.tracker}</option>
-              )}
-            </Select>
-          </Field>
+              {MANAGE_TRACKERS}
+            </Button>
+          )}
 
           {value.tracker !== null && (
             <>

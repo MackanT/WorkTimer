@@ -7,7 +7,15 @@ import { describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
 import type { components } from "../api/schema";
 import { theme } from "../theme";
-import { PROJECT_HINT, TrackerFields, type TrackerValue } from "./TrackerFields";
+import {
+  ADD_A_TRACKER,
+  MANAGE_TRACKERS,
+  NO_TRACKERS,
+  PROJECT_HINT,
+  TrackerFields,
+  type TrackerFieldsProps,
+  type TrackerValue,
+} from "./TrackerFields";
 
 type Tracker = components["schemas"]["Tracker"];
 
@@ -53,13 +61,21 @@ function mockApi() {
   );
 }
 
+/** What a test gives the section besides its value: its trackers and the ways to the drawer. */
+type Extra = Partial<
+  Pick<TrackerFieldsProps, "trackers" | "defaultOpen" | "onManage" | "onAddTracker">
+>;
+
+type HarnessProps = { start: TrackerValue; seen: TrackerValue[]; extra: Extra };
+
 /** The section in a form of its own that keeps what it is told. */
-function Harness({ start, seen }: { start: TrackerValue; seen: TrackerValue[] }) {
+function Harness({ start, seen, extra }: HarnessProps) {
   const [value, setValue] = useState(start);
   return (
     <TrackerFields
       value={value}
       trackers={TRACKERS}
+      {...extra}
       onChange={(next) => {
         seen.push(next);
         setValue(next);
@@ -68,13 +84,13 @@ function Harness({ start, seen }: { start: TrackerValue; seen: TrackerValue[] })
   );
 }
 
-function renderSection(start: TrackerValue = NONE) {
+function renderSection(start: TrackerValue = NONE, extra: Extra = {}) {
   mockApi();
   const seen: TrackerValue[] = [];
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={createQueryClient()}>
-        <Harness start={start} seen={seen} />
+        <Harness start={start} seen={seen} extra={extra} />
       </QueryClientProvider>
     </FluentProvider>,
   );
@@ -238,5 +254,54 @@ describe("More tracker projects", () => {
 
     expect(section.last().extras).toEqual(["Infra"]);
     expect(screen.queryByRole("button", { name: "Remove Shared" })).toBeNull();
+  });
+});
+
+describe("the way to the Trackers drawer", () => {
+  it("has Manage trackers under the tracker choice", async () => {
+    const user = userEvent.setup();
+    const onManage = vi.fn();
+    const onAddTracker = vi.fn();
+    const section = renderSection(NONE, { onManage, onAddTracker });
+    await user.click(section.toggle());
+
+    expect(section.tracker()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: ADD_A_TRACKER })).toBeNull();
+    await user.click(screen.getByRole("button", { name: MANAGE_TRACKERS }));
+
+    expect(onManage).toHaveBeenCalledOnce();
+    expect(onAddTracker).not.toHaveBeenCalled();
+  });
+
+  it("with no trackers says so and offers Add a tracker in the choice's place", async () => {
+    const user = userEvent.setup();
+    const onManage = vi.fn();
+    const onAddTracker = vi.fn();
+    const section = renderSection(NONE, { trackers: [], onManage, onAddTracker });
+    await user.click(section.toggle());
+
+    expect(screen.getByText(NO_TRACKERS)).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Tracker" })).toBeNull();
+    expect(screen.queryByRole("button", { name: MANAGE_TRACKERS })).toBeNull();
+    await user.click(screen.getByRole("button", { name: ADD_A_TRACKER }));
+
+    expect(onAddTracker).toHaveBeenCalledOnce();
+  });
+
+  it("offers neither without the drawer", async () => {
+    const user = userEvent.setup();
+    const section = renderSection(NONE, { trackers: [] });
+    await user.click(section.toggle());
+
+    expect(section.tracker()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: MANAGE_TRACKERS })).toBeNull();
+    expect(screen.queryByRole("button", { name: ADD_A_TRACKER })).toBeNull();
+  });
+
+  it("starts open when told, without a tracker too", () => {
+    const section = renderSection(NONE, { defaultOpen: true, onManage: vi.fn() });
+
+    expect(section.toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: MANAGE_TRACKERS })).toBeInTheDocument();
   });
 });

@@ -49,6 +49,13 @@
  * the card is back, and a notification says "<name> enabled again". The list
  * is left out when there are none, when updating, and while the name typed is
  * a disabled customer's (the form offers "Enable X" then).
+ *
+ * The TRACKER section opens the Trackers drawer (spec next-ui-build-3,
+ * ticket 06; decision 39; C11): "Manage trackers" its list, "Add a tracker"
+ * (with no trackers yet) Add tracker. The form hands over what was typed
+ * into it (`onOpenTrackers`) and starts from it again when the drawer's back
+ * arrow returns (`kept`), with the section open; a tracker added there comes
+ * back picked, not yet saved.
  */
 import {
   Button,
@@ -150,7 +157,7 @@ function takenText(other: CustomerSummary): string {
 }
 
 /** What the form holds. */
-interface Values {
+export interface CustomerValues {
   name: string;
   color: string | null;
   expected: string;
@@ -158,6 +165,22 @@ interface Values {
   from: string;
   tracker: TrackerValue;
 }
+
+/**
+ * What was typed into the form, kept while a form opened from it (the
+ * Trackers drawer) is open, so that its back arrow shows it again.
+ */
+export interface CustomerDraft {
+  /** The values changed; the rest are the customer's own. */
+  edits: Partial<CustomerValues>;
+  /** Change rate as typed (Update customer); closed when left out. */
+  rate?: RateDraft;
+  /** Something is changed: closing the form opened from it asks first. */
+  dirty: boolean;
+}
+
+/** Which Trackers form the TRACKER section opens: the list, or Add tracker. */
+export type TrackersOpening = "list" | "add";
 
 /** The query keys this form reads. */
 const CUSTOMERS_KEY = ["customers"] as const;
@@ -258,7 +281,7 @@ function trackerOf(details: CustomerDetails): TrackerValue {
 }
 
 /** The values a customer starts from: an update's, or empty with today's date. */
-function startingValues(details: CustomerDetails | undefined, today: string): Values {
+function startingValues(details: CustomerDetails | undefined, today: string): CustomerValues {
   if (!details) {
     return {
       name: "",
@@ -380,8 +403,8 @@ function useSaveCustomer(customerId: number | undefined) {
   return useMutation({
     mutationFn: async (
       save:
-        | { kind: "add"; values: Values }
-        | { kind: "update"; values: Values; colorPicked: boolean; rate?: RateChange }
+        | { kind: "add"; values: CustomerValues }
+        | { kind: "update"; values: CustomerValues; colorPicked: boolean; rate?: RateChange }
         | { kind: "enable"; id: number },
     ): Promise<SavedCustomer | UpdatedCustomer> => {
       if (save.kind === "enable") {
@@ -438,9 +461,23 @@ export interface CustomerFormProps {
   onClose: () => void;
   /** Opened from another form: its back arrow returns there. */
   onBack?: () => void;
+  /** What was typed into it before it opened another form: it starts from that. */
+  kept?: CustomerDraft;
+  /**
+   * Opens the Trackers list or Add tracker in its place, handing over what
+   * was typed into it ("Manage trackers", "Add a tracker"); without it the
+   * section offers neither.
+   */
+  onOpenTrackers?: (kept: CustomerDraft, opening: TrackersOpening) => void;
 }
 
-export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
+export function CustomerForm({
+  customer,
+  onClose,
+  onBack,
+  kept,
+  onOpenTrackers,
+}: CustomerFormProps) {
   const styles = useStyles();
   const formId = useId();
   const adding = customer === undefined;
@@ -470,15 +507,17 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
   const today = todayIn(me.data?.timezone);
   const own = adding ? undefined : details.data;
   const initial = startingValues(own, today);
-  // What was changed; the rest is the customer's own (an update's, once loaded).
-  const [edits, setEdits] = useState<Partial<Values>>({});
-  const values: Values = { ...initial, ...edits };
-  const edit = (changes: Partial<Values>) => setEdits((current) => ({ ...current, ...changes }));
+  // What was changed, kept across the Trackers drawer; the rest is the customer's own
+  // (an update's, once loaded).
+  const [edits, setEdits] = useState<Partial<CustomerValues>>(kept?.edits ?? {});
+  const values: CustomerValues = { ...initial, ...edits };
+  const edit = (changes: Partial<CustomerValues>) =>
+    setEdits((current) => ({ ...current, ...changes }));
   const [error, setError] = useState<string | null>(null);
   const save = useSaveCustomer(customer?.id);
   // The rate change being typed, and the questions in the footer: Save's
   // (it re-prices entries) and the rate history's (removing a change).
-  const [draft, setDraft] = useState<RateDraft>(CLOSED);
+  const [draft, setDraft] = useState<RateDraft>(kept?.rate ?? CLOSED);
   const [askingSave, setAskingSave] = useState(false);
   const [rateQuestion, setRateQuestion] = useState<Confirmation | null>(null);
   const busy = save.isPending || (rateQuestion?.busy ?? false);
@@ -547,10 +586,14 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
   const startRate = current ? String(current.wage) : "";
   const dirty =
     Object.entries(edits).some(([key, value]) => {
-      const start = initial[key as keyof Values];
+      const start = initial[key as keyof CustomerValues];
       return JSON.stringify(value) !== JSON.stringify(start);
     }) ||
     (draft.open && (draft.rate !== startRate || draft.from !== today));
+  // The TRACKER section's way to the Trackers drawer: what is typed goes with it.
+  const openTrackers =
+    onOpenTrackers &&
+    ((opening: TrackersOpening) => onOpenTrackers({ edits, rate: draft, dirty }, opening));
 
   const done = (saved: SavedCustomer, text: string) => {
     notify(text + (saved.tracker_restarts ? RESTARTS : ""), "success");
@@ -824,6 +867,9 @@ export function CustomerForm({ customer, onClose, onBack }: CustomerFormProps) {
               onChange={(tracker) => edit({ tracker })}
               trackers={trackers.data?.trackers}
               disabled={frozen || (!adding && own === undefined)}
+              defaultOpen={kept ? true : undefined}
+              onManage={openTrackers && (() => openTrackers("list"))}
+              onAddTracker={openTrackers && (() => openTrackers("add"))}
             />
 
             {disabled.length > 0 && (

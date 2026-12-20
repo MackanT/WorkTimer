@@ -18,11 +18,20 @@ import {
   NAME_PLACEHOLDER,
   NEW_CURRENCY_NOTE,
 } from "./CustomerForm";
+import {
+  BACK_TO_ADD_CUSTOMER,
+  BACK_TO_TRACKERS,
+  BACK_TO_UPDATE_CUSTOMER,
+  FormHost,
+} from "./FormHost";
 import { HISTORY_AFTER, INVOICED_NOTE, NO_CHANGE, NOTHING_REPRICED } from "./RateSection";
+import { ADD_A_TRACKER, MANAGE_TRACKERS, NO_TRACKERS } from "./TrackerFields";
+import { ADD_TRACKER, LIST_TITLE } from "./TrackersList";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type CustomerDetails = components["schemas"]["CustomerDetails"];
 type RatePlan = components["schemas"]["RatePlan"];
+type Tracker = components["schemas"]["Tracker"];
 
 /** The user's zone: 14 hours ahead of UTC, so its today is often not UTC's. */
 const ZONE = "Pacific/Kiritimati";
@@ -83,10 +92,25 @@ const LISTED = [
   { id: 4, name: "Umbrella", enabled: true },
 ];
 
-const TRACKERS = [
-  { name: "Board", type: "devops" },
-  { name: "Demo board", type: "demo" },
-  { name: "Jira", type: "jira" },
+/** What GET /api/trackers says beside the name and type, which is all the section reads. */
+const TRACKER_DETAILS = {
+  address: "acme-org",
+  has_token: true,
+  token_expires: null,
+  customers: [],
+  email: null,
+};
+
+const TRACKERS: Tracker[] = [
+  { ...TRACKER_DETAILS, name: "Board", type: "devops", customers: ["Acme", "Umbrella"] },
+  { ...TRACKER_DETAILS, name: "Demo board", type: "demo" },
+  {
+    ...TRACKER_DETAILS,
+    name: "Jira",
+    type: "jira",
+    address: "acme.atlassian.net",
+    email: "you@acme.invalid",
+  },
 ];
 
 function json(body: unknown, status = 200): Response {
@@ -108,6 +132,8 @@ interface Answers {
   update?: (body: Record<string, unknown>) => Response;
   /** GET /api/customers's customers (LISTED unless said). */
   listed?: typeof LISTED;
+  /** GET /api/trackers's trackers (TRACKERS unless said); the tracker writes change them. */
+  trackers?: Tracker[];
 }
 
 /** Acme's rates after a change: the first period, June's until `end`, and `added` after it. */
@@ -162,22 +188,26 @@ let calls: Call[] = [];
 let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
-function mockApi({ add, update, listed = LISTED }: Answers = {}) {
+/** The user's trackers as the mock holds them: added, renamed and deleted. */
+let trackers: Tracker[] = [];
+
+function mockApi({ add, update, listed = LISTED, trackers: start = TRACKERS }: Answers = {}) {
   calls = [];
+  trackers = [...start];
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input), "http://localhost");
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      const path = url.pathname;
+      const path = decodeURIComponent(url.pathname);
       calls.push({ method, path, body });
       if (method === "GET") {
         if (path === "/api/me") {
           return json({ is_owner: true, long_timer_hours: 0, timezone: ZONE, user_key: 1 });
         }
         if (path === "/api/customers") return json({ customers: listed });
-        if (path === "/api/trackers") return json({ trackers: TRACKERS });
+        if (path === "/api/trackers") return json({ trackers });
         if (path === "/api/trackers/Board/projects") {
           return json({ projects: ["Web", "Shared", "Infra"], live: true });
         }
@@ -208,6 +238,28 @@ function mockApi({ add, update, listed = LISTED }: Answers = {}) {
       }
       if (method === "POST" && path === "/api/customers/1/rates/remove") {
         return json({ ...acmePlan({ wage: 1000, valid_from: body.valid_from }), entries: 3 });
+      }
+      if (method === "POST" && path === "/api/trackers") {
+        const added: Tracker = {
+          ...TRACKER_DETAILS,
+          name: body.name,
+          type: body.type,
+          address: body.address,
+          email: body.email,
+        };
+        trackers = [...trackers, added];
+        return json(added, 201);
+      }
+      const deleted = trackers.find((t) => path === `/api/trackers/${t.name}/delete`);
+      if (method === "POST" && deleted) {
+        trackers = trackers.filter((t) => t !== deleted);
+        return json({ name: deleted.name, customers: deleted.customers });
+      }
+      const renamed = trackers.find((t) => path === `/api/trackers/${t.name}`);
+      if (method === "PUT" && renamed) {
+        const saved = { ...renamed, name: body.name };
+        trackers = trackers.map((t) => (t === renamed ? saved : t));
+        return json(saved);
       }
       return json({ detail: "Not found" }, 404);
     }),
@@ -1000,5 +1052,194 @@ describe("Update customer: the rate", () => {
     await waitFor(() =>
       expect(calls.filter((call) => call.path === "/api/customers/1")).toHaveLength(2),
     );
+  });
+});
+
+/**
+ * The customer form in the page's FormHost, opened as its card's menu would,
+ * so the TRACKER section's Trackers drawer opens in its place and comes back.
+ */
+async function renderHosted(customer?: TimeCustomer) {
+  render(
+    <FluentProvider theme={theme}>
+      <QueryClientProvider client={createQueryClient()}>
+        <FormHost span="Week" range={{ start: "2026-03-02", end: "2026-03-08" }}>
+          {(openForm) => (
+            <button type="button" onClick={() => openForm({ kind: "customer", customer })}>
+              Open the customer form
+            </button>
+          )}
+        </FormHost>
+      </QueryClientProvider>
+    </FluentProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open the customer form" }));
+  return openedCustomerForm(customer);
+}
+
+/** The customer form open now, once loaded (an add: today's date; an update: its name). */
+async function openedCustomerForm(customer?: TimeCustomer) {
+  const drawer = await findOverlay(customer ? "Update customer" : "Add customer");
+  const q = within(drawer);
+  const form = {
+    drawer,
+    name: () => q.getByRole("textbox", { name: "Name", hidden: true }) as HTMLInputElement,
+    rate: () => q.getByRole("spinbutton", { name: "Rate (SEK/h)", hidden: true }),
+    from: () => q.getByLabelText("From") as HTMLInputElement,
+    tracker: () => q.getByRole("combobox", { name: "Tracker", hidden: true }) as HTMLSelectElement,
+    trackerToggle: () => q.getByRole("button", { name: /^Tracker/, hidden: true }),
+    button: (name: string) => q.getByRole("button", { name, hidden: true }),
+    /** The footer's Add or Save (a picked tracker's projects have an Add of their own). */
+    submit: () => drawer.querySelector<HTMLButtonElement>('button[type="submit"]')!,
+  };
+  if (customer) await waitFor(() => expect(form.name().value).not.toBe(""));
+  else await waitFor(() => expect(form.from().value).not.toBe(""));
+  return form;
+}
+
+/** A drawer open now, by its title, with its buttons and fields. */
+async function opened(title: string) {
+  const drawer = await findOverlay(title);
+  const q = within(drawer);
+  return {
+    drawer,
+    button: (name: string) => q.getByRole("button", { name, hidden: true }),
+    row: (name: string) => q.findByRole("button", { name, hidden: true }),
+    field: (label: string) => q.getByLabelText(label) as HTMLInputElement,
+    question: () => q.getByRole("alertdialog", { hidden: true }),
+  };
+}
+
+/** Add tracker's form filled in for an Azure DevOps tracker, then added. */
+async function addDevOps(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const form = await opened("Add tracker");
+  await user.type(form.field("Name"), name);
+  await user.type(form.field("Organisation"), "hooli");
+  await user.type(form.field("Personal access token"), "made-up-token");
+  await user.click(form.button("Add"));
+}
+
+describe("the customer form's Trackers drawer", () => {
+  it("Manage trackers opens the Trackers list; its back arrow returns with the edits kept", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted(ACME);
+
+    await user.clear(form.name());
+    await user.type(form.name(), "Acme AB");
+    await user.click(form.button(MANAGE_TRACKERS));
+    const list = await opened(LIST_TITLE);
+    expect(await list.row("Board")).toBeInTheDocument();
+    await user.click(list.button(BACK_TO_UPDATE_CUSTOMER));
+
+    const again = await openedCustomerForm(ACME);
+    expect(again.name()).toHaveValue("Acme AB");
+    expect(again.trackerToggle()).toHaveAttribute("aria-expanded", "true");
+    expect(again.tracker()).toHaveValue("Board");
+    await waitFor(() => expect(again.submit()).toBeEnabled());
+    expect(writes()).toEqual([]);
+  });
+
+  it("with no trackers, Add a tracker adds one that comes back picked, the customer not saved yet", async () => {
+    const user = userEvent.setup();
+    mockApi({ trackers: [] });
+    const form = await renderHosted();
+
+    await user.type(form.name(), "Hooli");
+    await user.type(form.rate(), "950");
+    await user.click(form.trackerToggle());
+    expect(form.drawer).toHaveTextContent(NO_TRACKERS);
+    await user.click(form.button(ADD_A_TRACKER));
+    expect((await opened("Add tracker")).button(BACK_TO_ADD_CUSTOMER)).toBeInTheDocument();
+    await addDevOps(user, "Hooli DevOps");
+
+    const again = await openedCustomerForm();
+    expect(again.name()).toHaveValue("Hooli");
+    expect(again.rate()).toHaveValue(950);
+    await waitFor(() => expect(again.tracker()).toHaveValue("Hooli DevOps"));
+    expect(again.trackerToggle()).toHaveTextContent("DevOps · Hooli DevOps");
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Hooli DevOps added and picked for this customer · your tracker connection restarts",
+    ]);
+    // The tracker is saved; the customer waits for Add.
+    expect(writes().map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/trackers"]);
+
+    expect(again.submit()).toHaveTextContent("Add");
+    await user.click(again.submit());
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toMatchObject({
+      method: "POST",
+      path: "/api/customers",
+      body: { name: "Hooli", tracker: "Hooli DevOps", tracker_project: null },
+    });
+  });
+
+  it("a tracker added from its list is picked too, back through the list", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted();
+
+    await user.type(form.name(), "Hooli");
+    await user.click(form.trackerToggle());
+    await user.click(form.button(MANAGE_TRACKERS));
+    await user.click((await opened(LIST_TITLE)).button(ADD_TRACKER));
+    expect((await opened("Add tracker")).button(BACK_TO_TRACKERS)).toBeInTheDocument();
+    await addDevOps(user, "Hooli DevOps");
+
+    const list = await opened(LIST_TITLE);
+    expect(await list.row("Hooli DevOps")).toBeInTheDocument(); // the list loaded again
+    await user.click(list.button(BACK_TO_ADD_CUSTOMER));
+    const again = await openedCustomerForm();
+    expect(again.name()).toHaveValue("Hooli");
+    await waitFor(() => expect(again.tracker()).toHaveValue("Hooli DevOps"));
+  });
+
+  it("a renamed tracker stays picked under its new name; a deleted one is picked no more", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted();
+
+    await user.click(form.trackerToggle());
+    await user.selectOptions(form.tracker(), "Jira");
+    await user.click(form.button(MANAGE_TRACKERS));
+    await user.click(await (await opened(LIST_TITLE)).row("Jira"));
+    const update = await opened("Update tracker");
+    await user.clear(update.field("Name"));
+    await user.type(update.field("Name"), "Acme Jira");
+    await user.click(update.button("Save"));
+
+    let list = await opened(LIST_TITLE);
+    expect(await list.row("Acme Jira")).toBeInTheDocument();
+    await user.click(list.button(BACK_TO_ADD_CUSTOMER));
+    let again = await openedCustomerForm();
+    await waitFor(() => expect(again.tracker()).toHaveValue("Acme Jira"));
+
+    await user.click(again.button(MANAGE_TRACKERS));
+    await user.click(await (await opened(LIST_TITLE)).row("Acme Jira"));
+    const remove = await opened("Update tracker");
+    await user.click(remove.button("Delete"));
+    await user.click(within(remove.question()).getByRole("button", { name: "Delete", hidden: true }));
+
+    list = await opened(LIST_TITLE);
+    await waitFor(() => expect(within(list.drawer).queryByText("Acme Jira")).toBeNull());
+    await user.click(list.button(BACK_TO_ADD_CUSTOMER));
+    again = await openedCustomerForm();
+    expect(again.tracker()).toHaveValue("");
+    expect(again.trackerToggle()).toHaveTextContent("TrackerNone");
+  });
+
+  it("closing the drawer while the customer form has unsaved edits asks first", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted(ACME);
+
+    await user.type(form.name(), " AB");
+    await user.click(form.button(MANAGE_TRACKERS));
+    const list = await opened(LIST_TITLE);
+    await user.click(list.button("Close"));
+
+    expect(list.question()).toHaveAccessibleName("Discard your changes?");
+    await user.click(list.button("Discard"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
   });
 });
