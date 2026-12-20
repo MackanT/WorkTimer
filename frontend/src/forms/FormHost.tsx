@@ -20,7 +20,10 @@
  * your changes?", decision 30), as closing the customer form would.
  *
  * Manage entries lists the entries in the page's span and range, which the
- * page hands FormHost: what the cards show.
+ * page hands FormHost: what the cards show. The page's toolbar opens forms
+ * through it too, before the cards have loaded: the Bonus drawer (spec
+ * next-ui-build-3, ticket 09; decision 42; C11), opened by the "10 %" button
+ * beside the Bonus switch.
  *
  * Each opening is a new form: what was typed into the last one is gone, but
  * for the customer form's edits kept across a back.
@@ -28,6 +31,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import type { components } from "../api/schema";
 import type { DayRange } from "../time/format";
+import { BonusForm } from "./BonusForm";
 import { CustomerForm, type CustomerDraft } from "./CustomerForm";
 import { EntriesList } from "./EntriesList";
 import { EntryForm } from "./EntryForm";
@@ -68,7 +72,9 @@ export type FormRequest =
   /** The Trackers list. */
   | { kind: "trackers" }
   /** Add tracker (no tracker) or Update tracker. */
-  | { kind: "tracker"; tracker?: Tracker };
+  | { kind: "tracker"; tracker?: Tracker }
+  /** The Bonus drawer: the current bonus, its history and Change bonus. */
+  | { kind: "bonus" };
 
 export interface OpenFormOptions {
   /**
@@ -142,9 +148,12 @@ function withChange(open: Open, change: TrackerChange): Open {
 }
 
 export interface FormHostProps {
-  /** The page's span and its days (what the cards show): Manage entries' range. */
-  span: ViewSpan;
-  range: DayRange;
+  /**
+   * The page's span and its days (what the cards show): Manage entries'
+   * range. None before the cards have loaded, when no card can open it.
+   */
+  span?: ViewSpan;
+  range?: DayRange;
   /** The page, given the function that opens a form. */
   children: (openForm: OpenForm) => ReactNode;
 }
@@ -240,6 +249,8 @@ export function FormHost({ span, range, children }: FormHostProps) {
         );
         break;
       case "entries":
+        // Opened from a card: the page has its span and days then.
+        if (!span || !range) break;
         shown = (
           <EntriesList
             key={open.key}
@@ -287,6 +298,9 @@ export function FormHost({ span, range, children }: FormHostProps) {
             onDone={trackerDone}
           />
         );
+        break;
+      case "bonus":
+        shown = <BonusForm key={open.key} onClose={close} />;
         break;
     }
   }

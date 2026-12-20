@@ -16,6 +16,12 @@
  * Manage entries lists a project's entries in the span and the days the cards
  * show (ticket 08), which the page hands FormHost.
  *
+ * The toolbar sits inside the FormHost too (spec next-ui-build-3, ticket 09;
+ * decision 42; C11): the "10 %" button beside the Bonus switch, the bonus
+ * that covers today (GET /api/bonus, loaded again with the cards at the
+ * user's midnight), opens the Bonus drawer there, also before the cards have
+ * loaded. A signed-out tab closes the open form, as it hides the cards.
+ *
  * The token warning (spec next-ui-build-3, ticket 07; C8) sits inside the
  * FormHost too, so its Update tracker opens the tracker's form there: once a
  * day, the tracker whose token expires soonest within 30 days, or has
@@ -53,7 +59,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { isSignedOut, pollWhileSignedIn, SignedOutError } from "../api/session";
-import { FormHost } from "../forms/FormHost";
+import { FormHost, type OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
@@ -188,8 +194,16 @@ export function TimePage() {
       anyRunning(query.state.data) ? pollWhileSignedIn(RUNNING_REFRESH_MS)() : false,
   });
 
+  // The bonus button's: the Bonus drawer reads and reloads the same query.
+  const bonus = useQuery({
+    queryKey: ["bonus"],
+    queryFn: ({ signal }) => api.get("/api/bonus", { signal }),
+  });
+
   useMidnight(me.data?.timezone, () => {
     void queryClient.invalidateQueries({ queryKey: ["time"] });
+    // The bonus that covers the new day.
+    void queryClient.invalidateQueries({ queryKey: ["bonus"] });
     if (selection.span === "Day") notify(NEW_DAY_TEXT, "info");
   });
 
@@ -221,22 +235,20 @@ export function TimePage() {
       : time.data && { start: time.data.start, end: time.data.end };
 
   const editing = order !== null;
+  const signedOut = time.error instanceof SignedOutError;
   // A failed load's error; a signed-out tab's banner says it instead.
-  const failed = time.isError && !(time.error instanceof SignedOutError);
+  const failed = time.isError && !signedOut;
   const error = failed && (
     <MessageBar intent="error">
       <MessageBarBody>{errorMessage(time.error)}</MessageBarBody>
     </MessageBar>
   );
 
-  let body;
-  if (time.isPending) {
-    body = <Spinner label="Loading…" />;
-  } else if (time.data === undefined || time.error instanceof SignedOutError) {
+  /** The cards, given the function that opens a form; the spinner or the error until they load. */
+  const body = (openForm: OpenForm) => {
+    if (time.isPending) return <Spinner label="Loading…" />;
     // Nothing loaded yet, or signed out: the error alone (build 1's page).
-    body = error || null;
-  } else {
-    const { span, start, end } = time.data;
+    if (time.data === undefined || signedOut) return error || null;
     const customers = order ? arrange(time.data.customers, order) : time.data.customers;
     /** Edit order's parts for the card at `index`. */
     const edit = (customer: TimeCustomer, index: number): CardEdit => {
@@ -254,48 +266,37 @@ export function TimePage() {
       };
     };
     // A failed refresh's error above the cards, which stay with FormHost and its open form.
-    body = (
+    return (
       <>
         {error}
-        <FormHost span={span} range={{ start, end }}>
-          {(openForm) => (
-            <>
-              {customers.length === 0 && (
-                <Text className={styles.empty}>{NO_CUSTOMERS_TEXT}</Text>
-              )}
-              <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
-                {customers.map((customer, index) => (
-                  <CustomerCard
-                    key={customer.id}
-                    customer={customer}
-                    showBonus={showBonus}
-                    onOpenForm={openForm}
-                    edit={order ? edit(customer, index) : undefined}
-                  />
-                ))}
-                <button
-                  type="button"
-                  className={mergeClasses(
-                    styles.addCustomer,
-                    editing && styles.addCustomerDisabled,
-                  )}
-                  aria-disabled={editing || undefined}
-                  title={editing ? NOT_WHILE_EDITING : undefined}
-                  onClick={() => {
-                    if (!editing) openForm({ kind: "customer" });
-                  }}
-                >
-                  <Icon name="plus" size={24} />
-                  {ADD_CUSTOMER}
-                </button>
-              </div>
-              <TokenWarning onUpdate={(tracker) => openForm({ kind: "tracker", tracker })} />
-            </>
-          )}
-        </FormHost>
+        {customers.length === 0 && <Text className={styles.empty}>{NO_CUSTOMERS_TEXT}</Text>}
+        <div className={mergeClasses(styles.cards, phone && styles.oneColumn)}>
+          {customers.map((customer, index) => (
+            <CustomerCard
+              key={customer.id}
+              customer={customer}
+              showBonus={showBonus}
+              onOpenForm={openForm}
+              edit={order ? edit(customer, index) : undefined}
+            />
+          ))}
+          <button
+            type="button"
+            className={mergeClasses(styles.addCustomer, editing && styles.addCustomerDisabled)}
+            aria-disabled={editing || undefined}
+            title={editing ? NOT_WHILE_EDITING : undefined}
+            onClick={() => {
+              if (!editing) openForm({ kind: "customer" });
+            }}
+          >
+            <Icon name="plus" size={24} />
+            {ADD_CUSTOMER}
+          </button>
+        </div>
+        <TokenWarning onUpdate={(tracker) => openForm({ kind: "tracker", tracker })} />
       </>
     );
-  }
+  };
 
   return (
     <div className={styles.page}>
@@ -303,24 +304,41 @@ export function TimePage() {
         <Icon name="clock" size={24} className={styles.icon} />
         <h1 className={styles.heading}>Time Tracker</h1>
       </div>
-      <Toolbar
-        span={selection.span}
-        range={range}
-        showBonus={showBonus}
-        onSpan={(span) => setSelection({ span })}
-        onCustom={(custom) => setSelection({ span: "Custom", ...custom })}
-        onBonus={setShowBonus}
-        editing={editing}
-        saving={saveOrder.isPending}
-        orderDisabled={!time.data}
-        onEditOrder={() => time.data && setOrder(orderOf(time.data.customers))}
-        onSaveOrder={() => {
-          if (order && time.data) saveOrder.mutate(orderOf(arrange(time.data.customers, order)));
-        }}
-        onCancelOrder={() => setOrder(null)}
-        phone={phone}
-      />
-      {body}
+      {/* Signed out: a new FormHost, so the open form goes, as the cards do (the banner says why). */}
+      <FormHost
+        key={signedOut ? "signed-out" : "signed-in"}
+        span={time.data?.span}
+        range={time.data && { start: time.data.start, end: time.data.end }}
+      >
+        {(openForm) => (
+          <>
+            <Toolbar
+              span={selection.span}
+              range={range}
+              showBonus={showBonus}
+              onSpan={(span) => setSelection({ span })}
+              onCustom={(custom) => setSelection({ span: "Custom", ...custom })}
+              onBonus={setShowBonus}
+              bonus={bonus.data ? (bonus.data.current?.percent ?? null) : undefined}
+              onOpenBonus={() => {
+                if (!editing) openForm({ kind: "bonus" });
+              }}
+              editing={editing}
+              saving={saveOrder.isPending}
+              orderDisabled={!time.data}
+              onEditOrder={() => time.data && setOrder(orderOf(time.data.customers))}
+              onSaveOrder={() => {
+                if (order && time.data) {
+                  saveOrder.mutate(orderOf(arrange(time.data.customers, order)));
+                }
+              }}
+              onCancelOrder={() => setOrder(null)}
+              phone={phone}
+            />
+            {body(openForm)}
+          </>
+        )}
+      </FormHost>
     </div>
   );
 }

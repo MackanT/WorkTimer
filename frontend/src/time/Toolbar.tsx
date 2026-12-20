@@ -5,9 +5,16 @@
  * picking a date there makes the range Custom. It wraps onto more lines on a
  * narrow window.
  *
+ * Beside the Bonus switch a small button shows the current bonus, "10 %"
+ * ("0 %" without one today), named "Bonus 10 %: change it": it opens the
+ * Bonus drawer (spec next-ui-build-3, ticket 09; decision 42). The two wrap
+ * together.
+ *
  * Edit order (spec next-ui-build-2, ticket 09; decision 35) turns the page's
  * edit mode on: the button becomes "Save order" (amber), with "Cancel"
- * beside it, both disabled while the order is being saved.
+ * beside it, both disabled while the order is being saved. Meanwhile the
+ * bonus button opens nothing and says why, as the cards' menus do (build 2's
+ * C18).
  */
 import {
   Button,
@@ -22,7 +29,7 @@ import { useState } from "react";
 import type { components } from "../api/schema";
 import { Icon } from "../shell/icons";
 import { DateRange } from "./DateRange";
-import { CANCEL_ORDER, EDIT_ORDER, SAVE_ORDER } from "./EditOrder";
+import { CANCEL_ORDER, EDIT_ORDER, NOT_WHILE_EDITING, SAVE_ORDER } from "./EditOrder";
 import type { DayRange } from "./format";
 
 /** The span a view shows; Custom has dates of its own. */
@@ -33,6 +40,15 @@ export type Span = Exclude<ViewSpan, "Custom">;
 
 /** The toolbar's spans, in NiceGUI's order. */
 const SPANS: readonly ViewSpan[] = ["Day", "Week", "Month", "Year", "All-Time", "Custom"];
+
+/** The bonus button's tooltip. */
+export const BONUS_HINT = "Your bonus rate";
+
+/** The bonus button's text: "10 %", "12.5 %" (the API's 2 decimals at most), "%" while not known. */
+function bonusText(percent: number | null | undefined): string {
+  if (percent === undefined) return "%";
+  return `${String(Math.round((percent ?? 0) * 100) / 100)} %`;
+}
 
 const useStyles = makeStyles({
   toolbar: {
@@ -53,6 +69,12 @@ const useStyles = makeStyles({
     height: "24px",
     backgroundColor: tokens.colorNeutralStroke2,
   },
+  // The Bonus switch and its button, kept together when the toolbar wraps.
+  bonus: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+  },
   // At the toolbar's end, on its line's right when it wraps.
   order: {
     display: "flex",
@@ -72,6 +94,10 @@ export interface ToolbarProps {
   /** A custom range: Custom chosen (with the range shown), or dates picked. */
   onCustom: (range: DayRange) => void;
   onBonus: (showBonus: boolean) => void;
+  /** The bonus today in percent; null without one; undefined while not known. */
+  bonus?: number | null;
+  /** The bonus button: opens the Bonus drawer. */
+  onOpenBonus: () => void;
   /** Edit order is on: Save order and Cancel instead of Edit order. */
   editing: boolean;
   /** The order is being saved. */
@@ -92,6 +118,8 @@ export function Toolbar({
   onSpan,
   onCustom,
   onBonus,
+  bonus,
+  onOpenBonus,
   editing,
   saving = false,
   orderDisabled = false,
@@ -131,7 +159,21 @@ export function Toolbar({
       {divider}
       <DateRange range={range} open={datesOpen} onOpenChange={setDatesOpen} onPick={onCustom} />
       {divider}
-      <Switch label="Bonus" checked={showBonus} onChange={(_, data) => onBonus(data.checked)} />
+      <div className={styles.bonus}>
+        <Switch label="Bonus" checked={showBonus} onChange={(_, data) => onBonus(data.checked)} />
+        <Button
+          size="small"
+          className={styles.nowrap}
+          aria-label={
+            bonus === undefined ? "Bonus: change it" : `Bonus ${bonusText(bonus)}: change it`
+          }
+          title={editing ? NOT_WHILE_EDITING : BONUS_HINT}
+          disabledFocusable={editing}
+          onClick={onOpenBonus}
+        >
+          {bonusText(bonus)}
+        </Button>
+      </div>
       <div className={styles.order}>
         {editing ? (
           <>

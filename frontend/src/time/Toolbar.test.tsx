@@ -1,10 +1,11 @@
 import { FluentProvider, tabClassNames } from "@fluentui/react-components";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { theme } from "../theme";
+import { NOT_WHILE_EDITING } from "./EditOrder";
 import type { DayRange } from "./format";
-import { Toolbar, type ToolbarProps, type ViewSpan } from "./Toolbar";
+import { BONUS_HINT, Toolbar, type ToolbarProps, type ViewSpan } from "./Toolbar";
 
 const WEEK: DayRange = { start: "2026-02-23", end: "2026-03-01" };
 
@@ -13,6 +14,7 @@ function renderToolbar(props: Partial<ToolbarProps> = {}) {
     onSpan: vi.fn(),
     onCustom: vi.fn(),
     onBonus: vi.fn(),
+    onOpenBonus: vi.fn(),
     onEditOrder: vi.fn(),
     onSaveOrder: vi.fn(),
     onCancelOrder: vi.fn(),
@@ -23,6 +25,7 @@ function renderToolbar(props: Partial<ToolbarProps> = {}) {
         span="Week"
         range={WEEK}
         showBonus={false}
+        bonus={10}
         editing={false}
         {...handlers}
         {...props}
@@ -107,6 +110,54 @@ describe("the toolbar", () => {
     await userEvent.click(screen.getByRole("switch", { name: "Bonus" }));
 
     expect(handlers.onBonus).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("the bonus button", () => {
+  it("shows the bonus beside the Bonus switch and opens the Bonus drawer", async () => {
+    const handlers = renderToolbar();
+
+    const button = screen.getByRole("button", { name: "Bonus 10 %: change it" });
+    expect(button).toHaveTextContent(/^10 %$/);
+    expect(button).toHaveAttribute("title", BONUS_HINT);
+    // Beside the switch: the two wrap together.
+    expect(screen.getByRole("switch", { name: "Bonus" }).closest("div")?.parentElement).toBe(
+      button.parentElement,
+    );
+    await userEvent.click(button);
+
+    expect(handlers.onOpenBonus).toHaveBeenCalledOnce();
+    expect(handlers.onBonus).not.toHaveBeenCalled();
+  });
+
+  it("shows 0 % without a bonus today, and a part of a percent", () => {
+    renderToolbar({ bonus: null });
+    expect(screen.getByRole("button", { name: "Bonus 0 %: change it" })).toHaveTextContent(
+      /^0 %$/,
+    );
+    cleanup();
+
+    renderToolbar({ bonus: 12.5 });
+    expect(screen.getByRole("button", { name: "Bonus 12.5 %: change it" })).toHaveTextContent(
+      /^12\.5 %$/,
+    );
+  });
+
+  it("shows no number while the bonus is not known", () => {
+    renderToolbar({ bonus: undefined });
+
+    expect(screen.getByRole("button", { name: "Bonus: change it" })).toHaveTextContent(/^%$/);
+  });
+
+  it("opens nothing in Edit order, and says why", async () => {
+    const handlers = renderToolbar({ editing: true });
+
+    const button = screen.getByRole("button", { name: "Bonus 10 %: change it" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("title", NOT_WHILE_EDITING);
+    await userEvent.click(button);
+
+    expect(handlers.onOpenBonus).not.toHaveBeenCalled();
   });
 });
 
