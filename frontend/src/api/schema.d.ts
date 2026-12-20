@@ -156,6 +156,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/{customer_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customer Usage
+         * @description The hours logged on each of the customer's projects in the last 60
+         *     days (running timers up to now), by project key; projects without any
+         *     are left out.
+         */
+        get: operations["customer_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -246,6 +268,30 @@ export interface paths {
          */
         get: operations["me"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Order
+         * @description Save the cards' order and each card's projects' order, all in one
+         *     transaction, and answer the order saved. 404 when a key is not the
+         *     user's, or a project not its customer's: then nothing is saved. With a
+         *     request id, a repeat within 24 hours gets the first answer and saves
+         *     nothing.
+         */
+        put: operations["save_order"];
         post?: never;
         delete?: never;
         options?: never;
@@ -859,6 +905,21 @@ export interface components {
             name: string;
         };
         /**
+         * CustomerUsage
+         * @description What "Sort by use (60 days)" sorts a card's projects by (GET
+         *     /api/customers/{id}/usage): the customer's projects with time logged in
+         *     the last 60 days. A project not listed has none.
+         */
+        CustomerUsage: {
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /** Projects */
+            projects: components["schemas"]["ProjectUsage"][];
+        };
+        /**
          * Customers
          * @description Every customer of the user's, enabled or not, in the user's order
          *     (GET /api/customers): the names the customer form checks as you type.
@@ -1063,6 +1124,22 @@ export interface components {
             name: string;
         };
         /**
+         * ProjectUsage
+         * @description The time logged on one of a customer's projects lately.
+         */
+        ProjectUsage: {
+            /**
+             * Hours
+             * @description Hours logged on it in the last 60 days on the user's calendar, a running timer counted up to now
+             */
+            hours: number;
+            /**
+             * Project Id
+             * @description The project's key
+             */
+            project_id: number;
+        };
+        /**
          * RateChange
          * @description An hourly rate from a day until the next change after it, back-dated or
          *     not: the time entries dated in that span are re-priced at it.
@@ -1233,6 +1310,32 @@ export interface components {
             timers: components["schemas"]["RunningTimer"][];
         };
         /**
+         * SaveOrder
+         * @description Every position of Edit order (PUT /api/order), saved at once: the
+         *     customers in the order their cards show, and each customer's projects in
+         *     the order its card lists them. Every key must be the user's, and each
+         *     project its customer's.
+         */
+        SaveOrder: {
+            /**
+             * Customers
+             * @description The customers' keys in the cards' order, the first card's first
+             */
+            customers: number[];
+            /**
+             * Projects
+             * @description Per customer's key, its projects' keys in the card's order, the top row's first. A customer left out keeps its projects' order
+             */
+            projects?: {
+                [key: string]: number[];
+            };
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
          * SavedCustomer
          * @description A customer an add, an update or an enable saved.
          */
@@ -1254,6 +1357,24 @@ export interface components {
              * @description The change touched the user's tracker connection, which restarts in the background: the notification says so
              */
             tracker_restarts: boolean;
+        };
+        /**
+         * SavedOrder
+         * @description The order Edit order saved.
+         */
+        SavedOrder: {
+            /**
+             * Customers
+             * @description The customers' keys in their saved order
+             */
+            customers: number[];
+            /**
+             * Projects
+             * @description Per customer's key, its projects' keys in their saved order
+             */
+            projects: {
+                [key: string]: number[];
+            };
         };
         /**
          * StartTimer
@@ -2179,6 +2300,56 @@ export interface operations {
             };
         };
     };
+    customer_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerUsage"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     add_entry: {
         parameters: {
             query?: never;
@@ -2381,6 +2552,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_order: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedOrder"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such customer or project, or the project is another customer's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

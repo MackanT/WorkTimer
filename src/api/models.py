@@ -8,7 +8,14 @@ layer's frames to these.
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    NaiveDatetime,
+    StringConstraints,
+    field_validator,
+)
 
 
 class ApiError(BaseModel):
@@ -653,3 +660,68 @@ class DeletedEntry(BaseModel):
 
     id: int = Field(description="The time entry's key")
     project_id: int = Field(description="The project it was logged under")
+
+
+# ── Edit order (GET /api/customers/{id}/usage, PUT /api/order) ──────────────
+
+
+class ProjectUsage(BaseModel):
+    """The time logged on one of a customer's projects lately."""
+
+    project_id: int = Field(description="The project's key")
+    hours: float = Field(
+        description="Hours logged on it in the last 60 days on the user's calendar, a running "
+                    "timer counted up to now")
+
+
+class CustomerUsage(BaseModel):
+    """What "Sort by use (60 days)" sorts a card's projects by (GET
+    /api/customers/{id}/usage): the customer's projects with time logged in
+    the last 60 days. A project not listed has none."""
+
+    customer_id: int = Field(description="The customer's key")
+    projects: list[ProjectUsage]
+
+
+def _each_once(ids: list[int]) -> list[int]:
+    """The keys, refused when one is listed twice."""
+    if len(set(ids)) != len(ids):
+        raise ValueError("Each key once: a key is listed twice")
+    return ids
+
+
+class SaveOrder(BaseModel):
+    """Every position of Edit order (PUT /api/order), saved at once: the
+    customers in the order their cards show, and each customer's projects in
+    the order its card lists them. Every key must be the user's, and each
+    project its customer's."""
+
+    customers: list[int] = Field(
+        description="The customers' keys in the cards' order, the first card's first")
+    projects: dict[int, list[int]] = Field(
+        default_factory=dict,
+        description="Per customer's key, its projects' keys in the card's order, the top row's "
+                    "first. A customer left out keeps its projects' order")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+    @field_validator("customers")
+    @classmethod
+    def _customers_once(cls, customers: list[int]) -> list[int]:
+        return _each_once(customers)
+
+    @field_validator("projects")
+    @classmethod
+    def _projects_once(cls, projects: dict[int, list[int]]) -> dict[int, list[int]]:
+        _each_once([project for ids in projects.values() for project in ids])
+        return projects
+
+
+class SavedOrder(BaseModel):
+    """The order Edit order saved."""
+
+    customers: list[int] = Field(description="The customers' keys in their saved order")
+    projects: dict[int, list[int]] = Field(
+        description="Per customer's key, its projects' keys in their saved order")

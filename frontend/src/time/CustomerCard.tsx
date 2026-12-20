@@ -8,12 +8,25 @@
  * "No projects yet" over its "Add project" (spec next-ui-build-2, ticket 02),
  * which every card has at its bottom and which opens the project form, as the
  * menu's Add project does.
+ *
+ * In Edit order (ticket 09, decision 35; `edit`) the header gets ← / → before
+ * the name, each row ↑ / ↓, and the bottom "Sort by use (60 days)" beside Add
+ * project; on desktop the rows also drag, within this card only
+ * (EditOrder.tsx). A card without projects moves like the rest.
  */
-import { Button, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useId } from "react";
 import type { components } from "../api/schema";
 import type { OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
+import {
+  CardMoves,
+  SortableProjects,
+  SortableRow,
+  SortByUse,
+  type CardEdit,
+  type Step,
+} from "./EditOrder";
 import { customerTotal, formatValue } from "./format";
 import { ADD_PROJECT, CustomerMenu } from "./menus";
 import { ProjectRow } from "./ProjectRow";
@@ -21,6 +34,7 @@ import { ProjectRow } from "./ProjectRow";
 export const NO_PROJECTS_TEXT = "No projects yet";
 
 export type TimeCustomer = components["schemas"]["TimeCustomer"];
+type TimeProject = components["schemas"]["TimeProject"];
 
 const useStyles = makeStyles({
   card: {
@@ -71,6 +85,14 @@ const useStyles = makeStyles({
     alignItems: "flex-start",
     padding: "2px 6px 4px",
   },
+  buttons: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "2px 4px",
+  },
+  // Edit order: the arrows sit at the header's start, so its padding there is the arrows' own.
+  editHeader: { paddingLeft: "4px" },
   none: {
     padding: "8px 10px 2px",
     fontSize: tokens.fontSizeBase200,
@@ -88,15 +110,50 @@ export interface CustomerCardProps {
   showBonus: boolean;
   /** Opens a form (the page's FormHost): the menus and "Add project" use it. */
   onOpenForm: OpenForm;
+  /** Edit order: the card's arrows, its rows' and its sort. */
+  edit?: CardEdit;
 }
 
-export function CustomerCard({ customer, showBonus, onOpenForm }: CustomerCardProps) {
+export function CustomerCard({ customer, showBonus, onOpenForm, edit }: CustomerCardProps) {
   const styles = useStyles();
   const nameId = useId();
   const total = formatValue(customerTotal(customer.projects), showBonus, customer.currency);
+  const { projects } = customer;
+
+  const row = (project: TimeProject, index: number) => {
+    const props = {
+      customer,
+      project,
+      showBonus,
+      onOpenForm,
+      edit: edit && {
+        first: index === 0,
+        last: index === projects.length - 1,
+        onMove: (step: Step) => edit.onMoveProject(index, step),
+        busy: edit.busy,
+      },
+    };
+    if (!edit?.drag) return <ProjectRow key={project.id} {...props} />;
+    return (
+      <SortableRow key={project.id} id={project.id}>
+        {(drag) => <ProjectRow {...props} drag={drag} />}
+      </SortableRow>
+    );
+  };
+  const rows = <ul className={styles.rows}>{projects.map(row)}</ul>;
+
   return (
     <section className={styles.card} aria-labelledby={nameId}>
-      <div className={styles.header}>
+      <div className={mergeClasses(styles.header, edit && styles.editHeader)}>
+        {edit && (
+          <CardMoves
+            name={customer.name}
+            first={edit.first}
+            last={edit.last}
+            disabled={edit.busy}
+            onMove={edit.onMove}
+          />
+        )}
         {customer.color && (
           <span
             className={styles.dot}
@@ -111,30 +168,28 @@ export function CustomerCard({ customer, showBonus, onOpenForm }: CustomerCardPr
         <span className={styles.total}>{total}</span>
         <CustomerMenu customer={customer} onOpenForm={onOpenForm} />
       </div>
-      {customer.projects.length > 0 && (
-        <ul className={styles.rows}>
-          {customer.projects.map((project) => (
-            <ProjectRow
-              key={project.id}
-              customer={customer}
-              project={project}
-              showBonus={showBonus}
-              onOpenForm={onOpenForm}
-            />
-          ))}
-        </ul>
-      )}
+      {projects.length > 0 &&
+        (edit?.drag ? (
+          <SortableProjects projects={projects} onDrop={edit.onDropProject}>
+            {rows}
+          </SortableProjects>
+        ) : (
+          rows
+        ))}
       <div className={styles.bottom}>
-        {customer.projects.length === 0 && <div className={styles.none}>{NO_PROJECTS_TEXT}</div>}
-        <Button
-          appearance="subtle"
-          size="small"
-          className={styles.add}
-          icon={<Icon name="plus" size={16} />}
-          onClick={() => onOpenForm({ kind: "project", customer })}
-        >
-          {ADD_PROJECT}
-        </Button>
+        {projects.length === 0 && <div className={styles.none}>{NO_PROJECTS_TEXT}</div>}
+        <div className={styles.buttons}>
+          <Button
+            appearance="subtle"
+            size="small"
+            className={styles.add}
+            icon={<Icon name="plus" size={16} />}
+            onClick={() => onOpenForm({ kind: "project", customer })}
+          >
+            {ADD_PROJECT}
+          </Button>
+          {edit && <SortByUse customer={customer} disabled={edit.busy} onSort={edit.onSort} />}
+        </div>
       </div>
     </section>
   );

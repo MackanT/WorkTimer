@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -19,6 +19,8 @@ interface Api {
   zone?: string;
   /** Whether a timer runs on Acme's Build. */
   running?: boolean;
+  /** PUT /api/order fails with a 500. */
+  orderFails?: boolean;
 }
 
 function json(body: unknown): Response {
@@ -31,11 +33,24 @@ interface Disabled {
   customers: Set<number>;
 }
 
+/** The order PUT /api/order saved last. */
+interface SavedOrder {
+  customers: number[];
+  projects: Record<string, number[]>;
+}
+
+/** `items` in the order of `ids` (those not there last). */
+function sorted<T extends { id: number }>(items: T[], ids: number[] | undefined): T[] {
+  if (!ids) return items;
+  const place = (item: T) => (ids.includes(item.id) ? ids.indexOf(item.id) : ids.length);
+  return [...items].sort((a, b) => place(a) - place(b));
+}
+
 /**
  * /api/time's answer to `url`: its span's range, or the dates asked for;
- * without what was disabled.
+ * without what was disabled, in the order saved.
  */
-function timeView(url: URL, running: boolean, disabled: Disabled) {
+function timeView(url: URL, running: boolean, disabled: Disabled, saved: SavedOrder | null) {
   const span = url.searchParams.get("span");
   const [start, end] = span
     ? RANGES[span]
@@ -48,6 +63,7 @@ function timeView(url: URL, running: boolean, disabled: Disabled) {
       projects: [
         { id: 11, name: "Build", hours: 2.5, bonus: 1000, running },
         { id: 12, name: "Support", hours: 1.25, bonus: 250, running: false },
+        { id: 13, name: "Docs", hours: 0, bonus: 0, running: false },
       ],
     },
     { id: 2, name: "Globex", currency: "EUR", projects: [] },
@@ -56,19 +72,36 @@ function timeView(url: URL, running: boolean, disabled: Disabled) {
     span: span ?? "Custom",
     start,
     end,
-    customers: customers
+    customers: sorted(customers, saved?.customers)
       .filter((customer) => !disabled.customers.has(customer.id))
       .map((customer) => ({
         ...customer,
-        projects: customer.projects.filter((project) => !disabled.projects.has(project.id)),
+        projects: sorted(customer.projects, saved?.projects[customer.id]).filter(
+          (project) => !disabled.projects.has(project.id),
+        ),
       })),
   };
 }
 
-function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
+/** What the mock API was sent to PUT /api/order, in turn. */
+const savedOrders: unknown[] = [];
+
+function mockApi({ zone = "Europe/Stockholm", running = false, orderFails = false }: Api = {}) {
   const disabled: Disabled = { projects: new Set(), customers: new Set() };
+  let saved: SavedOrder | null = null;
+  savedOrders.length = 0;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/order" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      savedOrders.push(body);
+      if (orderFails) return new Response("Internal Server Error", { status: 500 });
+      saved = { customers: body.customers, projects: body.projects };
+      return json(saved);
+    }
+    if (url.pathname === "/api/customers/1/usage") {
+      return json({ customer_id: 1, projects: [{ project_id: 12, hours: 3 }] });
+    }
     const disabling = url.pathname.match(/^\/api\/(projects|customers)\/(\d+)\/disable$/);
     if (disabling && init?.method === "POST") {
       disabled[disabling[1] as keyof Disabled].add(Number(disabling[2]));
@@ -83,7 +116,7 @@ function mockApi({ zone = "Europe/Stockholm", running = false }: Api = {}) {
         version: "6.5.0",
       });
     }
-    if (url.pathname === "/api/time") return json(timeView(url, running, disabled));
+    if (url.pathname === "/api/time") return json(timeView(url, running, disabled, saved));
     if (url.pathname === "/api/projects" && init?.method === "POST") {
       return new Response(JSON.stringify({ id: 99, enabled_again: false }), {
         status: 201,
@@ -130,6 +163,7 @@ function rangeButton() {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("the Time Tracker", () => {
@@ -369,5 +403,175 @@ describe("disabling", () => {
     expect(dialog).toHaveTextContent("Build's timer is running");
     const buttons = within(dialog).getAllByRole("button", { hidden: true });
     expect(buttons.map((button) => button.textContent)).toEqual(["Close"]);
+  });
+});
+
+describe("Edit order", () => {
+  /** The cards' names, in the page's order. */
+  function cardNames(): string[] {
+    return screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent ?? "");
+  }
+
+  /** A card's projects, top row first (each row's box is named after its project). */
+  function rowNames(name: string): string[] {
+    return within(card(name))
+      .getAllByRole("checkbox")
+      .map((box) => (box.getAttribute("aria-label") ?? "").replace(/^.*?: /, ""));
+  }
+
+  function button(name: string) {
+    return screen.getByRole("button", { name });
+  }
+
+  async function startEditing(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(button("Edit order"));
+    await screen.findByRole("button", { name: "Save order" });
+  }
+
+  it("moves cards with ← / → and projects with ↑ / ↓, each disabled at its end", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+
+    expect(button("Move Acme left")).toBeDisabled();
+    expect(button("Move Globex right")).toBeDisabled();
+    expect(button("Move Build up")).toBeDisabled();
+    expect(button("Move Docs down")).toBeDisabled();
+
+    await user.click(button("Move Acme right"));
+    await user.click(button("Move Docs up"));
+    await user.click(button("Move Docs up"));
+
+    expect(cardNames()).toEqual(["Globex", "Acme"]);
+    expect(rowNames("Acme")).toEqual(["Docs", "Build", "Support"]);
+    expect(button("Move Globex left")).toBeDisabled();
+    expect(button("Move Acme right")).toBeDisabled();
+    expect(savedOrders).toEqual([]); // nothing saved until Save order
+  });
+
+  it("saves every position with Save order, says so and keeps the order", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    await user.click(button("Move Globex left"));
+    await user.click(button("Move Support up"));
+
+    await user.click(button("Save order"));
+
+    expect(await screen.findByText("Order saved")).toBeInTheDocument();
+    expect(savedOrders).toEqual([
+      {
+        customers: [2, 1],
+        projects: { "1": [12, 11, 13], "2": [] },
+        request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      },
+    ]);
+    await waitFor(() => expect(button("Edit order")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Move Acme left" })).not.toBeInTheDocument();
+    expect(cardNames()).toEqual(["Globex", "Acme"]);
+    expect(rowNames("Acme")).toEqual(["Support", "Build", "Docs"]);
+    const puts = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(puts.map(([input]) => String(input))).toEqual(["/api/order"]);
+  });
+
+  it("sorts a card's projects by use: most used first, the unused keep their order", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+
+    await user.click(within(card("Acme")).getByRole("button", { name: "Sort by use (60 days)" }));
+
+    await waitFor(() => expect(rowNames("Acme")).toEqual(["Support", "Build", "Docs"]));
+    expect(await screen.findByText("Sorted by use: Save order keeps it")).toBeInTheDocument();
+    expect(savedOrders).toEqual([]);
+  });
+
+  it("throws the changes away on Cancel", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    await user.click(button("Move Acme right"));
+    await user.click(button("Move Build down"));
+
+    await user.click(button("Cancel"));
+
+    expect(button("Edit order")).toBeInTheDocument();
+    expect(cardNames()).toEqual(["Acme", "Globex"]);
+    expect(rowNames("Acme")).toEqual(["Build", "Support", "Docs"]);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  });
+
+  it("starts no timer meanwhile, and a running one stays ticked", async () => {
+    const fetchMock = mockApi({ running: true });
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+
+    const support = within(card("Acme")).getByRole("checkbox", { name: "Start timer: Support" });
+    const build = within(card("Acme")).getByRole("checkbox", { name: "Timer running: Build" });
+    await user.click(support);
+    await user.click(build);
+
+    expect(support).not.toBeChecked();
+    expect(build).toBeChecked();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(anyOverlay()).toBeNull(); // no stop dialog either
+  });
+
+  it("shows a failed save's error and stays in edit mode with the order", async () => {
+    mockApi({ orderFails: true });
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    await user.click(button("Move Acme right"));
+
+    await user.click(button("Save order"));
+
+    expect(
+      await screen.findByText("WorkTimer had a problem (HTTP 500): try again"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(button("Save order")).toBeEnabled());
+    expect(cardNames()).toEqual(["Globex", "Acme"]);
+    expect(screen.queryByText("Order saved")).not.toBeInTheDocument();
+  });
+
+  it("gives the rows grips to drag on desktop, and the arrows only at phone width", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    expect(within(card("Acme")).getAllByRole("button", { name: /^Drag / })).toHaveLength(3);
+    cleanup();
+
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    await renderPage();
+    await startEditing(user);
+
+    expect(within(card("Acme")).queryByRole("button", { name: /^Drag / })).toBeNull();
+    expect(button("Move Build down")).toBeEnabled();
+  });
+
+  it("is discarded when the page is left while editing", async () => {
+    const fetchMock = mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await startEditing(user);
+    await user.click(button("Move Acme right"));
+    cleanup(); // left: another page, or the tab closed
+
+    await renderPage();
+
+    expect(button("Edit order")).toBeInTheDocument();
+    expect(cardNames()).toEqual(["Acme", "Globex"]);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
   });
 });

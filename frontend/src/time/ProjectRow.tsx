@@ -14,6 +14,11 @@
  * box stays ticked.
  *
  * At its end the row's ⋮ menu (menus.tsx, spec next-ui-build-2 C10).
+ *
+ * In Edit order (ticket 09, decision 35) the box starts no timer and stops
+ * none (a running one stays ticked and keeps running), ↑ / ↓ before the menu
+ * move the row within its card, and on desktop the row drags (EditOrder.tsx's
+ * SortableRow hands it `drag`), its grip at its start.
  */
 import { Checkbox, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,6 +35,7 @@ import {
   useStartTimer,
   type RunningTimer,
 } from "../timers/useTimers";
+import { DragHandle, ProjectMoves, type RowDrag, type RowEdit } from "./EditOrder";
 import { formatValue } from "./format";
 import { ProjectMenu } from "./menus";
 
@@ -68,6 +74,11 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground1,
   },
   zero: { color: tokens.colorNeutralForeground3 },
+  dragging: {
+    backgroundColor: tokens.colorNeutralBackground1Hover,
+    borderRadius: tokens.borderRadiusMedium,
+    boxShadow: tokens.shadow8,
+  },
 });
 
 export interface ProjectRowProps {
@@ -77,9 +88,20 @@ export interface ProjectRowProps {
   showBonus: boolean;
   /** Opens a form (the page's FormHost): the row's menu uses it. */
   onOpenForm: OpenForm;
+  /** Edit order: the row's arrows; its box starts no timer meanwhile. */
+  edit?: RowEdit;
+  /** Edit order on desktop: the row drags (SortableRow's parts). */
+  drag?: RowDrag;
 }
 
-export function ProjectRow({ customer, project, showBonus, onOpenForm }: ProjectRowProps) {
+export function ProjectRow({
+  customer,
+  project,
+  showBonus,
+  onOpenForm,
+  edit,
+  drag,
+}: ProjectRowProps) {
   const styles = useStyles();
   const queryClient = useQueryClient();
   const timer = useProjectTimer(project.id);
@@ -114,8 +136,9 @@ export function ProjectRow({ customer, project, showBonus, onOpenForm }: Project
   };
 
   const onChange = (checked: boolean) => {
-    // One start per click (a click while it is on its way), one lookup per untick.
-    if (start.isPending || finding) return;
+    // One start per click (a click while it is on its way), one lookup per untick;
+    // none in Edit order.
+    if (edit || start.isPending || finding) return;
     if (checked) {
       if (!running) start.mutate(project.id);
     } else if (timer) {
@@ -127,9 +150,16 @@ export function ProjectRow({ customer, project, showBonus, onOpenForm }: Project
   };
 
   return (
-    <li className={styles.row}>
+    <li
+      ref={drag?.ref}
+      style={drag?.style}
+      onPointerDown={drag?.onPointerDown}
+      className={mergeClasses(styles.row, drag?.dragging && styles.dragging)}
+    >
+      {drag && <DragHandle name={project.name} drag={drag} />}
       <Checkbox
         checked={running || start.isPending}
+        disabled={edit !== undefined}
         onChange={(_, data) => onChange(data.checked === true)}
         aria-label={running ? `Timer running: ${project.name}` : `Start timer: ${project.name}`}
       />
@@ -144,6 +174,15 @@ export function ProjectRow({ customer, project, showBonus, onOpenForm }: Project
       <span className={mergeClasses(styles.value, zero && styles.zero)}>
         {formatValue(project, showBonus, customer.currency)}
       </span>
+      {edit && (
+        <ProjectMoves
+          name={project.name}
+          first={edit.first}
+          last={edit.last}
+          disabled={edit.busy}
+          onMove={edit.onMove}
+        />
+      )}
       <ProjectMenu customer={customer} project={project} onOpenForm={onOpenForm} />
       {stopping && (
         <StopDialog key={stopping.id} timer={stopping} onClose={() => setStopping(null)} />

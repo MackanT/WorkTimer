@@ -490,6 +490,29 @@
         "title": "CustomerSummary",
         "type": "object"
       },
+      "CustomerUsage": {
+        "description": "What \"Sort by use (60 days)\" sorts a card's projects by (GET\n/api/customers/{id}/usage): the customer's projects with time logged in\nthe last 60 days. A project not listed has none.",
+        "properties": {
+          "customer_id": {
+            "description": "The customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectUsage"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customer_id",
+          "projects"
+        ],
+        "title": "CustomerUsage",
+        "type": "object"
+      },
       "Customers": {
         "description": "Every customer of the user's, enabled or not, in the user's order\n(GET /api/customers): the names the customer form checks as you type.",
         "properties": {
@@ -822,6 +845,27 @@
         "title": "ProjectOption",
         "type": "object"
       },
+      "ProjectUsage": {
+        "description": "The time logged on one of a customer's projects lately.",
+        "properties": {
+          "hours": {
+            "description": "Hours logged on it in the last 60 days on the user's calendar, a running timer counted up to now",
+            "title": "Hours",
+            "type": "number"
+          },
+          "project_id": {
+            "description": "The project's key",
+            "title": "Project Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "hours"
+        ],
+        "title": "ProjectUsage",
+        "type": "object"
+      },
       "RateChange": {
         "description": "An hourly rate from a day until the next change after it, back-dated or\nnot: the time entries dated in that span are re-priced at it.",
         "properties": {
@@ -1089,6 +1133,49 @@
         "title": "RunningTimers",
         "type": "object"
       },
+      "SaveOrder": {
+        "description": "Every position of Edit order (PUT /api/order), saved at once: the\ncustomers in the order their cards show, and each customer's projects in\nthe order its card lists them. Every key must be the user's, and each\nproject its customer's.",
+        "properties": {
+          "customers": {
+            "description": "The customers' keys in the cards' order, the first card's first",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "projects": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "description": "Per customer's key, its projects' keys in the card's order, the top row's first. A customer left out keeps its projects' order",
+            "title": "Projects",
+            "type": "object"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "customers"
+        ],
+        "title": "SaveOrder",
+        "type": "object"
+      },
       "SavedCustomer": {
         "description": "A customer an add, an update or an enable saved.",
         "properties": {
@@ -1119,6 +1206,36 @@
           "tracker_restarts"
         ],
         "title": "SavedCustomer",
+        "type": "object"
+      },
+      "SavedOrder": {
+        "description": "The order Edit order saved.",
+        "properties": {
+          "customers": {
+            "description": "The customers' keys in their saved order",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "projects": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "description": "Per customer's key, its projects' keys in their saved order",
+            "title": "Projects",
+            "type": "object"
+          }
+        },
+        "required": [
+          "customers",
+          "projects"
+        ],
+        "title": "SavedOrder",
         "type": "object"
       },
       "StartTimer": {
@@ -2566,6 +2683,71 @@
         ]
       }
     },
+    "/api/customers/{customer_id}/usage": {
+      "get": {
+        "description": "The hours logged on each of the customer's projects in the last 60\ndays (running timers up to now), by project key; projects without any\nare left out.",
+        "operationId": "customer_usage",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Customer Usage",
+        "tags": [
+          "order"
+        ]
+      }
+    },
     "/api/entries": {
       "post": {
         "description": "Add a finished entry to the project, from start to end on the user's\nclock, with the comment, and answer it. 422 {\"detail\": \"The end is\nbefore the start\"} for an end before the start. With work_item_id the\nentry is for that work item; with store_to_tracker too, the comment is\nposted to it and `tracker` says what the tracker answered (\"Tracker not\nconnected yet\" while the user's tracker has not connected: the add never\nstarts it). With a request id, a repeat within 24 hours gets the first\nanswer and adds nothing.",
@@ -2827,6 +3009,68 @@
         "summary": "Me",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/order": {
+      "put": {
+        "description": "Save the cards' order and each card's projects' order, all in one\ntransaction, and answer the order saved. 404 when a key is not the\nuser's, or a project not its customer's: then nothing is saved. With a\nrequest id, a repeat within 24 hours gets the first answer and saves\nnothing.",
+        "operationId": "save_order",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedOrder"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such customer or project, or the project is another customer's"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Order",
+        "tags": [
+          "order"
         ]
       }
     },

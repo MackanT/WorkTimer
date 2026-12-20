@@ -9,10 +9,24 @@ import { Toolbar, type ToolbarProps, type ViewSpan } from "./Toolbar";
 const WEEK: DayRange = { start: "2026-02-23", end: "2026-03-01" };
 
 function renderToolbar(props: Partial<ToolbarProps> = {}) {
-  const handlers = { onSpan: vi.fn(), onCustom: vi.fn(), onBonus: vi.fn() };
+  const handlers = {
+    onSpan: vi.fn(),
+    onCustom: vi.fn(),
+    onBonus: vi.fn(),
+    onEditOrder: vi.fn(),
+    onSaveOrder: vi.fn(),
+    onCancelOrder: vi.fn(),
+  };
   render(
     <FluentProvider theme={theme}>
-      <Toolbar span="Week" range={WEEK} showBonus={false} {...handlers} {...props} />
+      <Toolbar
+        span="Week"
+        range={WEEK}
+        showBonus={false}
+        editing={false}
+        {...handlers}
+        {...props}
+      />
     </FluentProvider>,
   );
   return handlers;
@@ -93,5 +107,45 @@ describe("the toolbar", () => {
     await userEvent.click(screen.getByRole("switch", { name: "Bonus" }));
 
     expect(handlers.onBonus).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("Edit order in the toolbar", () => {
+  it("turns edit mode on", async () => {
+    const handlers = renderToolbar();
+
+    await userEvent.click(screen.getByRole("button", { name: "Edit order" }));
+
+    expect(handlers.onEditOrder).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Save order" })).not.toBeInTheDocument();
+  });
+
+  it("is disabled while there is nothing to order", () => {
+    renderToolbar({ orderDisabled: true });
+
+    expect(screen.getByRole("button", { name: "Edit order" })).toBeDisabled();
+  });
+
+  it("offers Save order, the primary button, with Cancel beside it while editing", async () => {
+    const handlers = renderToolbar({ editing: true });
+
+    expect(screen.queryByRole("button", { name: "Edit order" })).not.toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save order" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(save.className).not.toBe(cancel.className); // amber, the other plain
+    expect(cancel.nextElementSibling).toBe(save);
+
+    await userEvent.click(save);
+    await userEvent.click(cancel);
+
+    expect(handlers.onSaveOrder).toHaveBeenCalledOnce();
+    expect(handlers.onCancelOrder).toHaveBeenCalledOnce();
+  });
+
+  it("disables both while the order is being saved", () => {
+    renderToolbar({ editing: true, saving: true });
+
+    expect(screen.getByRole("button", { name: "Save order" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   });
 });
