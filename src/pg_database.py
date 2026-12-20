@@ -292,12 +292,15 @@ class TimerConflict(ValueError):
 
 class InvalidStop(ValueError):
     """stop_timer refused the stop's values: a stop before the timer's start,
-    or a move to a project that is not another of the same customer's."""
+    or a move to a project that is not another of the same customer's.
+    NiceGUI's insert_time_row refuses a stop before the start with it too
+    (decision 46)."""
 
 
 class InvalidEntry(ValueError):
     """add_time_entry or edit_finished_entry refused the entry's times: an
-    end before its start."""
+    end before its start. NiceGUI's insert_manual_time_row and
+    update_time_entry refuse one with it too (decision 46)."""
 
 
 class EntryConflict(ValueError):
@@ -702,22 +705,32 @@ class PgDatabase:
         comment: str = None, new_project_id: int = None, end_time: str = None,
     ):
         """Toggle the project's timer: start one at now, or stop the running
-        one — optionally at `end_time`, and re-assigned to `new_project_id`."""
+        one — optionally at `end_time`, and re-assigned to `new_project_id`.
+        A typed `end_time` (local) is read after the timer's start
+        (clock.end_instant: in the autumn's repeated hour, the second pass
+        when the first is before the start, decision 45); a stop now is now's
+        own moment (clock.now_in keeps its fold). InvalidStop(STOP_BEFORE_START)
+        for a stop before the start, and nothing is written (decision 46)."""
         with self._tx() as conn:
             tz = self._timezone(conn)
             now = clock.now_in(tz).replace(microsecond=0)
-            running = self._one(
-                conn,
-                "select key_time_entry from time_entries "
+            running = conn.execute(
+                "select key_time_entry, started_at from time_entries "
                 "where fk_project = %s and ended_at is null and deleted_at is null "
                 "order by key_time_entry desc limit 1",
                 (project_id,),
-            )
+            ).fetchone()
             if running is None:
                 self._start(conn, project_id, now, tz)
                 self.log_engine.info(f"Starting timer for project {project_id}")
                 return
-            ended = (_parse_local(end_time) if end_time else now).replace(tzinfo=tz)
+            running, started = running
+            # Only a typed time needs the rule: `now` is naive but keeps its
+            # fold (the second pass of the autumn hour), which end_instant drops.
+            ended = (clock.end_instant(_parse_local(end_time), tz, started) if end_time
+                     else now.replace(tzinfo=tz))
+            if ended < started:
+                raise InvalidStop(STOP_BEFORE_START)
             moving = new_project_id is not None and int(new_project_id) != int(project_id)
             changes = {"comment": comment, "bk_work_item": _work_item(git_id)}
             if moving:
@@ -779,21 +792,28 @@ class PgDatabase:
 
     def stop_timer(self, project_id: int, ended_at: datetime | None = None,
                    comment: str | None = None, new_project_id: int | None = None,
-                   git_id: int | None = None) -> StoppedEntryRow:
-        """Stop the project's running timer at now, or at `ended_at` (an
-        aware instant: the stop dialog's time, or the device's time of a
-        replayed stop), with `comment`, and logged under `new_project_id`
-        when that is given: another project of the same customer, whose wage
-        is the customer's, so the entry's snapshots hold. With `git_id` (the
-        work item, as insert_time_row's) the entry is for that work item,
-        stored in the same transaction as the stop; without it the entry's
-        work item stays as it is. Stops only, never starts, unlike the
-        toggling insert_time_row: LookupError when the user has no such
-        project, TimerConflict when no timer runs on it, InvalidStop for a
-        stop before the timer's start or a move to any other project. The
-        running entry is locked first, so two stops at once end it once."""
+                   git_id: int | None = None, end_time: datetime | None = None
+                   ) -> StoppedEntryRow:
+        """Stop the project's running timer at now, at `ended_at` (an aware
+        instant: the device's time of a replayed stop) or at `end_time` (the
+        stop dialog's time, naive on the user's clock, which wins over
+        `ended_at`: read after the timer's start by clock.end_instant, so in
+        the autumn's repeated hour it is the second pass when the first is
+        before the start, decision 45), with `comment`, and logged under
+        `new_project_id` when that is given: another project of the same
+        customer, whose wage is the customer's, so the entry's snapshots
+        hold. With `git_id` (the work item, as insert_time_row's) the entry is
+        for that work item, stored in the same transaction as the stop;
+        without it the entry's work item stays as it is. Stops only, never
+        starts, unlike the toggling insert_time_row: LookupError when the
+        user has no such project, TimerConflict when no timer runs on it,
+        InvalidStop for a stop before the timer's start or a move to any
+        other project. The running entry is locked first, so two stops at
+        once end it once."""
         if ended_at is not None and ended_at.tzinfo is None:
             raise ValueError("ended_at must be timezone-aware")
+        if end_time is not None and end_time.tzinfo is not None:
+            raise ValueError("end_time is a naive time on the user's clock")
         with self._tx() as conn:
             found = conn.execute(
                 "select project_name, fk_customer from projects where key_project = %s",
@@ -814,6 +834,8 @@ class PgDatabase:
                 raise TimerConflict(f"No timer is running on {name}")
             key, started = running
             tz = self._timezone(conn)
+            if end_time is not None:
+                ended_at = clock.end_instant(end_time, tz, started)
             ended = (ended_at or clock.now_utc()).astimezone(tz).replace(microsecond=0)
             if ended < started:
                 raise InvalidStop(STOP_BEFORE_START)
@@ -845,11 +867,20 @@ class PgDatabase:
         self, customer_id: int, project_id: int, start_time: str, end_time: str,
         git_id: int = None, comment: str = None,
     ):
-        """A complete entry with explicit (local) start and end."""
+        """A complete entry with explicit (local) start and end. The end is
+        read after the start (clock.end_instant: in the autumn's repeated
+        hour, the second pass when the first is before the start, decision
+        45). InvalidEntry(END_BEFORE_START) for an end before the start, and
+        nothing is written (decision 46)."""
         with self._tx() as conn:
             tz = self._timezone(conn)
-            key = self._start(conn, project_id, _parse_local(start_time), tz, git_id, comment)
-            self._stop(conn, key, _parse_local(end_time).replace(tzinfo=tz))
+            start = _parse_local(start_time)
+            started = start.replace(tzinfo=tz)
+            ended = clock.end_instant(_parse_local(end_time), tz, started)
+            if ended < started:
+                raise InvalidEntry(END_BEFORE_START)
+            key = self._start(conn, project_id, start, tz, git_id, comment)
+            self._stop(conn, key, ended)
 
     def add_time_entry(self, project_id: int, start: datetime, end: datetime,
                        comment: str | None = None, git_id: int | None = None) -> TimeEntryRow:
@@ -860,10 +891,11 @@ class PgDatabase:
         naive times on the user's clock (C4), read in their zone. The entry
         belongs to the start's date and takes that day's wage and bonus, also
         when it ends on a later day, as insert_manual_time_row's; with
-        `comment` (empty: none) and for the work item `git_id`. No overlap
-        check (parity). InvalidEntry for an end before the start;
-        LookupError when the user has no such project, or it or its customer
-        is disabled."""
+        `comment` (empty: none) and for the work item `git_id`. The end is
+        read after the start as insert_manual_time_row reads it (decision
+        45). No overlap check (parity). InvalidEntry for an end before the
+        start; LookupError when the user has no such project, or it or its
+        customer is disabled."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
@@ -876,10 +908,13 @@ class PgDatabase:
             if not enabled:  # None: not the user's; False: it or its customer is disabled
                 raise LookupError(f"No project {project_id}")
             tz = self._timezone(conn)
-            ended = end.replace(tzinfo=tz)
-            # As instants, between which the duration counts: on the night the
-            # clocks go forward, 02:30 (an hour that is skipped) lies after 03:10.
-            if ended.timestamp() < start.replace(tzinfo=tz).timestamp():
+            started = start.replace(tzinfo=tz)
+            # In the autumn's repeated hour, the second pass when the first is
+            # before the start (decision 45). Compared as instants, between
+            # which the duration counts: on the night the clocks go forward,
+            # 02:30 (an hour that is skipped) lies after 03:10.
+            ended = clock.end_instant(end, tz, started)
+            if ended < started:
                 raise InvalidEntry(END_BEFORE_START)
             key = self._start(conn, int(project_id), start, tz, git_id, comment or None)
             self._stop(conn, key, ended)
@@ -948,18 +983,15 @@ class PgDatabase:
         in their zone. Its project and work item stay; it is re-priced as
         _edit_time_entry re-prices: from the new times at its own wage and
         bonus, or at the new day's when the start moves to another day, which
-        the entry then belongs to. InvalidEntry for an end before the start;
-        EntryConflict for a running timer's entry; LookupError when the user
-        has no such entry."""
+        the entry then belongs to. The end is read after the start as
+        add_time_entry reads it (decision 45). InvalidEntry for an end before
+        the start (from _edit_time_entry); EntryConflict for a running timer's
+        entry; LookupError when the user has no such entry."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
             key = self._lock_finished_entry(conn, time_id)
-            tz = self._timezone(conn)
-            # As instants, as add_time_entry compares them (a clock change's hours).
-            if end.replace(tzinfo=tz).timestamp() < start.replace(tzinfo=tz).timestamp():
-                raise InvalidEntry(END_BEFORE_START)
             self._edit_time_entry(conn, key, start_time=f"{start:%Y-%m-%d %H:%M:%S}",
                                   end_time=f"{end:%Y-%m-%d %H:%M:%S}", comment=comment or "")
             self.log_engine.info(f"Edited time entry {key}")
@@ -1002,7 +1034,9 @@ class PgDatabase:
         self, time_id: int, start_time: str = None, end_time: str = None,
         comment: str = None, git_id: int = None,
     ) -> None:
-        """Edit only the given fields; the cost follows the new times."""
+        """Edit only the given fields; the cost follows the new times.
+        InvalidEntry(END_BEFORE_START) for an end before the start, and
+        nothing is written (decision 46)."""
         with self._tx() as conn:
             self._edit_time_entry(conn, int(time_id), start_time, end_time, comment, git_id)
 
@@ -1010,7 +1044,11 @@ class PgDatabase:
                          comment=None, git_id=None, project: int = None) -> None:
         """The edit half of the write path ("Manage entries" and the query
         editor's row edit). Snapshots stay unless the entry moves to another
-        day; a completed entry is re-priced from its (new) times."""
+        day; a completed entry is re-priced from its (new) times. A new end is
+        read after the entry's (new) start (clock.end_instant: in the
+        autumn's repeated hour, the second pass when the first is before the
+        start, decision 45); InvalidEntry(END_BEFORE_START) when the entry
+        would end before it starts, before anything is written."""
         row = conn.execute(
             "select fk_project, started_at, ended_at, fk_date, wage_snapshot, bonus_pct_snapshot "
             "from time_entries where key_time_entry = %s and deleted_at is null", (key,)).fetchone()
@@ -1033,11 +1071,13 @@ class PgDatabase:
                 wage, bonus = self._snapshots(conn, key_project, start.date())
                 changes.update(wage_snapshot=wage, bonus_pct_snapshot=bonus)
         if end_time is not None:
-            ended = _parse_local(end_time).replace(tzinfo=tz)
+            ended = clock.end_instant(_parse_local(end_time), tz, started)
             changes["ended_at"] = ended
         if not changes:
             return
         if ended is not None:  # re-priced in the same statement: no half-edited row
+            if ended < started:
+                raise InvalidEntry(END_BEFORE_START)
             hours, cost, user_bonus = _money(started, ended, wage or 0, bonus or 0)
             changes.update(duration_hours=hours, cost=cost, user_bonus=user_bonus)
         assignments = ", ".join(f"{c} = %({c})s" for c in changes)

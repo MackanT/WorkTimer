@@ -3,8 +3,9 @@
  * next-ui-build-2 C4): calendar time on the clock of the user's zone (an IANA
  * name, from /api/me), never this browser's own. One copy for the forms and
  * the stop dialog (ticket 07): the day and time at an instant there, the
- * instant a day and a time there stand for, as the server reads them, today
- * there, and how far ahead of now a time may be.
+ * instant a day and a time there stand for, as the server reads them (an end
+ * time read after its start, build 3's decision 45), today there, and how far
+ * ahead of now a time may be.
  */
 
 export const MINUTE_MS = 60_000;
@@ -96,6 +97,23 @@ export function instantOf(wall: WallClock, zone: string): number {
   const after = utc - offsetAt(utc + DAY_MS, zone);
   const real = [before, after].filter((instant) => instant + offsetAt(instant, zone) === utc);
   return real.length ? Math.min(...real) : before;
+}
+
+/**
+ * The instant (ms) a typed end time stands for, read after `start` (ms), as
+ * the server reads it (decision 45; src/clock.py's end_instant): instantOf's
+ * first pass, unless that is before `start`; then, in the hour the autumn
+ * change repeats, its second pass when that is not before `start`. Any other
+ * time reads as instantOf reads it. The caller refuses an end the rule still
+ * puts before its start. NaN for a day or time not complete.
+ */
+export function endInstantOf(wall: WallClock, zone: string, start: number): number {
+  const first = instantOf(wall, zone);
+  if (!(first < start)) return first;
+  const utc = asUtc(wall);
+  const second = utc - offsetAt(utc + DAY_MS, zone); // with the offset after a change
+  const repeated = second > first && second + offsetAt(second, zone) === utc;
+  return repeated && second >= start ? second : first;
 }
 
 /** The 2-minute check: `instant` is more than AHEAD_MS after `now` (both ms). */

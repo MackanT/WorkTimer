@@ -63,6 +63,28 @@ def now_utc() -> datetime:
     return now_in(timezone.utc).replace(tzinfo=timezone.utc)
 
 
+def end_instant(end: datetime, zone: tzinfo, start: datetime) -> datetime:
+    """The moment a typed end time stands for (decision 45): `end`, naive on
+    the clock of `zone` (the user's), read after `start`, an aware moment.
+    On the night the clocks go back, a time in the repeated hour is its
+    first pass (fold 0) unless that is before `start`; then its second
+    (fold 1), when that is a later moment not before `start`. Any other
+    time reads as it always has: the first pass, and in the hour the spring
+    change skips, with the offset before the change. The caller refuses an
+    end the rule still puts before its start. Returned in UTC, so that no
+    comparison or subtraction with a time in `zone` can drop its fold. The
+    5.x importer keeps its own copy of the rule (src/importer_v5.py)."""
+    if end.tzinfo is not None:
+        raise ValueError("end is a naive time on the user's clock")
+    if start.tzinfo is None:
+        raise ValueError("start must be timezone-aware")
+    first = end.replace(tzinfo=zone, fold=0).astimezone(timezone.utc)
+    second = end.replace(tzinfo=zone, fold=1).astimezone(timezone.utc)
+    if first < start and second > first and second >= start:
+        return second
+    return first
+
+
 @cache
 def zone_names() -> tuple[str, ...]:
     """The time zones a user can pick, sorted: every IANA Region/City zone,

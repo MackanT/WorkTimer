@@ -499,6 +499,66 @@ describe("the stop dialog", () => {
     expect(state.stops).toEqual([expect.objectContaining({ end_time: "2026-03-01T11:28" })]);
   });
 
+  // Sunday 25 October 2026 in Stockholm: 02:00–02:59 happens twice, first in
+  // summer time (00:00–00:59 UTC), then in winter time (01:00–01:59 UTC).
+  it.each([
+    { pass: "first", startUtc: "2026-10-25T00:45:00Z", stop: "02:30" },
+    { pass: "second", startUtc: "2026-10-25T01:45:00Z", stop: "02:50" },
+  ])(
+    "takes a $stop stop after a 02:45 $pass-pass start in the repeated autumn hour",
+    async ({ startUtc, stop }) => {
+      vi.setSystemTime(new Date("2026-10-25T02:30:00Z")); // 03:30, winter time
+      const state = server({
+        timers: [
+          timer({
+            start_epoch: Date.parse(startUtc) / 1000,
+            start_local: "2026-10-25 02:45:00",
+          }),
+        ],
+      });
+      mockServer(state);
+      const user = setup();
+      await renderApp();
+      const dialog = await untickBuild(user);
+      await user.click(within(dialog).getByRole("button", { name: "Set a custom stop time" }));
+      expect(within(dialog).getByLabelText("Stop date")).toHaveValue("2026-10-25");
+
+      fireEvent.change(within(dialog).getByLabelText("Stop time"), { target: { value: stop } });
+
+      expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+      const save = within(dialog).getByRole("button", { name: "Save" });
+      expect(save).toBeEnabled();
+      await user.click(save);
+      await closed();
+      expect(state.stops).toEqual([expect.objectContaining({ end_time: `2026-10-25T${stop}` })]);
+    },
+  );
+
+  it("refuses a stop before the start in either pass of the repeated autumn hour", async () => {
+    vi.setSystemTime(new Date("2026-10-25T02:30:00Z")); // 03:30, winter time
+    const state = server({
+      timers: [
+        timer({
+          start_epoch: Date.parse("2026-10-25T02:10:00Z") / 1000, // 03:10, winter time
+          start_local: "2026-10-25 03:10:00",
+        }),
+      ],
+    });
+    mockServer(state);
+    const user = setup();
+    await renderApp();
+    const dialog = await untickBuild(user);
+    await user.click(within(dialog).getByRole("button", { name: "Set a custom stop time" }));
+
+    fireEvent.change(within(dialog).getByLabelText("Stop time"), { target: { value: "02:30" } });
+
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      `${BEFORE_START_TEXT} (2026-10-25 03:10)`,
+    );
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(state.stops).toEqual([]);
+  });
+
   it("takes a stop time later than now", async () => {
     const state = server();
     mockServer(state);

@@ -14,6 +14,7 @@ import {
   EDIT_TITLE,
   END_BEFORE_START_TEXT,
   EntryForm,
+  LATER_DAY_TEXT,
   PICK_TIMES_TEXT,
   WORK_ITEM_PLACEHOLDER,
 } from "./EntryForm";
@@ -288,6 +289,40 @@ describe("Add time entry", () => {
     expect(form.button("Add")).toBeEnabled();
   });
 
+  // Sunday 25 October 2026 in Stockholm: 02:00–02:59 happens twice, first in
+  // summer time, then in winter time (decision 45).
+  it("reads an end in the repeated autumn hour after the start", async () => {
+    const user = setup();
+    mockApi();
+    const form = await renderForm();
+    await waitFor(() => expect(form.endTime().value).toBe("12:30"));
+    await form.tracker();
+
+    // The start is the first pass (02:45 summer time): 02:30 is the second, 45 minutes later.
+    fireEvent.change(form.startDate(), { target: { value: "2026-10-25" } });
+    fireEvent.change(form.startTime(), { target: { value: "02:45" } });
+    fireEvent.change(form.endDate(), { target: { value: "2026-10-25" } });
+    fireEvent.change(form.endTime(), { target: { value: "02:30" } });
+
+    expect(form.status()).toHaveTextContent("0.75 h");
+    expect(form.status()).not.toHaveTextContent(LATER_DAY_TEXT);
+    expect(form.endTime()).not.toHaveAttribute("aria-invalid");
+    expect(form.button("Add")).toBeEnabled();
+
+    // Started 03:10 (winter time): 02:30 is before it in either pass.
+    fireEvent.change(form.startTime(), { target: { value: "03:10" } });
+    expect(form.status()).toHaveTextContent(END_BEFORE_START_TEXT);
+    expect(form.endTime()).toHaveAttribute("aria-invalid", "true");
+    expect(form.button("Add")).toBeDisabled();
+
+    fireEvent.change(form.startTime(), { target: { value: "02:45" } });
+    await user.click(form.button("Add"));
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(posts).toEqual([
+      expect.objectContaining({ start: "2026-10-25T02:45", end: "2026-10-25T02:30" }),
+    ]);
+  });
+
   it("asks for both times when one is cleared", async () => {
     mockApi();
     const form = await renderForm();
@@ -553,6 +588,31 @@ describe("Edit entry", () => {
     expect(form.status()).toHaveTextContent(END_BEFORE_START_TEXT);
     expect(form.endTime()).toHaveAttribute("aria-invalid", "true");
     expect(form.button("Save")).toBeDisabled();
+  });
+
+  it("takes an entry that ends in the second pass of the repeated autumn hour", async () => {
+    // Stored 02:45 summer time to 02:30 winter time: the clock reads 02:45 to 02:30.
+    const user = setup();
+    mockApi();
+    const form = await renderEdit({
+      ...ENTRY,
+      start_local: "2026-10-25 02:45:00",
+      end_local: "2026-10-25 02:30:00",
+      hours: 0.75,
+    });
+    await waitFor(() => expect(form.status()).toHaveTextContent("0.75 h"));
+    expect(form.endTime()).not.toHaveAttribute("aria-invalid");
+
+    await user.clear(form.comment());
+    await user.type(form.comment(), "Night release");
+    await user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.onBack).toHaveBeenCalledOnce());
+    expect(edits).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ start: "2026-10-25T02:45:00", end: "2026-10-25T02:30:00" }),
+      }),
+    ]);
   });
 
   it("keeps the form open with the server's refusal", async () => {

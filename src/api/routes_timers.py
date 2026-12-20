@@ -22,10 +22,11 @@ The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
 timer can be logged under when it stops (its customer's), POST
 /api/timers/stop stops it through the data layer's stop_timer, which stops
 only: 409 when no timer runs. It stops now, at the dialog's stop time on the
-user's clock (which may lie in the future, spec B17), or at the device's time
-(spec B6: not ahead, else 422); never before the timer's start (422). With a
-comment, and moved to another of the customer's projects if asked (any other
-project: 422). POST
+user's clock (which may lie in the future, spec B17; in the hour the autumn
+change repeats, read after the timer's start by the data layer, decision 45),
+or at the device's time (spec B6: not ahead, else 422); never before the
+timer's start (422). With a comment, and moved to another of the customer's
+projects if asked (any other project: 422). POST
 /api/timers/discard is the dialog's Delete: delete_time_row. Stops and
 discards take request ids as starts do, from the same store.
 
@@ -177,13 +178,13 @@ async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
         if body.device_time is not None and \
                 body.device_time - clock.now_utc() > DEVICE_CLOCK_AHEAD:
             return Answer(422, {"detail": IN_THE_FUTURE})
-        ended_at = body.device_time
-        if body.end_time is not None:  # the dialog's time, on the user's clock
-            ended_at = body.end_time.replace(tzinfo=await user.timezone())
         try:
             # The work item is stored with the stop, in one transaction (spec B15).
-            row = await user.call("stop_timer", body.project_id, ended_at, body.comment,
-                                  body.new_project_id, body.work_item_id)
+            # The dialog's time (on the user's clock) wins over device_time, and
+            # the data layer reads it after the timer's start (decision 45).
+            row = await user.call("stop_timer", body.project_id, body.device_time, body.comment,
+                                  body.new_project_id, body.work_item_id,
+                                  end_time=body.end_time)
         except LookupError:
             return Answer(404, {"detail": NO_SUCH_PROJECT})
         except TimerConflict as e:
