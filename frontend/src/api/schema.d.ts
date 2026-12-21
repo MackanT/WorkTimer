@@ -90,7 +90,8 @@ export interface paths {
         };
         /**
          * Customers
-         * @description Every customer of the user's, enabled or not, in the user's order.
+         * @description Every customer of the user's, enabled or not, in the user's order,
+         *     each with its colour (null without one).
          */
         get: operations["customers"];
         put?: never;
@@ -689,7 +690,9 @@ export interface paths {
          *     then (without the token). Azure DevOps needs its organisation and
          *     personal access token, Jira its site, account email and API token. The
          *     user's tracker connection restarts in the background. With a request id,
-         *     a repeat within 24 hours gets the first answer and adds nothing.
+         *     a repeat within 24 hours gets the first answer and adds nothing. 503,
+         *     adding nothing, when the server can't encrypt the token: its repeat runs
+         *     again.
          */
         post: operations["add_tracker"];
         delete?: never;
@@ -710,12 +713,13 @@ export interface paths {
         /**
          * Test Connection
          * @description Try the tracker form's values without saving anything: the provider
-         *     connects in a worker thread, for 15 seconds at most, and the answer says
-         *     whether it did and what it lists, or the tracker's message why not (the
-         *     tokens taken out). With `stored`, that tracker's stored token, Jira email
-         *     and address fill the fields left empty, when it is of the same type and
-         *     the address is its own or empty. The Demo tracker answers in demo mode
-         *     only.
+         *     connects in a thread of Test connection's own, for 15 seconds at most,
+         *     and the answer says whether it did and what it lists, or the tracker's
+         *     message why not (the tokens taken out). With `stored`, that tracker's
+         *     stored token, Jira email and address fill the fields left empty, when it
+         *     is of the same type and the address is its own or empty. One test per
+         *     user at a time: 409 while theirs still runs, also one whose answer said
+         *     it timed out. The Demo tracker answers in demo mode only.
          */
         post: operations["test_connection"];
         delete?: never;
@@ -740,7 +744,9 @@ export interface paths {
          *     it; the type stays, and the Demo tracker changes its name and expiry
          *     only. Its customers keep it. The user's tracker connection restarts in
          *     the background. With a request id, a repeat within 24 hours gets the
-         *     first answer and changes nothing.
+         *     first answer and changes nothing. 422 "Paste the token again: …" when
+         *     the stored token kept is one the server can't read; 503, changing
+         *     nothing, when it can't encrypt the new one: its repeat runs again.
          */
         put: operations["update_tracker"];
         post?: never;
@@ -1357,7 +1363,7 @@ export interface components {
          */
         Customers: {
             /** Customers */
-            customers: components["schemas"]["CustomerSummary"][];
+            customers: components["schemas"]["ListedCustomer"][];
         };
         /**
          * DeleteEntry
@@ -1526,6 +1532,30 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * ListedCustomer
+         * @description A customer as GET /api/customers lists it: also its colour, the
+         *     disabled ones' too (Add customer's disabled rows show it).
+         */
+        ListedCustomer: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null without one
+             */
+            color: string | null;
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * Me
@@ -2171,13 +2201,18 @@ export interface components {
              */
             customers: string[];
             /**
+             * Disabled Customers
+             * @description The user's disabled customers on it, in the Time Tracker's order: a delete takes it off them too
+             */
+            disabled_customers: string[];
+            /**
              * Email
              * @description Jira: the account email, as stored with its API token; null for the other types or without one
              */
             email: string | null;
             /**
              * Has Token
-             * @description A token is stored
+             * @description A token is stored that this server can read: false for one a backup restored without its key holds, which is pasted again
              */
             has_token: boolean;
             /** Name */
@@ -4153,6 +4188,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The server can't encrypt the token (its setup): nothing was saved */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     test_connection: {
@@ -4188,6 +4232,15 @@ export interface operations {
             };
             /** @description The user has no such tracker */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user's last connection test still runs */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4258,12 +4311,21 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description A value the tracker needs is missing or bad */
+            /** @description A value the tracker needs is missing or bad, or the stored token kept can't be read here */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The server can't encrypt the token (its setup): nothing was saved */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

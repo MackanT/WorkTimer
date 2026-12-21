@@ -22,7 +22,12 @@ warning and Enable again): SPARE_TRACKERS, two trackers on no customer, so the
 app never connects to them, each with a made-up placeholder token and an
 expiry counted from the day the seed runs: Company DevOps (an organisation,
 its token expiring in 20 days) and Company Jira (a site and an account email,
-its token expiring in 5 days). The Demo tracker gets no expiry. The second
+its token expiring in 5 days). Their addresses are ones no one can register
+(spec next-ui-build-3, ticket 14), so even Test connection reaches no one: the
+organisation holds a ".", which Azure DevOps refuses in a name (letters,
+digits and hyphens only; the app checks no more than that one is given), and
+the site is a host under ".invalid" (RFC 2606). The Demo tracker gets no
+expiry. The second
 disabled customer (Kvarnby Tryck) and the disabled project on a second enabled
 customer (Granvik Logistik's Fleet pilot) are the ones named above.
 
@@ -88,7 +93,7 @@ class SpareTracker:
     kind: str
     """Its integration_type: devops or jira."""
     address: str
-    """The DevOps organisation or the Jira site."""
+    """The DevOps organisation or the Jira site: one no one can register."""
     token: str
     """A made-up placeholder, stored encrypted (for Jira the API token,
     stored as email:token)."""
@@ -99,9 +104,9 @@ class SpareTracker:
 
 
 SPARE_TRACKERS = (
-    SpareTracker("Company DevOps", "devops", "worktimer-made-up",
+    SpareTracker("Company DevOps", "devops", "worktimer-made-up.invalid",
                  "made-up placeholder: Company DevOps' token", 20),
-    SpareTracker("Company Jira", "jira", "worktimer-made-up.atlassian.net",
+    SpareTracker("Company Jira", "jira", "worktimer-made-up.atlassian.invalid",
                  "made-up placeholder: Company Jira's token", 5,
                  email="you@example.invalid"),
 )

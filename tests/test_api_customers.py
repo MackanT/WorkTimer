@@ -196,16 +196,36 @@ def _add(**changes) -> dict:
 
 
 @pytest.mark.postgres
-def test_the_list_holds_every_customer_enabled_or_not(client, app_db, tmp_path):
+def test_the_list_holds_every_customer_enabled_or_not_with_its_colour(client, app_db,
+                                                                      tmp_path):
+    """Each with its colour as a card's dot (GET /api/time), the disabled Old's
+    too: Add customer's disabled rows show it (decision 49, Q22)."""
     db = _data_layer(1, tmp_path)
     _seed(db)
+    colors = {"Acme": "#38bdf8", "Globex": None, "Initech": None, "Old": "#a3e635"}
 
     response = client.get("/api/customers")
 
     assert response.status_code == 200
     assert response.json() == {"customers": [
-        {"id": _customer(db, name), "name": name, "enabled": name != "Old"}
+        {"id": _customer(db, name), "name": name, "enabled": name != "Old",
+         "color": colors[name]}
         for name in ("Acme", "Globex", "Initech", "Old")]}
+
+
+@pytest.mark.postgres
+def test_a_stored_colour_that_is_not_a_cards_is_none_in_the_list(client, app_db, tmp_path):
+    """As GET /api/time shows it: #rrggbb in lower case, else none (C14)."""
+    _seed(_data_layer(1, tmp_path))
+    _store(app_db, "Globex", color="teal")
+    _store(app_db, "Old", color=" #A3E635 ")
+
+    listed = {c["name"]: c["color"] for c in client.get("/api/customers").json()["customers"]}
+
+    assert (listed["Globex"], listed["Old"]) == (None, "#a3e635")
+    view = client.get("/api/time", params={"span": "Day"}).json()
+    time_colors = {c["name"]: c["color"] for c in view["customers"]}
+    assert listed["Globex"] == time_colors["Globex"]
 
 
 @pytest.mark.postgres

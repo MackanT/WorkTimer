@@ -1,7 +1,9 @@
 """Customers (spec next-ui-build-2): the Time Tracker's customer menu and form.
 
-GET /api/customers lists every customer, enabled or not: the names the
-customer form checks as you type. GET /api/customers/{customer_id} is the
+GET /api/customers lists every customer, enabled or not, each with its
+colour as a card's (GET /api/time): the names the customer form checks as
+you type, and Add customer's disabled rows with their dots (spec
+next-ui-build-3, ticket 14; decision 49, Q22). GET /api/customers/{customer_id} is the
 form's customer: its colour, expected work %, currency, tracker, tracker
 project, more tracker projects and rate periods (ticket 04, decision 31).
 
@@ -78,6 +80,7 @@ from .models import (
     CustomerSummary,
     Disable,
     EnableCustomer,
+    ListedCustomer,
     RateChange,
     RatePeriod,
     RatePlan,
@@ -102,9 +105,10 @@ _NOT_FOUND = {404: {"model": ApiError, "description": "The user has no such cust
 
 @router.get("/customers", response_model=Customers)
 async def customers(user: CurrentUser) -> JSONResponse:
-    """Every customer of the user's, enabled or not, in the user's order."""
+    """Every customer of the user's, enabled or not, in the user's order,
+    each with its colour (null without one)."""
     rows = await user.call("get_customer_list")
-    return JSONResponse(jsonable_encoder(Customers(customers=[_customer(r) for r in rows])))
+    return JSONResponse(jsonable_encoder(Customers(customers=[_listed(r) for r in rows])))
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerDetails, responses=_NOT_FOUND)
@@ -326,6 +330,11 @@ def _saved(user: ApiUser, row: CustomerRow, restarts: bool) -> dict:
 
 def _customer(row: CustomerInfo) -> CustomerSummary:
     return CustomerSummary(id=row.customer_id, name=row.customer_name, enabled=row.enabled)
+
+
+def _listed(row: CustomerInfo) -> ListedCustomer:
+    return ListedCustomer(id=row.customer_id, name=row.customer_name, enabled=row.enabled,
+                          color=card_color(row.color))
 
 
 def _details(row: CustomerRow) -> CustomerDetails:

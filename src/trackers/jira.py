@@ -530,12 +530,18 @@ class JiraProvider(TrackerProvider):
 
     _TYPE_HIERARCHY = ("Epic", "Story", "Sub-task")
 
+    REQUEST_TIMEOUT = 30.0
+    """How long one REST call (_request) waits, in seconds, unless `timeout` says less."""
+
     def __init__(self, email: str, api_token: str, site: str, log,
                  project_key: str | None = None):
         self.email = email
         self.api_token = api_token
         self.site = _normalise_site(site)
         self.log = log
+        # Seconds each REST call waits: this provider's own, so Test connection
+        # (src/api/routes_tracker.py) can set its TEST_SECONDS without touching others.
+        self.timeout = self.REQUEST_TIMEOUT
         self.configured_project = (project_key or "").strip() or None
         self.project_key: str | None = None
         self.available_projects: list = []
@@ -593,7 +599,7 @@ class JiraProvider(TrackerProvider):
             f"{self.site}{path}",
             auth=(self.email, self.api_token),
             headers={"Accept": "application/json"},
-            timeout=30,
+            timeout=self.timeout,
             **kwargs,
         )
         resp.raise_for_status()

@@ -20,7 +20,14 @@ import {
 type Tracker = components["schemas"]["Tracker"];
 
 /** What GET /api/trackers says beside the name and type, which is all the section reads. */
-const DETAILS = { address: null, has_token: true, token_expires: null, customers: [], email: null };
+const DETAILS = {
+  address: null,
+  has_token: true,
+  token_expires: null,
+  customers: [],
+  disabled_customers: [],
+  email: null,
+};
 
 const TRACKERS: Tracker[] = [
   { ...DETAILS, name: "Board", type: "devops" },

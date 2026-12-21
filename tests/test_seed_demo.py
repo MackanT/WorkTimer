@@ -285,6 +285,23 @@ def test_two_trackers_on_no_customer_with_placeholder_tokens(seeded, pg_db):
     assert list(layer.get_tracker_connections()["customer_name"]) == ["Demo Webshop"]
 
 
+def test_the_spare_trackers_addresses_are_ones_no_one_can_register(seeded):
+    """Company DevOps' organisation is a name Azure DevOps refuses (letters,
+    digits and hyphens only, a letter or digit at each end), Company Jira's
+    site a host under .invalid (RFC 2606): a Test connection on them reaches
+    no one's tracker."""
+    _, layer = seeded
+    trackers = _spare_trackers(layer)
+    azure_name = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
+
+    devops, jira = trackers["Company DevOps"]["org_url"], trackers["Company Jira"]["org_url"]
+
+    assert devops == "worktimer-made-up.invalid"
+    assert not azure_name.fullmatch(devops)
+    assert jira == "worktimer-made-up.atlassian.invalid"
+    assert jira.endswith(".invalid")
+
+
 def test_the_tokens_expire_in_20_and_5_days_from_the_seed_day(
         pg_db, pg_logins, tmp_path, null_logger, monkeypatch):
     """Counted from the day the seed runs on the user's calendar, so the

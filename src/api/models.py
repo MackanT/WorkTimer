@@ -385,6 +385,15 @@ class CustomerSummary(BaseModel):
     enabled: bool = Field(description="On the Time Tracker")
 
 
+class ListedCustomer(CustomerSummary):
+    """A customer as GET /api/customers lists it: also its colour, the
+    disabled ones' too (Add customer's disabled rows show it)."""
+
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null "
+                    "without one")
+
+
 # ── Customers (GET/POST /api/customers, GET/PUT /api/customers/{id}) ────────
 
 HexColor = Annotated[
@@ -422,7 +431,7 @@ class Customers(BaseModel):
     """Every customer of the user's, enabled or not, in the user's order
     (GET /api/customers): the names the customer form checks as you type."""
 
-    customers: list[CustomerSummary]
+    customers: list[ListedCustomer]
 
 
 class RatePeriod(BaseModel):
@@ -605,10 +614,15 @@ class Tracker(BaseModel):
     type: TrackerType
     address: str | None = Field(
         description="The Azure DevOps organisation or the Jira site; null when none is stored")
-    has_token: bool = Field(description="A token is stored")
+    has_token: bool = Field(
+        description="A token is stored that this server can read: false for one a backup "
+                    "restored without its key holds, which is pasted again")
     token_expires: date | None = Field(description="The token's expiry date; null for none")
     customers: list[str] = Field(
         description="The user's enabled customers on it, in the Time Tracker's order")
+    disabled_customers: list[str] = Field(
+        description="The user's disabled customers on it, in the Time Tracker's order: a "
+                    "delete takes it off them too")
     email: str | None = Field(
         description="Jira: the account email, as stored with its API token; null for the "
                     "other types or without one")

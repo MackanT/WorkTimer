@@ -315,7 +315,7 @@ test.describe("the token warning", () => {
     const form = page.getByRole("dialog", { name: "Update tracker" });
     await expect(form.getByRole("textbox", { name: "Name" })).toHaveValue("Company Jira");
     await expect(form.getByRole("textbox", { name: "Site" })).toHaveValue(
-      "worktimer-made-up.atlassian.net",
+      "worktimer-made-up.atlassian.invalid",
     );
     await expect(warning).toBeHidden();
     await form.getByRole("button", { name: "Cancel" }).click();

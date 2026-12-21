@@ -98,6 +98,7 @@ const TRACKER_DETAILS = {
   has_token: true,
   token_expires: null,
   customers: [],
+  disabled_customers: [],
   email: null,
 };
 

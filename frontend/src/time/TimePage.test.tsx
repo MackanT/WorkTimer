@@ -684,6 +684,7 @@ describe("the token warning", () => {
     has_token: true,
     token_expires: dayFromToday(5),
     customers: ["Acme"],
+    disabled_customers: [],
     email: "you@example.com",
   };
 

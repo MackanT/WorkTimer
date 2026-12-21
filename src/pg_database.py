@@ -21,6 +21,7 @@ import gzip
 import json
 import os
 import re
+import threading
 import uuid
 from collections import Counter
 from dataclasses import dataclass
@@ -192,6 +193,9 @@ class CustomerInfo:
     customer_id: int
     customer_name: str
     enabled: bool
+    color: str | None
+    """The colour as stored, or None (decision 49, Q22: Add customer's
+    disabled rows show it)."""
 
 
 @dataclass(frozen=True)
@@ -339,13 +343,18 @@ class TrackerInfo:
     address: str | None
     """The Azure DevOps organisation or the Jira site, as stored; None for none."""
     has_token: bool
-    """A token is stored (it may still be one the key can't read)."""
+    """A token is stored and the data folder's key reads it: False for one a
+    backup restored without its `.pat_key` holds, so the form asks for it."""
     token_expires: date | None
     customers: tuple[str, ...]
     """The user's enabled customers on it, in the Time Tracker's order."""
+    disabled_customers: tuple[str, ...]
+    """The user's disabled customers on it, in the Time Tracker's order: a
+    delete takes it off them too (decision 49, Q21)."""
     email: str | None
     """Jira's account email: the part before the ":" of its decrypted
-    credentials, never the token; None for other types, or without one."""
+    credentials, never the token; None for other types, or without one the
+    key reads."""
 
 
 @dataclass(frozen=True)
@@ -446,8 +455,16 @@ class TrackerConflict(ValueError):
 class InvalidTracker(ValueError):
     """add_tracker or change_tracker refused a value: no name, a type that is
     not Azure DevOps or Jira (add_tracker), an Azure DevOps tracker without its
-    organisation, a Jira one without its site, account email or API token, or
-    a new tracker without its token. Its message never holds the token."""
+    organisation, a Jira one without its site, account email or API token, a
+    new tracker without its token, or a change that keeps a stored token the
+    data folder's key can't read. Its message never holds the token."""
+
+
+class TokenNotEncrypted(RuntimeError):
+    """add_tracker or change_tracker could not encrypt the token (the
+    server's setup: no `cryptography`, or no usable `.pat_key`), so nothing
+    was saved. Raised before the database sees the token: the schema refuses
+    a plain one, and its refusal would quote the row, token and all."""
 
 
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
@@ -488,11 +505,53 @@ JIRA_NEEDS_EMAIL = "A Jira tracker needs the account email"
 JIRA_NEEDS_TOKEN = "A Jira tracker needs its API token"
 NEW_TRACKER_NEEDS_TOKEN = "A new tracker needs its token"
 TOKEN_NOT_ENCRYPTED = "The token can't be encrypted here, so the tracker was not saved"
+STORED_TOKEN_UNREADABLE = "Paste the token again: the stored one can't be read here."
+UNREADABLE_TOKEN_WARNING = (
+    "A stored tracker token can't be read with this data folder's .pat_key (a backup "
+    "restored without its key?): its tracker asks for the token again")
+"""The one WARNING a process logs when it meets such a token (_quiet_token)."""
+
+_unreadable_token_warned = False
+"""UNREADABLE_TOKEN_WARNING was logged in this process."""
+_unreadable_token_lock = threading.Lock()
+
+
+class _QuietLog:
+    """The log decrypt_pat gets for a read that may meet a token the key
+    can't read: its errors are noted, not logged, so a list read per request
+    logs none (the caller warns once per process, _warn_unreadable_token);
+    its other lines go to `log`."""
+
+    def __init__(self, log):
+        self._log = log
+        self.errors: list[str] = []
+
+    def error(self, msg, *args, **kwargs):
+        self.errors.append(str(msg) % args if args else str(msg))
+
+    def warning(self, msg, *args, **kwargs):
+        self._log.warning(msg, *args, **kwargs)
+
+    def info(self, msg, *args, **kwargs):
+        self._log.info(msg, *args, **kwargs)
+
+    def debug(self, msg, *args, **kwargs):
+        self._log.debug(msg, *args, **kwargs)
+
+
+def _warn_unreadable_token(log, why: list[str]) -> None:
+    """UNREADABLE_TOKEN_WARNING with what decrypt_pat said, once per process."""
+    global _unreadable_token_warned
+    with _unreadable_token_lock:
+        if _unreadable_token_warned:
+            return
+        _unreadable_token_warned = True
+    log.warning(f"{UNREADABLE_TOKEN_WARNING} ({why[0]})" if why else UNREADABLE_TOKEN_WARNING)
 
 
 def _tracker_exists_text(name: str) -> str:
-    """Why add_tracker or change_tracker refused `name`."""
-    return f"A tracker named {name} already exists."
+    """Why add_tracker or change_tracker refused `name` (the mockup's words)."""
+    return f"A tracker named {name} exists already."
 
 
 def _text(value) -> str:
@@ -1796,12 +1855,12 @@ class PgDatabase:
         runs on any of its projects, enabled or not (the first by name);
         LookupError when the user has no such customer."""
         with self._tx() as conn:
-            found = conn.execute("select customer_name from customers "
+            found = conn.execute("select customer_name, color from customers "
                                  "where key_customer = %s for update",
                                  (int(customer_id),)).fetchone()
             if found is None:
                 raise LookupError(f"No customer {customer_id}")
-            customer_name = found[0]
+            customer_name, color = found
             running = self._one(
                 conn,
                 f"""
@@ -1817,7 +1876,8 @@ class PgDatabase:
             conn.execute("update customers set is_enabled = false where key_customer = %s",
                          (int(customer_id),))
             self.log_engine.info(f"Disabled customer {customer_name}")
-            return CustomerInfo(int(customer_id), customer_name, enabled=False)
+            return CustomerInfo(int(customer_id), customer_name, enabled=False,
+                                color=color or None)
 
     # The new front end's Enable again (spec next-ui-build-3, ticket 04;
     # decision 43): Add project's list of disabled projects and the customer
@@ -1876,13 +1936,15 @@ class PgDatabase:
     # insert_customer makes one.
 
     def get_customer_list(self) -> list[CustomerInfo]:
-        """Every customer, enabled or not, in the Time Tracker's order: the
-        names the customer form checks as you type."""
+        """Every customer, enabled or not, in the Time Tracker's order, with
+        its colour: the names the customer form checks as you type, and Add
+        customer's disabled rows with their dots."""
         with self._tx() as conn:
             rows = conn.execute(
-                "select c.key_customer, c.customer_name, c.is_enabled from customers c "
-                f"order by {_CUSTOMER_ORDER}").fetchall()
-        return [CustomerInfo(int(key), name, bool(enabled)) for key, name, enabled in rows]
+                "select c.key_customer, c.customer_name, c.is_enabled, c.color "
+                f"from customers c order by {_CUSTOMER_ORDER}").fetchall()
+        return [CustomerInfo(int(key), name, bool(enabled), color or None)
+                for key, name, enabled, color in rows]
 
     @staticmethod
     def _customer_details(conn, customer_id: int) -> CustomerDetails | None:
@@ -2094,13 +2156,14 @@ class PgDatabase:
         it is then; an enabled one stays as it is. LookupError when the user
         has no such customer."""
         with self._tx() as conn:
-            name = self._one(conn, "update customers set is_enabled = true "
-                                   "where key_customer = %s returning customer_name",
-                             (int(customer_id),))
-        if name is None:
+            row = conn.execute("update customers set is_enabled = true "
+                               "where key_customer = %s returning customer_name, color",
+                               (int(customer_id),)).fetchone()
+        if row is None:
             raise LookupError(f"No customer {customer_id}")
+        name, color = row
         self.log_engine.info(f"Enabled customer {name} again")
-        return CustomerInfo(int(customer_id), name, enabled=True)
+        return CustomerInfo(int(customer_id), name, enabled=True, color=color or None)
 
     # ── bonuses ─────────────────────────────────────────────────────────────
 
@@ -2809,44 +2872,61 @@ class PgDatabase:
 
     def get_tracker_list(self) -> list[TrackerInfo]:
         """Every tracker of the user's, by name: its type, address, whether a
-        token is stored and its expiry, its enabled customers and, for Jira,
-        the account email (C9). The customer form's Tracker choices and the
-        Trackers drawer's list."""
+        token the key reads is stored and its expiry, its enabled and its
+        disabled customers and, for Jira, the account email (C9). The customer
+        form's Tracker choices and the Trackers drawer's list. A token the
+        key can't read logs one WARNING per process, never an error per
+        read."""
         with self._tx() as conn:
             return self._trackers(conn)
 
     def _trackers(self, conn, key_tracker: int | None = None) -> list[TrackerInfo]:
         """The user's trackers as TrackerInfo, by name; with `key_tracker`
-        that one only. Jira's credentials are decrypted here for the email
-        and go no further."""
+        that one only. Each token is decrypted here, quietly, for has_token
+        and Jira's email, and goes no further."""
         rows = conn.execute(
             f"""
-            select t.tracker_name, t.integration_type, t.org_url,
-                   coalesce(t.pat_token, '') <> '', t.token_expires,
-                   case when t.integration_type = 'jira' then t.pat_token end,
+            select t.tracker_name, t.integration_type, t.org_url, t.pat_token,
+                   t.token_expires,
                    array(select c.customer_name from customers c
                          where c.fk_tracker = t.key_tracker and c.is_enabled
+                         order by {_CUSTOMER_ORDER}),
+                   array(select c.customer_name from customers c
+                         where c.fk_tracker = t.key_tracker and not c.is_enabled
                          order by {_CUSTOMER_ORDER})
             from trackers t
             where %(key)s::integer is null or t.key_tracker = %(key)s
             order by t.tracker_name collate "C"
             """, {"key": key_tracker}).fetchall()
         trackers = []
-        for name, kind, address, has_token, expires, jira, customers in rows:
-            email = None
-            if jira:
-                email = jira_parts(decrypt_pat(jira, self.db_file, self.log_engine))[0] or None
-            trackers.append(TrackerInfo(name, kind, address or None, bool(has_token), expires,
-                                        tuple(customers), email))
+        for name, kind, address, stored, expires, customers, disabled in rows:
+            token = self._quiet_token(stored)
+            email = (jira_parts(token)[0] or None) if kind == "jira" and token else None
+            trackers.append(TrackerInfo(
+                tracker_name=name, integration_type=kind, address=address or None,
+                has_token=bool(token), token_expires=expires, customers=tuple(customers),
+                disabled_customers=tuple(disabled), email=email))
         return trackers
 
+    def _quiet_token(self, stored) -> str | None:
+        """A stored token decrypted without an error in the log: "" for none,
+        None when the data folder's key can't read it (a backup restored
+        without its `.pat_key`), which warns once per process."""
+        if not stored:
+            return ""
+        quiet = _QuietLog(self.log_engine)
+        token = decrypt_pat(stored, self.db_file, quiet) or ""
+        if token:
+            return token
+        _warn_unreadable_token(self.log_engine, quiet.errors)
+        return None
+
     def _encrypted(self, secret: str) -> str:
-        """`secret` encrypted for the trackers table; RuntimeError, before the
-        database is reached, when it can't be: the schema refuses a plain
-        token, and its refusal would quote the row, token and all."""
+        """`secret` encrypted for the trackers table; TokenNotEncrypted, before
+        the database is reached, when it can't be."""
         encrypted = encrypt_pat(secret, self.db_file, self.log_engine)
         if not is_encrypted(encrypted):
-            raise RuntimeError(TOKEN_NOT_ENCRYPTED)
+            raise TokenNotEncrypted(TOKEN_NOT_ENCRYPTED)
         return encrypted
 
     def add_tracker(self, tracker_name: str, integration_type: str, address: str,
@@ -2859,7 +2939,8 @@ class PgDatabase:
         around it; `token_expires` a date or None. InvalidTracker for a value
         it lacks or a type that is neither; TrackerConflict when the user has
         a tracker of that name, also one another request added a moment
-        before."""
+        before; TokenNotEncrypted, adding nothing, when the token can't be
+        encrypted here."""
         name = _text(tracker_name)
         if not name:
             raise InvalidTracker(TRACKER_NEEDS_NAME)
@@ -2900,10 +2981,13 @@ class PgDatabase:
         email (C9). Azure DevOps needs its organisation, Jira its site and an
         account email and API token, given or stored; the Demo tracker has
         neither, so only its name and expiry change. Its customers keep it.
-        InvalidTracker for a value it lacks; TrackerConflict when another
-        tracker of the user's has the name, also one that took it after the
-        check; LookupError when the user has no such tracker. Its row is
-        locked first."""
+        InvalidTracker for a value it lacks, also for a stored token kept
+        that the data folder's key can't read (STORED_TOKEN_UNREADABLE: the
+        form shows no token then, so it is pasted again); TrackerConflict
+        when another tracker of the user's has the name, also one that took
+        it after the check; LookupError when the user has no such tracker;
+        TokenNotEncrypted, changing nothing, when the token can't be
+        encrypted here. Its row is locked first."""
         name = _text(new_name)
         if not name:
             raise InvalidTracker(TRACKER_NEEDS_NAME)
@@ -2918,9 +3002,12 @@ class PgDatabase:
             if kind in TRACKER_TYPES:
                 changes["org_url"] = _tracker_address(kind, address)
                 token = _text(token)
+                old = self._quiet_token(stored)  # None: the key can't read it
+                if old is None and not token:
+                    # The list says has_token false, so the form shows none to keep.
+                    raise InvalidTracker(STORED_TOKEN_UNREADABLE)
                 if kind == "jira":
-                    old_email, old_token = jira_parts(
-                        decrypt_pat(stored or "", self.db_file, self.log_engine) or "")
+                    old_email, old_token = jira_parts(old or "")
                     email = _text(email) or old_email
                     if not email:
                         raise InvalidTracker(JIRA_NEEDS_EMAIL)

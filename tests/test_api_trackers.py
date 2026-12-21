@@ -1,9 +1,15 @@
 """The Trackers drawer's routes (spec next-ui-build-3, ticket 05; decisions 39
 and 40): GET /api/trackers with each tracker's address, token state, expiry,
-customers and Jira email (C9); POST /api/trackers (add), PUT
-/api/trackers/{name} (change), POST /api/trackers/{name}/delete, and POST
-/api/trackers/test (Test connection, C6), the Demo tracker answering it in
-demo mode (C7).
+customers, disabled customers (decision 49, Q21) and Jira email (C9); POST
+/api/trackers (add), PUT /api/trackers/{name} (change), POST
+/api/trackers/{name}/delete, and POST /api/trackers/test (Test connection,
+C6), the Demo tracker answering it in demo mode (C7).
+
+The review's fixes (ticket 14): a token the server can't encrypt is a 503
+that saves nothing and is not kept for its request id; a stored token the
+key can't read lists as none, logs one WARNING per process and is asked for
+again on a change; Test connection runs on threads of its own, one test per
+user at a time, Jira's calls waiting TEST_SECONDS at most.
 
 Each write restarts the user's tracker connection (C5), counted here, not
 run (tests/test_tracker_startup.py covers the restart); request ids make a
@@ -20,8 +26,11 @@ ones carrying simulated Access tokens (tests/_access.py).
 
 import asyncio
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -29,8 +38,8 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 import main
-from _access import ADA, CONFIG, token, verifier
-from src import api, auth
+from _access import ADA, BOB, CONFIG, token, verifier
+from src import api, auth, pg_database
 from src import globals as wt_globals
 from src.api import routes_tracker
 from src.api.requests import RequestIds
@@ -49,7 +58,8 @@ ODD_TOKEN = "a-jira-token-stored-without-its-email-0123456789abcdef"
 TOKENS = (DEVOPS_TOKEN, NEW_DEVOPS_TOKEN, JIRA_TOKEN, NEW_JIRA_TOKEN, TYPED_TOKEN, ODD_TOKEN)
 
 BOARD = {"name": "Board", "type": "devops", "address": "acme", "has_token": True,
-         "token_expires": "2027-01-31", "customers": ["Acme", "Initech"], "email": None}
+         "token_expires": "2027-01-31", "customers": ["Acme", "Initech"],
+         "disabled_customers": ["Old"], "email": None}
 
 
 class _App(FastAPI):
@@ -72,14 +82,19 @@ def restarts(monkeypatch) -> list[int]:
 @pytest.fixture
 def client(monkeypatch, restarts) -> TestClient:
     """The app as main.py sets it up, with the switch on, the Demo tracker
-    off, no tracker engine and no request ids kept from another test."""
+    off, no tracker engine, and no request ids, Test connection threads or
+    slots kept from another test."""
     monkeypatch.setenv(api.SWITCH, "1")
     monkeypatch.delenv("WORKTIMER_DEMO", raising=False)
     monkeypatch.setattr(routes_tracker, "REQUESTS", RequestIds())
     monkeypatch.setattr(core_app, "_tracker_engines", {})
+    pool = routes_tracker.new_test_pool()
+    monkeypatch.setattr(routes_tracker, "TEST_POOL", pool)
+    monkeypatch.setattr(routes_tracker, "TEST_SLOTS", routes_tracker.ConnectionTestSlots())
     app = _App()
     main.install_routes(app)
-    return TestClient(app)
+    yield TestClient(app)
+    pool.shutdown(wait=False, cancel_futures=True)
 
 
 @pytest.fixture
@@ -203,13 +218,33 @@ def test_the_list_says_each_trackers_address_token_expiry_customers_and_jira_ema
     assert response.status_code == 200
     assert response.json() == {"trackers": [
         {"name": "Bare", "type": "devops", "address": "bare", "has_token": False,
-         "token_expires": None, "customers": [], "email": None},
-        BOARD,  # Old is disabled
+         "token_expires": None, "customers": [], "disabled_customers": [], "email": None},
+        BOARD,  # Old is disabled: among the disabled customers, not the customers
         {"name": "Demo tracker", "type": "demo", "address": "https://demo.invalid",
-         "has_token": True, "token_expires": None, "customers": [], "email": None},
+         "has_token": True, "token_expires": None, "customers": [], "disabled_customers": [],
+         "email": None},
         {"name": "Jira", "type": "jira", "address": "acme.atlassian.net", "has_token": True,
-         "token_expires": None, "customers": ["Globex"], "email": "ada@acme.example"}]}
+         "token_expires": None, "customers": ["Globex"], "disabled_customers": [],
+         "email": "ada@acme.example"}]}
     assert not [t for t in TOKENS if t in response.text]
+
+
+@pytest.mark.postgres
+def test_the_list_names_the_disabled_customers_a_delete_takes_it_off(client, app_db,
+                                                                     tmp_path):
+    """Delete tracker's question names every customer that loses it
+    (decision 49, Q21): the enabled ones, as the customer form uses them,
+    and the disabled ones apart, in the Time Tracker's order."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    db.disable_customer("Acme")
+
+    board = _listed(client)["Board"]
+    deleted = client.post("/api/trackers/Board/delete", json={}).json()
+
+    assert (board["customers"], board["disabled_customers"]) == (["Initech"], ["Acme", "Old"])
+    assert sorted(deleted["customers"]) == sorted(board["customers"] +
+                                                  board["disabled_customers"])
 
 
 @pytest.mark.postgres
@@ -226,19 +261,94 @@ def test_a_jira_token_stored_without_its_email_is_not_taken_for_one(client, app_
     assert ODD_TOKEN not in response.text
 
 
-@pytest.mark.postgres
-def test_a_jira_token_the_key_cannot_read_gives_no_email(client, app_db, tmp_path,
-                                                        monkeypatch):
+def _lose_the_key(tmp_path, monkeypatch) -> None:
+    """The data folder without the key its tokens were stored with, as a
+    backup restored without its .pat_key: a new key is made, which reads
+    none of them. No warning about it logged yet in this process."""
     from src import pat_crypto
 
+    (tmp_path / "data" / ".pat_key").unlink()
+    monkeypatch.setattr(pat_crypto, "_fernets", {})
+    monkeypatch.setattr(pg_database, "_unreadable_token_warned", False)
+
+
+@pytest.mark.postgres
+def test_a_token_the_key_cannot_read_lists_as_none_and_jira_without_an_email(
+        client, app_db, tmp_path, monkeypatch):
+    """So the form asks for the token (ticket 14): every type, Jira's email too."""
+    _seed(_data_layer(1, tmp_path))
+    _lose_the_key(tmp_path, monkeypatch)
+
+    listed = _listed(client)
+
+    assert {name: (t["has_token"], t["email"]) for name, t in listed.items()} == {
+        "Bare": (False, None), "Board": (False, None), "Demo tracker": (False, None),
+        "Jira": (False, None)}
+    assert listed["Board"]["customers"] == ["Acme", "Initech"]  # the rest as before
+
+
+@pytest.mark.postgres
+def test_a_token_the_key_cannot_read_logs_one_warning_per_process_and_no_error(
+        client, app_db, tmp_path, monkeypatch, caplog):
+    _seed(_data_layer(1, tmp_path))
+    _lose_the_key(tmp_path, monkeypatch)
+    caplog.set_level(logging.DEBUG)
+
+    for _ in range(3):
+        assert client.get("/api/trackers").status_code == 200
+
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+    warnings = [r.getMessage() for r in caplog.records
+                if r.getMessage().startswith(pg_database.UNREADABLE_TOKEN_WARNING)]
+    assert len(warnings) == 1
+    assert ".pat_key" in warnings[0]
+    assert not [t for t in TOKENS if t in caplog.text]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("tracker, body", [
+    ("Board", _update()),
+    ("Jira", {"name": "Jira", "address": "acme.atlassian.net", "token_expires": None}),
+    ("Jira", {"name": "Jira", "address": "acme.atlassian.net", "email": "ada@acme.example",
+              "token": "", "token_expires": None}),
+], ids=["devops", "jira", "jira-email-typed"])
+def test_an_update_that_keeps_a_token_the_key_cannot_read_is_422(
+        client, app_db, restarts, tmp_path, monkeypatch, tracker, body):
     db = _data_layer(1, tmp_path)
     _seed(db)
-    (tmp_path / "data" / ".pat_key").unlink()  # a backup restored without its key
-    monkeypatch.setattr(pat_crypto, "_fernets", {})
+    _lose_the_key(tmp_path, monkeypatch)
+    before = _stored_tokens(app_db)
 
-    jira = _listed(client)["Jira"]
+    response = client.put(f"/api/trackers/{tracker}", json=body)
 
-    assert (jira["email"], jira["has_token"]) == (None, True)
+    assert (response.status_code, response.json()) == (
+        422, {"detail": "Paste the token again: the stored one can't be read here."})
+    assert _stored_tokens(app_db) == before
+    assert restarts == []
+
+
+@pytest.mark.postgres
+def test_a_token_pasted_again_replaces_the_one_the_key_cannot_read(client, app_db, restarts,
+                                                                  tmp_path, monkeypatch):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _lose_the_key(tmp_path, monkeypatch)
+
+    devops = client.put("/api/trackers/Board", json=_update(token=NEW_DEVOPS_TOKEN))
+    jira_no_email = client.put("/api/trackers/Jira", json={
+        "name": "Jira", "address": "acme.atlassian.net", "token": NEW_JIRA_TOKEN,
+        "token_expires": None})
+    jira = client.put("/api/trackers/Jira", json={
+        "name": "Jira", "address": "acme.atlassian.net", "email": "ada@acme.example",
+        "token": NEW_JIRA_TOKEN, "token_expires": None})
+
+    assert (devops.status_code, devops.json()["has_token"]) == (200, True)
+    assert (jira_no_email.status_code, jira_no_email.json()) == (
+        422, {"detail": "A Jira tracker needs the account email"})  # the form shows none
+    assert (jira.status_code, jira.json()["email"]) == (200, "ada@acme.example")
+    assert db.get_tracker_credentials("Board")[2] == NEW_DEVOPS_TOKEN
+    assert db.get_tracker_credentials("Jira")[2] == f"ada@acme.example:{NEW_JIRA_TOKEN}"
+    assert restarts == [1, 1]
 
 
 # ── POST /api/trackers ──────────────────────────────────────────────────────
@@ -256,7 +366,8 @@ def test_an_add_stores_an_azure_devops_tracker_with_its_token_encrypted(
     assert response.status_code == 201
     assert response.json() == {"name": "Company DevOps", "type": "devops",
                                "address": "made-up", "has_token": True,
-                               "token_expires": "2027-02-28", "customers": [], "email": None}
+                               "token_expires": "2027-02-28", "customers": [],
+                               "disabled_customers": [], "email": None}
     assert db.get_tracker_credentials("Company DevOps") == ("devops", "made-up", DEVOPS_TOKEN)
     assert all(t.startswith("enc:") for t in _stored_tokens(app_db))
     assert restarts == [1]
@@ -325,7 +436,7 @@ def test_a_name_the_user_has_is_409_and_the_tracker_stays(client, app_db, restar
         "name": "Board", "type": "devops", "address": "other", "token": NEW_DEVOPS_TOKEN})
 
     assert (response.status_code, response.json()) == (
-        409, {"detail": "A tracker named Board already exists."})
+        409, {"detail": "A tracker named Board exists already."})
     assert db.get_tracker_credentials("Board") == ("devops", "acme", DEVOPS_TOKEN)
     assert restarts == []
 
@@ -339,7 +450,7 @@ def test_a_repeated_add_with_the_same_request_id_counts_once(client, app_db, res
     first = client.post("/api/trackers", json=body)
     again = client.post("/api/trackers", json=body)
 
-    assert (first.status_code, again.status_code) == (201, 201)  # not "already exists"
+    assert (first.status_code, again.status_code) == (201, 201)  # not "exists already"
     assert again.json() == first.json()
     assert [t.tracker_name for t in _data_layer(1, tmp_path).get_tracker_list()] == ["New"]
     assert restarts == [1]
@@ -490,7 +601,7 @@ def test_a_rename_onto_another_trackers_name_is_409(client, app_db, restarts, tm
     response = client.put("/api/trackers/Board", json=_update(name="Bare"))
 
     assert (response.status_code, response.json()) == (
-        409, {"detail": "A tracker named Bare already exists."})
+        409, {"detail": "A tracker named Bare exists already."})
     assert db.get_tracker_credentials("Board") == ("devops", "acme", DEVOPS_TOKEN)
     assert restarts == []
 
@@ -532,6 +643,78 @@ def test_a_repeated_update_with_the_same_request_id_counts_once(client, app_db, 
 
     assert again.json() == first.json()
     assert "Board" in _listed(client)  # not renamed again
+    assert restarts == [1]
+
+
+# ── A token the server can't encrypt (ticket 14) ────────────────────────────
+
+
+@pytest.fixture
+def no_encryption(monkeypatch):
+    """The server's setup can't encrypt a token (no `cryptography`, no usable
+    .pat_key): encrypt_pat hands it back as given, as it then does."""
+    monkeypatch.setattr(pg_database, "encrypt_pat", lambda value, db_file, log: value)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("body", [
+    {"name": "New", "type": "devops", "address": "acme", "token": TYPED_TOKEN},
+    {"name": "New", "type": "jira", "address": "new.atlassian.net", "email": "a@new.example",
+     "token": JIRA_TOKEN},
+], ids=["devops", "jira"])
+def test_an_add_whose_token_cannot_be_encrypted_is_503_and_adds_nothing(
+        client, app_db, restarts, tmp_path, no_encryption, caplog, body):
+    caplog.set_level(logging.DEBUG)
+
+    response = client.post("/api/trackers", json=body)
+
+    assert (response.status_code, response.json()) == (
+        503, {"detail": "The token can't be encrypted here, so the tracker was not saved"})
+    assert _data_layer(1, tmp_path).get_tracker_list() == []
+    assert restarts == []
+    assert not [t for t in TOKENS if t in response.text + caplog.text]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("tracker, body", [
+    ("Board", _update(name="Azure board", token=NEW_DEVOPS_TOKEN)),
+    ("Jira", {"name": "Jira", "address": "acme.atlassian.net", "token": NEW_JIRA_TOKEN,
+              "token_expires": "2027-05-31"}),
+    ("Jira", {"name": "Jira", "address": "acme.atlassian.net", "email": "bob@acme.example",
+              "token_expires": None}),  # a new email stores the credentials again
+], ids=["devops", "jira-token", "jira-email"])
+def test_an_update_whose_token_cannot_be_encrypted_is_503_and_changes_nothing(
+        client, app_db, restarts, tmp_path, monkeypatch, caplog, tracker, body):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    before = (_listed(client), _stored_tokens(app_db))
+    monkeypatch.setattr(pg_database, "encrypt_pat", lambda value, db_file, log: value)
+    caplog.set_level(logging.DEBUG)
+
+    response = client.put(f"/api/trackers/{tracker}", json=body)
+
+    assert (response.status_code, response.json()) == (
+        503, {"detail": "The token can't be encrypted here, so the tracker was not saved"})
+    assert (_listed(client), _stored_tokens(app_db)) == before  # the rename and expiry too
+    assert restarts == []
+    assert not [t for t in TOKENS if t in response.text + caplog.text]
+
+
+@pytest.mark.postgres
+def test_a_503_is_not_kept_for_its_request_id(client, app_db, restarts, tmp_path,
+                                             monkeypatch):
+    """It changed nothing: once the setup is fixed, its repeat runs and saves."""
+    body = {"name": "New", "type": "devops", "address": "acme", "token": TYPED_TOKEN,
+            "request_id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a"}
+    with monkeypatch.context() as broken:
+        broken.setattr(pg_database, "encrypt_pat", lambda value, db_file, log: value)
+        first = client.post("/api/trackers", json=body)
+
+    again = client.post("/api/trackers", json=body)
+
+    assert (first.status_code, again.status_code) == (503, 201)
+    assert _data_layer(1, tmp_path).get_tracker_credentials("New") == ("devops", "acme",
+                                                                       TYPED_TOKEN)
     assert restarts == [1]
 
 
@@ -730,6 +913,162 @@ def test_a_test_of_a_stored_tracker_it_cannot_find_is_404(client, app_db, connec
 
     assert (response.status_code, response.json()) == (404, {"detail": "No such tracker"})
     assert connects == []
+
+
+# ── Test connection's own threads, one test per user (ticket 14) ────────────
+
+
+HANGS = {"type": "devops", "address": "acme", "token": TYPED_TOKEN}
+"""A test whose connect() hangs until released (the `hanging` fixture)."""
+ANSWERS = {"type": "devops", "address": "acme", "token": DEVOPS_TOKEN}
+"""A test whose connect() answers at once."""
+
+
+@pytest.fixture
+def hanging(monkeypatch):
+    """Azure DevOps connects with TYPED_TOKEN hang until `release` is set,
+    the others answer at once: the thread each started on, and the hanging
+    ones that ended. `send` makes a request in a thread of its own, so the
+    test goes on while it hangs."""
+    state = SimpleNamespace(started=[], ended=[], release=threading.Event())
+
+    def connect(self):
+        state.started.append(threading.current_thread().name)
+        if self.personal_access_token == TYPED_TOKEN:
+            state.release.wait(10)
+            state.ended.append(threading.current_thread().name)
+        self.available_projects = ["Web"]
+
+    monkeypatch.setattr(AzureDevOpsProvider, "connect", connect)
+    senders = ThreadPoolExecutor(max_workers=4)
+    state.send = senders.submit
+    yield state
+    state.release.set()
+    senders.shutdown(wait=True)
+
+
+def _until(condition, seconds: float = 5.0) -> None:
+    """Wait for `condition()`, for `seconds` at most."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "it did not happen in time"
+        time.sleep(0.01)
+
+
+async def _default_executor(executor) -> None:
+    asyncio.get_running_loop().set_default_executor(executor)
+
+
+@pytest.mark.postgres
+def test_two_hanging_tests_leave_the_other_routes_their_threads(client, app_db, hosted,
+                                                                hanging):
+    """Both of Test connection's threads hang, on threads of its own: an
+    ordinary route still answers although the event loop's shared threads
+    (the data layer's, asyncio.to_thread) are only two here."""
+    ada, bob = {ACCESS_HEADER: token(sub=ADA)}, {ACCESS_HEADER: token(sub=BOB)}
+    shared = ThreadPoolExecutor(max_workers=2)
+    with client:  # one event loop for every request, as the app has
+        client.portal.call(_default_executor, shared)
+        tests = [hanging.send(client.post, "/api/trackers/test", headers=who, json=HANGS)
+                 for who in (ada, bob)]
+        _until(lambda: len(hanging.started) == routes_tracker.TEST_WORKERS)
+
+        listed = hanging.send(client.get, "/api/trackers", headers=ada).result(timeout=5)
+
+        hanging.release.set()
+        answers = [t.result(timeout=5) for t in tests]
+    shared.shutdown(wait=False)
+
+    assert listed.status_code == 200
+    assert all(name.startswith("tracker-test") for name in hanging.started)
+    assert [a.json() for a in answers] == [{"ok": True, "message": "Connected — projects: Web"}] * 2
+
+
+@pytest.mark.postgres
+def test_a_user_has_one_test_at_a_time_and_another_users_runs(client, app_db, hosted,
+                                                             hanging):
+    ada, bob = {ACCESS_HEADER: token(sub=ADA)}, {ACCESS_HEADER: token(sub=BOB)}
+    first = hanging.send(client.post, "/api/trackers/test", headers=ada, json=HANGS)
+    _until(lambda: len(hanging.started) == 1)
+
+    second = client.post("/api/trackers/test", headers=ada, json=ANSWERS)
+    hers = client.post("/api/trackers/test", headers=bob, json=ANSWERS)
+    hanging.release.set()
+    after = (first.result(timeout=5), client.post("/api/trackers/test", headers=ada,
+                                                  json=ANSWERS))
+
+    assert (second.status_code, second.json()) == (
+        409, {"detail": "A connection test is still running. Try again when it has finished."})
+    assert (hers.status_code, hers.json()["ok"]) == (200, True)  # while Ada's hangs
+    assert [(a.status_code, a.json()["ok"]) for a in after] == [(200, True), (200, True)]
+
+
+@pytest.mark.postgres
+def test_a_users_slot_is_held_until_the_thread_ends_not_only_the_answer(
+        client, app_db, hanging, monkeypatch):
+    monkeypatch.setattr(routes_tracker, "TEST_SECONDS", 0.2)
+
+    timed_out = client.post("/api/trackers/test", json=HANGS)
+    meanwhile = client.post("/api/trackers/test", json=ANSWERS)
+    hanging.release.set()
+    # Once the thread has ended (its slot given back just after), a test runs again.
+    _until(lambda: client.post("/api/trackers/test", json=ANSWERS).status_code == 200)
+
+    assert timed_out.json() == {"ok": False,
+                                "message": "The tracker did not answer within 0.2 seconds"}
+    assert meanwhile.status_code == 409  # its thread still ran
+    assert len(hanging.ended) == 1
+
+
+@pytest.mark.postgres
+def test_jiras_calls_in_a_test_wait_test_seconds_at_most(client, app_db, monkeypatch):
+    """Jira's provider takes a timeout per instance, Test connection's its
+    TEST_SECONDS; the Azure DevOps SDK takes none (the pool and the slot
+    bound it)."""
+    seen = []
+
+    def connect(self):
+        seen.append(self.timeout)
+        self.available_projects = ["GLX"]
+
+    monkeypatch.setattr(JiraProvider, "connect", connect)
+
+    response = client.post("/api/trackers/test", json={
+        "type": "jira", "address": "acme.atlassian.net", "email": "ada@acme.example",
+        "token": JIRA_TOKEN})
+
+    assert response.json()["ok"] is True
+    assert seen == [routes_tracker.TEST_SECONDS] == [15]
+
+
+def test_a_jira_provider_passes_its_own_timeout_to_each_rest_call(monkeypatch):
+    from src.trackers import jira as jira_module
+
+    asked = []
+
+    class _Answer:
+        text = "{}"
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {}
+
+    def request(method, url, **kwargs):
+        asked.append(kwargs["timeout"])
+        return _Answer()
+
+    monkeypatch.setattr(jira_module.requests, "request", request)
+    log = logging.getLogger("worktimer.tests")
+    tested = JiraProvider("ada@acme.example", JIRA_TOKEN, "acme.atlassian.net", log)
+    engine = JiraProvider("ada@acme.example", JIRA_TOKEN, "acme.atlassian.net", log)
+    tested.timeout = 15
+
+    tested._request("GET", "/rest/api/3/myself")
+    engine._request("GET", "/rest/api/3/myself")
+
+    assert asked == [15, 30]
 
 
 # ── A token never comes back (C3) ───────────────────────────────────────────

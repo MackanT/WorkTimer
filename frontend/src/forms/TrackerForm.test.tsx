@@ -33,6 +33,7 @@ const BOARD: Tracker = {
   has_token: true,
   token_expires: "2027-03-01",
   customers: ["Acme", "Globex"],
+  disabled_customers: [],
   email: null,
 };
 const JIRA: Tracker = {
@@ -42,6 +43,7 @@ const JIRA: Tracker = {
   has_token: true,
   token_expires: null,
   customers: ["Acme"],
+  disabled_customers: [],
   email: "you@example.com",
 };
 const DEMO: Tracker = {
@@ -51,6 +53,7 @@ const DEMO: Tracker = {
   has_token: true,
   token_expires: null,
   customers: ["Shop"],
+  disabled_customers: [],
   email: null,
 };
 const SPARE: Tracker = { ...BOARD, name: "Spare", customers: [] };
@@ -83,13 +86,14 @@ let stopNotifying: () => void = () => {};
 /** The tracker a write answers: as saved, never a token. */
 function answered(body: Record<string, unknown>, old?: Tracker): Tracker {
   return {
-    ...(old ?? { has_token: true, customers: [], email: null }),
+    ...(old ?? { has_token: true, customers: [], disabled_customers: [], email: null }),
     name: String(body.name),
     type: (old?.type ?? body.type) as Tracker["type"],
     address: (body.address as string | undefined) ?? old?.address ?? null,
     token_expires: (body.token_expires as string | null) ?? null,
     email: (body.email as string | undefined) ?? old?.email ?? null,
     customers: old?.customers ?? [],
+    disabled_customers: old?.disabled_customers ?? [],
     has_token: true,
   };
 }

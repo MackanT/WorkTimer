@@ -37,6 +37,7 @@ function tracker(name: string, days: number | null, more: Partial<Tracker> = {})
     has_token: true,
     token_expires: days === null ? null : addDays(TODAY, days),
     customers: [],
+    disabled_customers: [],
     email: null,
     ...more,
   };

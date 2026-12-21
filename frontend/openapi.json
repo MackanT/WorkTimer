@@ -924,7 +924,7 @@
         "properties": {
           "customers": {
             "items": {
-              "$ref": "#/components/schemas/CustomerSummary"
+              "$ref": "#/components/schemas/ListedCustomer"
             },
             "title": "Customers",
             "type": "array"
@@ -1214,6 +1214,46 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ListedCustomer": {
+        "description": "A customer as GET /api/customers lists it: also its colour, the\ndisabled ones' too (Add customer's disabled rows show it).",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null without one",
+            "title": "Color"
+          },
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "color"
+        ],
+        "title": "ListedCustomer",
         "type": "object"
       },
       "Me": {
@@ -2263,6 +2303,14 @@
             "title": "Customers",
             "type": "array"
           },
+          "disabled_customers": {
+            "description": "The user's disabled customers on it, in the Time Tracker's order: a delete takes it off them too",
+            "items": {
+              "type": "string"
+            },
+            "title": "Disabled Customers",
+            "type": "array"
+          },
           "email": {
             "anyOf": [
               {
@@ -2276,7 +2324,7 @@
             "title": "Email"
           },
           "has_token": {
-            "description": "A token is stored",
+            "description": "A token is stored that this server can read: false for one a backup restored without its key holds, which is pasted again",
             "title": "Has Token",
             "type": "boolean"
           },
@@ -2314,6 +2362,7 @@
           "has_token",
           "token_expires",
           "customers",
+          "disabled_customers",
           "email"
         ],
         "title": "Tracker",
@@ -3049,7 +3098,7 @@
     },
     "/api/customers": {
       "get": {
-        "description": "Every customer of the user's, enabled or not, in the user's order.",
+        "description": "Every customer of the user's, enabled or not, in the user's order,\neach with its colour (null without one).",
         "operationId": "customers",
         "responses": {
           "200": {
@@ -4981,7 +5030,7 @@
         ]
       },
       "post": {
-        "description": "Add a tracker, its token stored encrypted, and answer it as it is\nthen (without the token). Azure DevOps needs its organisation and\npersonal access token, Jira its site, account email and API token. The\nuser's tracker connection restarts in the background. With a request id,\na repeat within 24 hours gets the first answer and adds nothing.",
+        "description": "Add a tracker, its token stored encrypted, and answer it as it is\nthen (without the token). Azure DevOps needs its organisation and\npersonal access token, Jira its site, account email and API token. The\nuser's tracker connection restarts in the background. With a request id,\na repeat within 24 hours gets the first answer and adds nothing. 503,\nadding nothing, when the server can't encrypt the token: its repeat runs\nagain.",
         "operationId": "add_tracker",
         "requestBody": {
           "content": {
@@ -5026,6 +5075,16 @@
           },
           "422": {
             "description": "A value the tracker needs is missing or bad"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The server can't encrypt the token (its setup): nothing was saved"
           }
         },
         "summary": "Add Tracker",
@@ -5036,7 +5095,7 @@
     },
     "/api/trackers/test": {
       "post": {
-        "description": "Try the tracker form's values without saving anything: the provider\nconnects in a worker thread, for 15 seconds at most, and the answer says\nwhether it did and what it lists, or the tracker's message why not (the\ntokens taken out). With `stored`, that tracker's stored token, Jira email\nand address fill the fields left empty, when it is of the same type and\nthe address is its own or empty. The Demo tracker answers in demo mode\nonly.",
+        "description": "Try the tracker form's values without saving anything: the provider\nconnects in a thread of Test connection's own, for 15 seconds at most,\nand the answer says whether it did and what it lists, or the tracker's\nmessage why not (the tokens taken out). With `stored`, that tracker's\nstored token, Jira email and address fill the fields left empty, when it\nis of the same type and the address is its own or empty. One test per\nuser at a time: 409 while theirs still runs, also one whose answer said\nit timed out. The Demo tracker answers in demo mode only.",
         "operationId": "test_connection",
         "requestBody": {
           "content": {
@@ -5079,6 +5138,16 @@
             },
             "description": "The user has no such tracker"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user's last connection test still runs"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -5098,7 +5167,7 @@
     },
     "/api/trackers/{tracker_name}": {
       "put": {
-        "description": "Rename the tracker and set its address, token and expiry, and answer\nit as it is then (without the token). An empty or missing token keeps\nthe stored one, and so does an empty Jira email; a null expiry clears\nit; the type stays, and the Demo tracker changes its name and expiry\nonly. Its customers keep it. The user's tracker connection restarts in\nthe background. With a request id, a repeat within 24 hours gets the\nfirst answer and changes nothing.",
+        "description": "Rename the tracker and set its address, token and expiry, and answer\nit as it is then (without the token). An empty or missing token keeps\nthe stored one, and so does an empty Jira email; a null expiry clears\nit; the type stays, and the Demo tracker changes its name and expiry\nonly. Its customers keep it. The user's tracker connection restarts in\nthe background. With a request id, a repeat within 24 hours gets the\nfirst answer and changes nothing. 422 \"Paste the token again: …\" when\nthe stored token kept is one the server can't read; 503, changing\nnothing, when it can't encrypt the new one: its repeat runs again.",
         "operationId": "update_tracker",
         "parameters": [
           {
@@ -5165,7 +5234,17 @@
             "description": "Another tracker of the user's has the name"
           },
           "422": {
-            "description": "A value the tracker needs is missing or bad"
+            "description": "A value the tracker needs is missing or bad, or the stored token kept can't be read here"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The server can't encrypt the token (its setup): nothing was saved"
           }
         },
         "summary": "Update Tracker",
