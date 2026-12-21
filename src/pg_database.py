@@ -966,25 +966,35 @@ class PgDatabase:
         conn.execute("select key_user from users where key_user = app_user() for share")
 
     @staticmethod
-    def _hold_rates(conn, key_project: int | None) -> None:
-        """The rates of the project's customer held for a write that ends an
-        entry or computes its cost (a stop, an added entry, an edit of its
-        times), until it commits: the user's bonuses first (_hold_bonuses),
-        then the customer's row for share. A rate change or removal locks
-        that row for update before it reads the customer's entries
-        (_rate_plan_for), so the two take turns: when the rate write comes
-        first, this write waits and then reads the entry's new wage
+    def _hold_rates(conn, key_project: int | None = None, *,
+                    key_customer: int | None = None) -> None:
+        """The rates of the project's customer (or of the customer
+        `key_customer`) held for a write that ends an entry, computes its
+        cost or takes its wage snapshot (a stop, an added entry, an edit of
+        its times, NiceGUI's Start from past time in insert_timer_start_row,
+        a pasted import in import_pasted_entries, once per customer it
+        finds here), until it commits: the user's bonuses first
+        (_hold_bonuses), then the customer's row for share. A rate change or
+        removal locks that row for update before it reads the customer's
+        entries (_rate_plan_for), so the two take turns: when the rate write
+        comes first, this write waits and then reads the entry's new wage
         snapshot; when this write comes first, the rate write waits and then
-        re-prices what it wrote (a stopped entry's cost and user_bonus)
-        instead of clearing them as a running timer's. Writes that only share
-        it do not wait for each other. It keeps the lock order the code
-        uses, so no deadlock is added: the user's row, then the customer's,
-        then the project's, then the entry's. It is therefore taken before
-        the write locks or updates an entry, since a rate write holding the
-        customer may be waiting for that entry. (start_timer takes the
-        user's row last, in _snapshots: only a bonus write holds that row
-        against it, and a bonus write locks no customer or project.)"""
+        re-prices what it wrote (a stopped entry's cost and user_bonus
+        instead of clearing them as a running timer's, a started or
+        imported entry's wage snapshot). Writes that only share it do not
+        wait for each other. It keeps the lock order the code uses, so no
+        deadlock is added: the user's row, then the customer's, then the
+        project's, then the entry's. It is therefore taken before the write
+        locks or updates an entry, or adds a project to the customer, since
+        a rate write holding the customer may be waiting for that entry.
+        (start_timer takes the user's row last, in _snapshots: only a bonus
+        write holds that row against it, and a bonus write locks no customer
+        or project.)"""
         PgDatabase._hold_bonuses(conn)
+        if key_customer is not None:
+            conn.execute("select key_customer from customers where key_customer = %s "
+                         "for share", (key_customer,))
+            return
         conn.execute("select key_customer from customers where key_customer = "
                      "(select fk_customer from projects where key_project = %s) for share",
                      (key_project,))
@@ -1121,8 +1131,14 @@ class PgDatabase:
         when that is not more than 2 minutes ahead of now, decision 47), as
         the API's start reads it. InvalidStart(START_IN_THE_FUTURE) for a
         start more than 2 minutes ahead of now (the API's limit, decision
-        48), and nothing is written."""
+        48), and nothing is written. The user's bonuses and the customer's
+        rates are held first (_hold_rates: the user's row, then the
+        customer's), before the snapshots are read, so a bonus or rate
+        write at the same time takes turns with the start: one that comes
+        first gives the new entry the rate in force on its start day, and
+        one that comes second waits and re-prices the new entry."""
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             tz = self._timezone(conn)
             now = clock.now_utc()
             started = clock.start_instant(_parse_local(start_time), tz, now)
@@ -1653,13 +1669,14 @@ class PgDatabase:
         user_bonus is computed from its bonus snapshot, so the user's bonuses
         are held before the entries are read (_hold_bonuses). Then the
         customer's row is locked for update (a preview takes it too, for its
-        short transaction): a write that ends one of the customer's entries
-        or computes its cost holds that row for share (_hold_rates), so the
-        two take turns. When that write comes first, the plan waits for it
-        and reads what it wrote, so a stopped entry is re-priced, not cleared
-        as a running timer's; when the plan comes first, the write waits and
-        reads the new wage snapshot. The entries are locked only by the
-        update that re-prices them (_apply_rate_plan), after both rows.
+        short transaction): a write that ends one of the customer's entries,
+        computes its cost or takes its wage snapshot holds that row for share
+        (_hold_rates), so the two take turns. When that write comes first,
+        the plan waits for it and reads what it wrote, so a stopped entry is
+        re-priced, not cleared as a running timer's, and a started or
+        imported one is re-priced too; when the plan comes first, the write
+        waits and reads the new wage snapshot. The entries are locked only by
+        the update that re-prices them (_apply_rate_plan), after both rows.
         change_customer and remove_rate_change lock the customer's row
         before this, so theirs is the customer's, the user's, then the
         entries'; that adds no deadlock, as only a bonus write holds the
@@ -2128,8 +2145,9 @@ class PgDatabase:
         also one that took it after the check (a save racing this one);
         InvalidCustomer for a tracker the user does not have or a negative
         rate; LookupError when the user has no such customer. Its row is
-        locked first, so a stop, an added entry or an edit of one of its
-        entries at the same time (_hold_rates) takes turns with the rate."""
+        locked first, so a stop, an added, started or imported entry or an
+        edit of one of its entries at the same time (_hold_rates) takes turns
+        with the rate."""
         rate = None if wage is None else _rate_values(wage, rate_from, InvalidCustomer)
         with self._tx() as conn:
             old = conn.execute(
@@ -2196,9 +2214,9 @@ class PgDatabase:
         sets it (the entries dated in that span re-priced), and what that did.
         RateConflict when no period starts that day, or for the first period,
         which has no earlier rate; LookupError when the user has no such
-        customer. Its row is locked first, so a stop, an added entry or an
-        edit of one of its entries at the same time (_hold_rates) takes turns
-        with the removal."""
+        customer. Its row is locked first, so a stop, an added, started or
+        imported entry or an edit of one of its entries at the same time
+        (_hold_rates) takes turns with the removal."""
         start = date.fromisoformat(str(valid_from)[:10])
         with self._tx() as conn:
             name = self._one(conn, "select customer_name from customers "
@@ -3786,7 +3804,15 @@ class PgDatabase:
         """Import `entries` in one transaction. A new customer gets its rate
         from `rates` (by its name as pasted; 0 if missing) from its first
         imported day, and is created disabled when in `inactive`; customers
-        here keep their rates and state."""
+        here keep their rates and state. The rates of each customer here are
+        held (_hold_rates: the user's row, then the customer's) when the
+        import first reaches one of its entries, before it adds a project to
+        the customer or reads its snapshots, so a bonus or rate write at the
+        same time takes turns with the import: one that comes first gives
+        the imported entries the rate in force on their days, and one that
+        comes second waits and re-prices them. A customer the import creates
+        is not held: no other transaction can see it before the import
+        commits."""
         from .paste_import import placed
 
         rates = {self._name_key(k): v for k, v in (rates or {}).items()}
@@ -3802,6 +3828,7 @@ class PgDatabase:
             tz = self._timezone(conn)
             customers, projects, here = self._paste_targets(conn)
             snapshots: dict = {}
+            held: set = set()  # the customers whose rates are held, and those created here
             for e, (start, end) in zip(entries, placed(entries)):
                 key = self._entry_key(e)
                 if here[key]:
@@ -3818,8 +3845,13 @@ class PgDatabase:
                                  "values (%s, %s, %s)",
                                  (customer, int(round(float(rates.get(ck) or 0))), first_day[ck]))
                     customers[ck] = (customer, e.customer, enabled)
+                    held.add(customer)  # unseen by others until this commits: nothing to hold
                     new_customers.append(e.customer)
                 customer, customer_name, _ = customers[ck]
+                if customer not in held:
+                    # Before a project is added to it and its snapshots are read.
+                    self._hold_rates(conn, key_customer=customer)
+                    held.add(customer)
                 pk = (customer, self._name_key(e.project))
                 if pk not in projects:
                     projects[pk] = (self._one(

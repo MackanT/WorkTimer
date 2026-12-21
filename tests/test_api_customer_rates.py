@@ -16,7 +16,9 @@ set_customer_rate are as they were (C5).
 A stop, an added entry or an edit of an entry's times at the same time as a
 rate change or removal takes turns with it (spec next-ui-build-3, ticket 17):
 whichever comes second waits on the customer's row, and the entry ends up at
-the new rate, its cost and bonus never cleared.
+the new rate, its cost and bonus never cleared. So does NiceGUI's Start from
+past time and a pasted import on a customer that exists (ticket 18): the new
+entries end up at the rate in force on their days.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -27,6 +29,7 @@ import logging
 import threading
 import time
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from fastapi import FastAPI
@@ -40,6 +43,7 @@ from src.api import routes_customers
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
+from src.paste_import import Entry
 from src.pg_database import KEEP_COLOR
 
 
@@ -743,6 +747,84 @@ def test_an_edit_or_an_added_entry_and_a_rate_change_take_turns(app_db, tmp_path
 
     assert _priced(db, day) == priced
     assert repriced == 2 + (first == "the entry" and new)
+    assert waited, "the second write did not wait on the customer's row"
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("write", RATE_WRITES)
+@pytest.mark.parametrize("first", ["the rate", "the start"])
+def test_a_start_from_a_past_time_and_a_rate_write_take_turns(app_db, tmp_path, monkeypatch,
+                                                              first, write):
+    """NiceGUI's Start from past time (insert_timer_start_row) on 20 Jul at
+    the same time as a rate change or removal (spec next-ui-build-3, ticket
+    18): the running timer ends up with the rate in force on its start day,
+    whichever comes first. A start that comes second waits and reads the new
+    wage; a rate write that comes second waits and re-prices the new entry
+    (counted only by NiceGUI's, which counts a running timer)."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme, build = _customer(db, "Acme"), _ids(db, "Acme", "Build")
+    rate_write, (wage, _, _), counts_running = RATE_WRITES[write]
+
+    def write_rate():
+        return rate_write(db, acme)
+
+    def starting():
+        return db.insert_timer_start_row(*build, "2026-07-20 09:00")
+
+    if first == "the rate":
+        repriced, _, waited = _one_then_the_other(app_db, monkeypatch, db, write_rate,
+                                                  "_apply_rate_plan", starting)
+    else:
+        _, repriced, waited = _one_then_the_other(app_db, monkeypatch, db, starting, "_start",
+                                                  write_rate)
+
+    assert _priced(db, 20260720) == (wage, None, None)
+    assert repriced == 2 + (first == "the start" and counts_running)
+    assert waited, "the second write did not wait on the customer's row"
+
+
+def _pasted(*rows):
+    """Entries as src/paste_import.parse makes them: (day, customer, project,
+    hours), each with only hours, so placed from 08:00."""
+    return [Entry(n, date.fromisoformat(day), customer, project, Decimal(str(hours)), None, None,
+                  "") for n, (day, customer, project, hours) in enumerate(rows, start=2)]
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("write", RATE_WRITES)
+@pytest.mark.parametrize("first", ["the rate", "the import"])
+def test_a_pasted_import_and_a_rate_write_take_turns(app_db, tmp_path, monkeypatch, first,
+                                                     write):
+    """A pasted import with 2 hours on Acme's Build on 20 Jul, and an entry
+    on Initech, which it creates, at the same time as a rate write on Acme
+    (spec next-ui-build-3, ticket 18): the imported entry ends up at the new
+    rate with its bonus, whichever comes first. An import that comes second
+    waits on Acme's row and reads the new wage; a rate write that comes
+    second waits and re-prices the imported entry (and counts it)."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme = _customer(db, "Acme")
+    rate_write, priced, _ = RATE_WRITES[write]
+    entries = _pasted(("2026-07-20", "Acme", "Build", 2), ("2026-07-21", "Initech", "Ops", 1))
+
+    def write_rate():
+        return rate_write(db, acme)
+
+    def importing():
+        return db.import_pasted_entries(entries, rates={"Initech": 900})
+
+    if first == "the rate":
+        repriced, imported, waited = _one_then_the_other(
+            app_db, monkeypatch, db, write_rate, "_apply_rate_plan", importing)
+    else:
+        imported, repriced, waited = _one_then_the_other(
+            app_db, monkeypatch, db, importing, "_snapshots", write_rate)
+
+    assert (imported["entries"], imported["customers"]) == (2, ["Initech"])
+    assert _priced(db, 20260720) == priced
+    assert _priced(db, 20260721) == (900, 900.0, 90.0)
+    assert repriced == 2 + (first == "the import")
     assert waited, "the second write did not wait on the customer's row"
 
 
