@@ -966,6 +966,38 @@ class PgDatabase:
         conn.execute("select key_user from users where key_user = app_user() for share")
 
     @staticmethod
+    def _hold_rates(conn, key_project: int | None) -> None:
+        """The rates of the project's customer held for a write that ends an
+        entry or computes its cost (a stop, an added entry, an edit of its
+        times), until it commits: the user's bonuses first (_hold_bonuses),
+        then the customer's row for share. A rate change or removal locks
+        that row for update before it reads the customer's entries
+        (_rate_plan_for), so the two take turns: when the rate write comes
+        first, this write waits and then reads the entry's new wage
+        snapshot; when this write comes first, the rate write waits and then
+        re-prices what it wrote (a stopped entry's cost and user_bonus)
+        instead of clearing them as a running timer's. Writes that only share
+        it do not wait for each other. It keeps the lock order the code
+        uses, so no deadlock is added: the user's row, then the customer's,
+        then the project's, then the entry's. It is therefore taken before
+        the write locks or updates an entry, since a rate write holding the
+        customer may be waiting for that entry. (start_timer takes the
+        user's row last, in _snapshots: only a bonus write holds that row
+        against it, and a bonus write locks no customer or project.)"""
+        PgDatabase._hold_bonuses(conn)
+        conn.execute("select key_customer from customers where key_customer = "
+                     "(select fk_customer from projects where key_project = %s) for share",
+                     (key_project,))
+
+    @staticmethod
+    def _hold_entry_rates(conn, key_time_entry: int) -> None:
+        """The rates of the entry's customer held, as _hold_rates holds a
+        project's (only the bonuses when there is no such entry)."""
+        PgDatabase._hold_rates(conn, PgDatabase._one(
+            conn, "select fk_project from time_entries where key_time_entry = %s",
+            (int(key_time_entry),)))
+
+    @staticmethod
     def _snapshots(conn, key_project: int, day: date) -> tuple[int, Decimal]:
         """(wage, bonus) in force on `day`. Before a customer's first wage
         period the first wage applies; with no bonus period, no bonus. The
@@ -1018,7 +1050,10 @@ class PgDatabase:
         `changes` are further columns to set in the same update. The user's
         bonuses are held before the snapshot is read (_hold_bonuses): a bonus
         write at the same time either comes first, and the entry is priced
-        at the snapshot it gave, or waits and re-prices the ended entry."""
+        at the snapshot it gave, or waits and re-prices the ended entry. Its
+        callers hold the customer's rates first (_hold_rates), before any
+        lock on the entry, so a rate change or removal takes turns with it
+        the same way."""
         PgDatabase._hold_bonuses(conn)
         started, wage, bonus = conn.execute(
             "select started_at, wage_snapshot, bonus_pct_snapshot from time_entries "
@@ -1045,8 +1080,12 @@ class PgDatabase:
         for a stop before the start, and nothing is written (decision 46).
         Both are compared as UTC moments, as end_instant compares them: two
         times in one zone compare by their wall clocks, dropping the fold,
-        and the stored start comes back in the session's zone."""
+        and the stored start comes back in the session's zone. The user's
+        bonuses and the customer's rates are held first (_hold_rates: the
+        user's row, then the customer's), so a bonus or rate write at the
+        same time takes turns with the stop or the start."""
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             tz = self._timezone(conn)
             now = clock.now_in(tz).replace(microsecond=0)
             running = conn.execute(
@@ -1155,15 +1194,21 @@ class PgDatabase:
         starts, unlike the toggling insert_time_row: LookupError when the
         user has no such project, TimerConflict when no timer runs on it,
         InvalidStop for a stop before the timer's start or a move to any
-        other project. The user's bonuses are held first (_hold_bonuses: a
-        bonus write at the same time takes turns with the stop), then the
-        running entry is locked, so two stops at once end it once."""
+        other project. The stop and the start are compared as UTC moments,
+        as insert_time_row compares them: two times in one zone compare by
+        their wall clocks, dropping the autumn hour's fold, and the stored
+        start comes back in the session's zone. The user's bonuses and the
+        customer's rates are held first (_hold_rates: the user's row, then
+        the customer's; a bonus write or a rate change at the same time takes
+        turns with the stop), then the running entry is locked, so two stops
+        at once end it once."""
         if ended_at is not None and ended_at.tzinfo is None:
             raise ValueError("ended_at must be timezone-aware")
         if end_time is not None and end_time.tzinfo is not None:
             raise ValueError("end_time is a naive time on the user's clock")
         with self._tx() as conn:
-            self._hold_bonuses(conn)  # before the entry's lock, which a bonus write may wait for
+            # Before the entry's lock, which a bonus or rate write may wait for.
+            self._hold_rates(conn, int(project_id))
             found = conn.execute(
                 "select project_name, fk_customer from projects where key_project = %s",
                 (int(project_id),)).fetchone()
@@ -1185,8 +1230,8 @@ class PgDatabase:
             tz = self._timezone(conn)
             if end_time is not None:
                 ended_at = clock.end_instant(end_time, tz, started)
-            ended = (ended_at or clock.now_utc()).astimezone(tz).replace(microsecond=0)
-            if ended < started:
+            ended = (ended_at or clock.now_utc()).astimezone(timezone.utc).replace(microsecond=0)
+            if ended < started.astimezone(timezone.utc):
                 raise InvalidStop(STOP_BEFORE_START)
             changes = {"comment": comment}
             if git_id is not None:
@@ -1220,8 +1265,11 @@ class PgDatabase:
         read after the start (clock.end_instant: in the autumn's repeated
         hour, the second pass when the first is before the start, decision
         45). InvalidEntry(END_BEFORE_START) for an end before the start, and
-        nothing is written (decision 46)."""
+        nothing is written (decision 46). The user's bonuses and the
+        customer's rates are held first (_hold_rates), so a bonus or rate
+        write at the same time takes turns with it."""
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             tz = self._timezone(conn)
             start = _parse_local(start_time)
             started = start.replace(tzinfo=tz)
@@ -1244,11 +1292,14 @@ class PgDatabase:
         read after the start as insert_manual_time_row reads it (decision
         45). No overlap check (parity). InvalidEntry for an end before the
         start; LookupError when the user has no such project, or it or its
-        customer is disabled."""
+        customer is disabled. The user's bonuses and the customer's rates
+        are held first (_hold_rates), so a bonus or rate write at the same
+        time takes turns with it."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             enabled = self._one(
                 conn,
                 "select p.is_enabled and c.is_enabled from projects p "
@@ -1336,12 +1387,15 @@ class PgDatabase:
         add_time_entry reads it (decision 45). InvalidEntry for an end before
         the start (from _edit_time_entry); EntryConflict for a running timer's
         entry; LookupError when the user has no such entry. The user's
-        bonuses are held before the entry is locked (_hold_bonuses)."""
+        bonuses and the customer's rates are held before the entry is locked
+        (_hold_entry_rates: the user's row, then the customer's, then the
+        entry's)."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
-            self._hold_bonuses(conn)  # before the entry's lock, which a bonus write may wait for
+            # Before the entry's lock, which a bonus or rate write may wait for.
+            self._hold_entry_rates(conn, time_id)
             key = self._lock_finished_entry(conn, time_id)
             self._edit_time_entry(conn, key, start_time=f"{start:%Y-%m-%d %H:%M:%S}",
                                   end_time=f"{end:%Y-%m-%d %H:%M:%S}", comment=comment or "")
@@ -1400,10 +1454,11 @@ class PgDatabase:
         autumn's repeated hour, the second pass when the first is before the
         start, decision 45); InvalidEntry(END_BEFORE_START) when the entry
         would end before it starts, before anything is written. The user's
-        bonuses are held before the entry is read (_hold_bonuses), so a
-        bonus write at the same time cannot leave it priced at a bonus it
-        replaced."""
-        self._hold_bonuses(conn)
+        bonuses and the customer's rates are held before the entry is read
+        (_hold_entry_rates), so a bonus or rate write at the same time cannot
+        leave it priced at a bonus or rate it replaced; a caller that locks
+        the entry first holds them before that lock (edit_finished_entry)."""
+        self._hold_entry_rates(conn, key)
         row = conn.execute(
             "select fk_project, started_at, ended_at, fk_date, wage_snapshot, bonus_pct_snapshot "
             "from time_entries where key_time_entry = %s and deleted_at is null", (key,)).fetchone()
@@ -1596,10 +1651,22 @@ class PgDatabase:
         periods before and after, and each time entry it re-prices (the
         `changes` the write makes, with their `days`). A re-priced entry's
         user_bonus is computed from its bonus snapshot, so the user's bonuses
-        are held before the entries are read (_hold_bonuses)."""
+        are held before the entries are read (_hold_bonuses). Then the
+        customer's row is locked for update (a preview takes it too, for its
+        short transaction): a write that ends one of the customer's entries
+        or computes its cost holds that row for share (_hold_rates), so the
+        two take turns. When that write comes first, the plan waits for it
+        and reads what it wrote, so a stopped entry is re-priced, not cleared
+        as a running timer's; when the plan comes first, the write waits and
+        reads the new wage snapshot. The entries are locked only by the
+        update that re-prices them (_apply_rate_plan), after both rows.
+        change_customer and remove_rate_change lock the customer's row
+        before this, so theirs is the customer's, the user's, then the
+        entries'; that adds no deadlock, as only a bonus write holds the
+        user's row against them, and a bonus write locks no customer."""
         PgDatabase._hold_bonuses(conn)
         customer_name, currency = conn.execute(
-            "select customer_name, currency from customers where key_customer = %s",
+            "select customer_name, currency from customers where key_customer = %s for update",
             (key,)).fetchone()
         before = [tuple(p) for p in conn.execute(
             "select valid_from, valid_to, wage from customer_wages where fk_customer = %s "
@@ -2061,7 +2128,8 @@ class PgDatabase:
         also one that took it after the check (a save racing this one);
         InvalidCustomer for a tracker the user does not have or a negative
         rate; LookupError when the user has no such customer. Its row is
-        locked first."""
+        locked first, so a stop, an added entry or an edit of one of its
+        entries at the same time (_hold_rates) takes turns with the rate."""
         rate = None if wage is None else _rate_values(wage, rate_from, InvalidCustomer)
         with self._tx() as conn:
             old = conn.execute(
@@ -2128,7 +2196,9 @@ class PgDatabase:
         sets it (the entries dated in that span re-priced), and what that did.
         RateConflict when no period starts that day, or for the first period,
         which has no earlier rate; LookupError when the user has no such
-        customer. Its row is locked first."""
+        customer. Its row is locked first, so a stop, an added entry or an
+        edit of one of its entries at the same time (_hold_rates) takes turns
+        with the removal."""
         start = date.fromisoformat(str(valid_from)[:10])
         with self._tx() as conn:
             name = self._one(conn, "select customer_name from customers "

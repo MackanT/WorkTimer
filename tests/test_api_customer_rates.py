@@ -13,13 +13,20 @@ it stops). Request ids make a repeat count once; row-level security makes
 another user's customer not found. NiceGUI's preview_customer_rate and
 set_customer_rate are as they were (C5).
 
+A stop, an added entry or an edit of an entry's times at the same time as a
+rate change or removal takes turns with it (spec next-ui-build-3, ticket 17):
+whichever comes second waits on the customer's row, and the entry ends up at
+the new rate, its cost and bonus never cleared.
+
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
 ones carrying simulated Access tokens (tests/_access.py).
 """
 
 import logging
-from datetime import date
+import threading
+import time
+from datetime import date, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -33,6 +40,7 @@ from src.api import routes_customers
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
+from src.pg_database import KEEP_COLOR
 
 
 class _App(FastAPI):
@@ -535,6 +543,207 @@ def test_the_rate_routes_need_a_sign_in(client, hosted):
                                  json={"valid_from": "2026-06-01"})):
         assert response.status_code == 401
         assert response.json() == {"detail": "Not signed in"}
+
+
+# ── A stop, an added entry or an edit at the same time ──────────────────────
+#
+# Each write runs in a thread of its own, on its own connection from the
+# user's pool, as tests/test_api_bonus.py's do. The first is held inside its
+# transaction, after the step that writes, until the second waits on the
+# customer's row: the rate writes lock it for update, the stops, added
+# entries and edits hold it for share.
+
+
+def _thread(work) -> tuple[threading.Thread, list]:
+    """`work()` in a thread of its own; the list gets its answer, or what it raised."""
+    done = []
+
+    def run():
+        try:
+            done.append(work())
+        except Exception as e:  # handed to the test
+            done.append(e)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, done
+
+
+def _held_after(monkeypatch, db, step: str) -> tuple[threading.Event, threading.Event]:
+    """db's `step` runs, then waits inside its write's transaction, its locks
+    held, until released: (held, release)."""
+    held, release = threading.Event(), threading.Event()
+    real = getattr(db, step)
+
+    def step_then_wait(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        held.set()
+        release.wait(30)
+        return answer
+
+    monkeypatch.setattr(db, step, step_then_wait)
+    return held, release
+
+
+def _waits_on_a_customers_row(admin: str) -> bool:
+    """Whether a statement on a customer's row waits for a lock, within 10 s."""
+    import psycopg
+
+    with psycopg.connect(admin, autocommit=True) as conn:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if conn.execute("select exists (select from pg_stat_activity "
+                            "where datname = current_database() and wait_event_type = 'Lock' "
+                            "and query like '%from customers%')").fetchone()[0]:
+                return True
+            time.sleep(0.05)
+    return False
+
+
+def _one_then_the_other(admin, monkeypatch, db, first, step: str, second) -> tuple:
+    """`first()` held after its `step`, then `second()`; then both done. Their
+    answers, and whether the second waited on the customer's row (checked
+    by the test after what they wrote, so that without the lock the test
+    shows what went wrong)."""
+    held, release = _held_after(monkeypatch, db, step)
+    one, first_done = _thread(first)
+    assert held.wait(10), f"the first write never reached {step}"
+    other, second_done = _thread(second)
+    try:
+        waited = _waits_on_a_customers_row(admin)
+    finally:
+        release.set()
+        one.join(30)
+        other.join(30)
+    for answer in (*first_done, *second_done):
+        if isinstance(answer, Exception):
+            raise answer
+    return first_done[0], second_done[0], waited
+
+
+def _number(value):
+    return None if value is None or value != value else float(value)
+
+
+def _priced(db, day: int) -> tuple:
+    """(wage snapshot, cost, user_bonus) of the one entry dated `day`; cost
+    and user_bonus None while it runs."""
+    df = db.fetch_query("select wage_snapshot, cost, user_bonus from time_entries "
+                        "where deleted_at is null and fk_date = %s", (day,))
+    [(wage, cost, user_bonus)] = df.itertuples(index=False)
+    return int(wage), _number(cost), _number(user_bonus)
+
+
+RATE_WRITES = {
+    # Build 2's Change rate: 1100 from 1 Jul. Re-prices 1 Jul and 15 Jul.
+    "a change": (lambda db, acme: db.change_customer(
+        acme, "Acme", KEEP_COLOR, None, None, None, [], 1100, "2026-07-01").entries_repriced,
+        (1100, 2200.0, 220.0), False),
+    # The change on 1 Jun removed: 1000 up to 30 Sep. Re-prices 1 Jul and 15 Jul.
+    "a removal": (lambda db, acme: db.remove_rate_change(acme, "2026-06-01").entries,
+                  (1000, 2000.0, 200.0), False),
+    # NiceGUI's rate: 1100 from 1 Jul, as "a change".
+    "NiceGUI's rate": (lambda db, acme: db.set_customer_rate(
+        "Acme", 1100, "2026-07-01")["entries"], (1100, 2200.0, 220.0), True),
+}
+"""How the rate is written: (the write, answering how many entries it
+re-priced; a 2-hour entry on 20 Jul after it, as _priced gives it; whether
+the count includes a running timer, as NiceGUI's always has)."""
+
+STOPS = {
+    "the API's stop": lambda db, cid, pid: db.stop_timer(pid, end_time=datetime(2026, 7, 20, 11)),
+    "NiceGUI's stop": lambda db, cid, pid: db.insert_time_row(cid, pid,
+                                                               end_time="2026-07-20 11:00"),
+}
+"""A stop at 11:00 of the timer started at 09:00 on 20 Jul."""
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("write", RATE_WRITES)
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("first", ["the rate", "the stop"])
+def test_a_stop_and_a_rate_write_at_the_same_time_take_turns(app_db, tmp_path, monkeypatch,
+                                                             first, stop, write):
+    """Either way the stopped entry has the new rate's cost and its bonus: a
+    stop that comes second waits and prices it at the new wage snapshot, and
+    a rate write that comes second waits and re-prices the ended entry (and
+    counts it) instead of clearing its cost and user_bonus as a running
+    timer's."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme, build = _customer(db, "Acme"), _ids(db, "Acme", "Build")
+    db.insert_timer_start_row(*build, "2026-07-20 09:00")  # at 1200
+    rate_write, priced, counts_running = RATE_WRITES[write]
+
+    def write_rate():
+        return rate_write(db, acme)
+
+    def stopping():
+        return STOPS[stop](db, *build)
+
+    if first == "the rate":
+        repriced, _, waited = _one_then_the_other(app_db, monkeypatch, db, write_rate,
+                                                  "_apply_rate_plan", stopping)
+    else:
+        _, repriced, waited = _one_then_the_other(app_db, monkeypatch, db, stopping, "_stop",
+                                                  write_rate)
+
+    assert _priced(db, 20260720) == priced
+    # The entry stopped before the rate write is counted; a running timer only by NiceGUI's.
+    assert repriced == 2 + (first == "the stop" or counts_running)
+    assert waited, "the second write did not wait on the customer's row"
+
+
+PRICED_WRITES = {
+    "the API's edit": (lambda db, cid, pid, tid: db.edit_finished_entry(
+        tid, datetime(2026, 7, 15, 9), datetime(2026, 7, 15, 11)),
+        "_edit_time_entry", 20260715, False),
+    "NiceGUI's edit": (lambda db, cid, pid, tid: db.update_time_entry(
+        tid, "2026-07-15 09:00", "2026-07-15 11:00"), "_edit_time_entry", 20260715, False),
+    "the API's add": (lambda db, cid, pid, tid: db.add_time_entry(
+        pid, datetime(2026, 7, 20, 9), datetime(2026, 7, 20, 11)), "_stop", 20260720, True),
+    "NiceGUI's add": (lambda db, cid, pid, tid: db.insert_manual_time_row(
+        cid, pid, "2026-07-20 09:00", "2026-07-20 11:00"), "_stop", 20260720, True),
+}
+"""The other writes that price an entry: (the write, given Build's ids and
+the key of the 1.5-hour entry on 15 Jul, which the edits make 2 hours long;
+the step after which it has written; the day of its 2-hour entry; whether
+that entry is a new one)."""
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("entry_write", PRICED_WRITES)
+@pytest.mark.parametrize("first", ["the rate", "the entry"])
+def test_an_edit_or_an_added_entry_and_a_rate_change_take_turns(app_db, tmp_path, monkeypatch,
+                                                                first, entry_write):
+    """As with a stop: the 2-hour entry ends up at the new rate, 1100, with
+    its bonus, whichever comes first. A rate change that comes second
+    re-prices the edited entry's new times, or the new entry (and counts
+    it)."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme, build = _customer(db, "Acme"), _ids(db, "Acme", "Build")
+    edited = int(db.fetch_query("select key_time_entry from time_entries "
+                                "where fk_date = 20260715").iloc[0, 0])
+    write, step, day, new = PRICED_WRITES[entry_write]
+    rate_write, priced, _ = RATE_WRITES["a change"]
+
+    def write_rate():
+        return rate_write(db, acme)
+
+    def pricing():
+        return write(db, *build, edited)
+
+    if first == "the rate":
+        repriced, _, waited = _one_then_the_other(app_db, monkeypatch, db, write_rate,
+                                                  "_apply_rate_plan", pricing)
+    else:
+        _, repriced, waited = _one_then_the_other(app_db, monkeypatch, db, pricing, step,
+                                                  write_rate)
+
+    assert _priced(db, day) == priced
+    assert repriced == 2 + (first == "the entry" and new)
+    assert waited, "the second write did not wait on the customer's row"
 
 
 # ── The data layer ──────────────────────────────────────────────────────────
