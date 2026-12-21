@@ -1,8 +1,10 @@
 """scripts/seed_demo.py (spec next-ui-build-1 B9): made-up data for local work
 and the end-to-end tests, written through the data layer as user 1 into an
 empty database, which it creates and migrates; what build 2's forms need of
-it (spec next-ui-build-2 C12); and its refusal of any database that has time
-entries, users who signed in or customers.
+it (spec next-ui-build-2 C12) and what build 3's add (spec next-ui-build-3
+C12: two trackers on no customer with expiring tokens, a second disabled
+customer, a disabled project on a second enabled customer); and its refusal
+of any database that has time entries, users who signed in or customers.
 
 On throwaway databases of the dev Postgres, as the admin role the script
 takes; what it wrote is read back as the app reads it (PgDatabase on
@@ -82,11 +84,11 @@ def test_the_seed_fills_an_empty_database(seeded, pg_db):
         "Acme Analytics": "EUR"}
     projects = layer.get_data_input_list()
     per_customer = projects.groupby("customer_name")["project_id"].count()
-    assert per_customer.between(2, 4).all() and len(per_customer) == 6
-    assert len(projects) == result.projects == 17
-    assert result.customers == 6
+    assert per_customer.between(2, 4).all() and len(per_customer) == 7
+    assert len(projects) == result.projects == 20
+    assert result.customers == 7
     # A wage history (three raises) and a bonus that went up.
-    assert _count(pg_db, "customer_wages") == 9
+    assert _count(pg_db, "customer_wages") == 10
     assert _count(pg_db, "bonuses") == 2
 
 
@@ -113,8 +115,10 @@ def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp
     third project."""
     _, layer = seeded
 
-    [tracker] = layer.get_trackers().to_dict("records")
-    assert (tracker["tracker_name"], tracker["integration_type"]) == ("Demo tracker", "demo")
+    [tracker] = [t for t in layer.get_trackers().to_dict("records")
+                 if t["integration_type"] == "demo"]
+    assert tracker["tracker_name"] == "Demo tracker"
+    assert tracker["token_expires"] is None  # never warned about
     # Placeholders the app needs to list the connection; the token readable
     # with the data folder's key, as the app decrypts it.
     [connection] = layer.get_tracker_connections().to_dict("records")
@@ -129,26 +133,40 @@ def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp
 # ── What build 2's forms show (spec next-ui-build-2 C12) ────────────────────
 
 
-def test_a_disabled_customer_and_a_disabled_project_on_an_enabled_one(seeded):
+def test_disabled_customers_and_disabled_projects_on_enabled_ones(seeded):
+    """Two of each (build 3, C12): Enable again offers a choice."""
     _, layer = seeded
 
-    assert layer.get_disabled_customer_names()["customer_name"].tolist() == ["Norrby Media"]
+    assert layer.get_disabled_customer_names()["customer_name"].tolist() == [
+        "Kvarnby Tryck", "Norrby Media"]
     disabled = layer.get_disabled_projects_with_customer()
     assert list(zip(disabled["customer_name"], disabled["project_name"])) == [
-        ("Acme Analytics", "Training")]
-    assert "Acme Analytics" in [c.customer_name for c in layer.get_time_tracker_customers()]
-    # The disabled customer keeps its projects, as Enable brings it back.
+        ("Acme Analytics", "Training"), ("Granvik Logistik", "Fleet pilot")]
+    enabled = [c.customer_name for c in layer.get_time_tracker_customers()]
+    assert {"Acme Analytics", "Granvik Logistik"} <= set(enabled)
+    # A disabled customer keeps its projects, as Enable brings it back.
     projects = layer.get_data_input_list()
-    norrby = projects[projects.customer_name == "Norrby Media"]
-    assert sorted(norrby.project_name) == ["Campaign site", "Video edits"]
-    assert (norrby.p_current == 1).all() and (norrby.c_current == 0).all()
+    for customer, names in (("Norrby Media", ["Campaign site", "Video edits"]),
+                            ("Kvarnby Tryck", ["Catalogue", "Price lists"])):
+        rows = projects[projects.customer_name == customer]
+        assert sorted(rows.project_name) == names
+        assert (rows.p_current == 1).all() and (rows.c_current == 0).all()
+
+
+def test_disabled_projects_have_no_entries(seeded, pg_db):
+    rows = _rows(pg_db, """
+        select p.project_name, count(te.key_time_entry) from projects p
+        left join time_entries te on te.fk_project = p.key_project
+        where not p.is_enabled group by p.project_name order by p.project_name""")
+
+    assert rows == [("Fleet pilot", 0), ("Training", 0)]
 
 
 def test_every_customer_but_one_has_a_colour(seeded, pg_db):
     _, layer = seeded
 
     colours = dict(_rows(pg_db, "select customer_name, color from customers"))
-    assert len(colours) == 6
+    assert len(colours) == 7
     assert [name for name, colour in colours.items() if colour is None] == ["Tallbacka Bygg"]
     assert all(re.fullmatch(r"#[0-9a-f]{6}", c) for c in colours.values() if c is not None)
     # The one without is on the Time Tracker, so a card without a dot shows.
@@ -231,6 +249,81 @@ def test_the_weeks_entries_and_the_midnight_one_whatever_the_day(
     assert len(week) >= 3 and all(e["end_time"] <= now for e in week)
     [crossing] = [e for e in every if e["end_time"][:10] != e["start_time"][:10]]
     assert crossing["end_time"] <= now
+
+
+# ── What build 3 adds (spec next-ui-build-3 C12) ────────────────────────────
+
+
+def _spare_trackers(layer) -> dict[str, dict]:
+    """The seed's trackers but the Demo tracker, by name, as stored."""
+    return {t["tracker_name"]: t for t in layer.get_trackers().to_dict("records")
+            if t["integration_type"] != "demo"}
+
+
+def test_two_trackers_on_no_customer_with_placeholder_tokens(seeded, pg_db):
+    """Company DevOps (an organisation) and Company Jira (a site and an
+    account email): no customer is on them, so the app never connects to
+    them; their tokens are the placeholders, encrypted."""
+    _, layer = seeded
+
+    trackers = _spare_trackers(layer)
+    assert {name: t["integration_type"] for name, t in trackers.items()} == {
+        "Company DevOps": "devops", "Company Jira": "jira"}
+    devops, jira = seed_demo.SPARE_TRACKERS
+    assert layer.get_tracker_credentials("Company DevOps") == (
+        "devops", devops.address, devops.token)
+    assert layer.get_tracker_credentials("Company Jira") == (
+        "jira", jira.address, f"{jira.email}:{jira.token}")
+    for spare in seed_demo.SPARE_TRACKERS:  # stored encrypted, never as written
+        assert spare.token not in trackers[spare.name]["pat_token"]
+    # No customer on them, enabled or not: the app connects only the Demo one.
+    assert _rows(pg_db, """
+        select t.tracker_name, count(c.key_customer) from trackers t
+        left join customers c on c.fk_tracker = t.key_tracker
+        group by t.tracker_name order by t.tracker_name""") == [
+        ("Company DevOps", 0), ("Company Jira", 0), ("Demo tracker", 1)]
+    assert list(layer.get_tracker_connections()["customer_name"]) == ["Demo Webshop"]
+
+
+def test_the_spare_trackers_addresses_are_ones_no_one_can_register(seeded):
+    """Company DevOps' organisation is a name Azure DevOps refuses (letters,
+    digits and hyphens only, a letter or digit at each end), Company Jira's
+    site a host under .invalid (RFC 2606): a Test connection on them reaches
+    no one's tracker."""
+    _, layer = seeded
+    trackers = _spare_trackers(layer)
+    azure_name = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
+
+    devops, jira = trackers["Company DevOps"]["org_url"], trackers["Company Jira"]["org_url"]
+
+    assert devops == "worktimer-made-up.invalid"
+    assert not azure_name.fullmatch(devops)
+    assert jira == "worktimer-made-up.atlassian.invalid"
+    assert jira.endswith(".invalid")
+
+
+def test_the_tokens_expire_in_20_and_5_days_from_the_seed_day(
+        pg_db, pg_logins, tmp_path, null_logger, monkeypatch):
+    """Counted from the day the seed runs on the user's calendar, so the
+    token warning always shows: the Jira tracker's critical, the DevOps
+    tracker's a warning (NiceGUI's token_expiry_level, decision 41's
+    levels). The Demo tracker is never warned about."""
+    zone = ZoneInfo(clock.DEFAULT_ZONE)
+    local = datetime(2026, 3, 3, 0, 30)  # the user's March 3, still March 2 in UTC
+    monkeypatch.setattr(
+        clock, "now_in",
+        lambda tz: local.replace(tzinfo=zone).astimezone(tz).replace(tzinfo=None))
+    seed_demo.seed(pg_db, tmp_path / "data")
+    layer = _layer(pg_db, pg_logins, tmp_path / "data", null_logger)
+    try:
+        expiries = dict(layer.get_tracker_expiries().itertuples(index=False))
+    finally:
+        layer.close()
+
+    assert expiries == {"Company DevOps": "2026-03-23", "Company Jira": "2026-03-08"}
+    levels = {name: helpers.token_expiry_level(day, local.date())
+              for name, day in expiries.items()}
+    assert levels == {"Company DevOps": ("warning", 20), "Company Jira": ("critical", 5)}
 
 
 def test_a_few_notes(seeded, tmp_path):

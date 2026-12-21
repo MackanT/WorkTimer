@@ -4,6 +4,83 @@
  */
 
 export interface paths {
+    "/api/bonus": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Bonus
+         * @description The user's current bonus, the period that covers today on their
+         *     calendar (null when none does), and every period, newest first.
+         */
+        get: operations["bonus"];
+        put?: never;
+        /**
+         * Change Bonus
+         * @description Make the percent the user's bonus from its day on, and answer what
+         *     that did: the open period ends the day before, and the finished entries
+         *     dated from then whose bonus it changes are re-priced; a running timer
+         *     takes the new bonus when it stops. 409 for a day on or before the latest
+         *     period's start, and for the percent the bonus already is. With a request
+         *     id, a repeat within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["change_bonus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bonus/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bonus Preview
+         * @description What the bonus from its day would re-price, as the Bonus drawer tells
+         *     it before saving: the periods before and after, and the finished entries
+         *     re-priced with their bonus before and after, per currency. Refused as a
+         *     save would be. Nothing changes.
+         */
+        post: operations["bonus_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bonus/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Bonus
+         * @description Remove the bonus change on its day, and answer what that did: the
+         *     period before it takes its days, the entries dated there re-priced. 409
+         *     for the first period, which has no earlier bonus, and for a day no period
+         *     starts on. With a request id, a repeat within 24 hours gets the first
+         *     answer and changes nothing.
+         */
+        post: operations["remove_bonus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers": {
         parameters: {
             query?: never;
@@ -13,7 +90,8 @@ export interface paths {
         };
         /**
          * Customers
-         * @description Every customer of the user's, enabled or not, in the user's order.
+         * @description Every customer of the user's, enabled or not, in the user's order,
+         *     each with its colour (null without one).
          */
         get: operations["customers"];
         put?: never;
@@ -73,8 +151,8 @@ export interface paths {
         /**
          * Disable Customer
          * @description Disable the customer, and answer it as it is then: it and its
-         *     projects leave the Time Tracker, the Data Input page can enable it again,
-         *     and the user's tracker connection restarts in the background. 409 "A
+         *     projects leave the Time Tracker, Add customer can enable it again, and
+         *     the user's tracker connection restarts in the background. 409 "A
          *     timer runs on <project>. Stop it first." while one runs on any of its
          *     projects. With a request id, a repeat within 24 hours gets the first
          *     answer and changes nothing.
@@ -360,11 +438,35 @@ export interface paths {
         /**
          * Disable Project
          * @description Disable the project, and answer it as it is then: it leaves the Time
-         *     Tracker, and the Data Input page can enable it again. 409 "A timer runs
-         *     on <project>. Stop it first." while one does. With a request id, a
-         *     repeat within 24 hours gets the first answer and changes nothing.
+         *     Tracker, and Add project can enable it again. 409 "A timer runs on
+         *     <project>. Stop it first." while one does. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
          */
         post: operations["disable_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Project
+         * @description Enable a disabled project again, its default work item and time as
+         *     they were, and answer it as it is then: it is back on the Time Tracker.
+         *     An enabled one stays as it is. 409 "<customer> is disabled" for a project
+         *     of a disabled customer. With a request id, a repeat within 24 hours gets
+         *     the first answer and changes nothing.
+         */
+        post: operations["enable_project"];
         delete?: never;
         options?: never;
         head?: never;
@@ -403,10 +505,11 @@ export interface paths {
         };
         /**
          * Time Tracker
-         * @description Every enabled customer in the user's order, each with its currency and
+         * @description Every enabled customer in the user's order, each with its currency,
          *     its enabled projects' hours and bonus in the range (running timers counted
-         *     up to now), and the range itself. 422 when only one of start and end is
-         *     given, when a span comes with them, or when start is after end.
+         *     up to now) and its disabled projects, and the range itself. 422 when only
+         *     one of start and end is given, when a span comes with them, or when start
+         *     is after end.
          */
         get: operations["time_tracker"];
         put?: never;
@@ -574,12 +677,102 @@ export interface paths {
         };
         /**
          * Trackers
-         * @description The user's trackers by name, each with its type: the customer form's
-         *     Tracker choices.
+         * @description The user's trackers by name, each with its type, address, whether a
+         *     token is stored and its expiry, its enabled customers and, for Jira, the
+         *     account email: the customer form's Tracker choices and the Trackers
+         *     drawer's list. Never a token.
          */
         get: operations["trackers"];
         put?: never;
+        /**
+         * Add Tracker
+         * @description Add a tracker, its token stored encrypted, and answer it as it is
+         *     then (without the token). Azure DevOps needs its organisation and
+         *     personal access token, Jira its site, account email and API token. The
+         *     user's tracker connection restarts in the background. With a request id,
+         *     a repeat within 24 hours gets the first answer and adds nothing. 503,
+         *     adding nothing, when the server can't encrypt the token: its repeat runs
+         *     again.
+         */
+        post: operations["add_tracker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Connection
+         * @description Try the tracker form's values without saving anything: the provider
+         *     connects in a thread of Test connection's own, for 15 seconds at most,
+         *     and the answer says whether it did and what it lists, or the tracker's
+         *     message why not (the tokens taken out). With `stored`, that tracker's
+         *     stored token, Jira email and address fill the fields left empty, when it
+         *     is of the same type and the address is its own or empty. One test per
+         *     user at a time: 409 while theirs still runs, also one whose answer said
+         *     it timed out. The Demo tracker answers in demo mode only.
+         */
+        post: operations["test_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/{tracker_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Tracker
+         * @description Rename the tracker and set its address, token and expiry, and answer
+         *     it as it is then (without the token). An empty or missing token keeps
+         *     the stored one, and so does an empty Jira email; a null expiry clears
+         *     it; the type stays, and the Demo tracker changes its name and expiry
+         *     only. Its customers keep it. The user's tracker connection restarts in
+         *     the background. With a request id, a repeat within 24 hours gets the
+         *     first answer and changes nothing. 422 "Paste the token again: …" when
+         *     the stored token kept is one the server can't read; 503, changing
+         *     nothing, when it can't encrypt the new one: its repeat runs again.
+         */
+        put: operations["update_tracker"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trackers/{tracker_name}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Tracker
+         * @description Delete the tracker, and answer the customers it was taken off: they
+         *     keep their projects and time, without a tracker. The user's tracker
+         *     connection restarts in the background. With a request id, a repeat
+         *     within 24 hours gets the first answer and changes nothing.
+         */
+        post: operations["delete_tracker"];
         delete?: never;
         options?: never;
         head?: never;
@@ -759,6 +952,50 @@ export interface components {
             work_item_id?: number | null;
         };
         /**
+         * AddTracker
+         * @description Add a tracker (POST /api/trackers): Azure DevOps with its organisation
+         *     and personal access token, or Jira with its site, account email and API
+         *     token. The token is stored encrypted and never answered.
+         */
+        AddTracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site: needed
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email, needed
+             */
+            email?: string | null;
+            /**
+             * Name
+             * @description Its name: no other tracker's of the user's
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Token
+             * @description The personal access token (Azure DevOps) or API token (Jira): needed
+             */
+            token?: string | null;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null for none
+             */
+            token_expires?: string | null;
+            /**
+             * Type
+             * @description Azure DevOps or Jira; it never changes after
+             * @enum {string}
+             */
+            type: "devops" | "jira";
+        };
+        /**
          * AddedEntry
          * @description The time entry an add saved, and what the tracker answered.
          */
@@ -824,6 +1061,205 @@ export interface components {
         ApiError: {
             /** Detail */
             detail: string;
+        };
+        /**
+         * Bonus
+         * @description The user's bonus and its history (GET /api/bonus).
+         */
+        Bonus: {
+            /** @description The period that covers today on the user's calendar, the bonus a timer started today takes; null when none does (no bonus yet, the last period has ended, or the first starts later) */
+            current: components["schemas"]["CurrentBonus"] | null;
+            /**
+             * Periods
+             * @description Every period, newest first: one starting after today comes before today's
+             */
+            periods: components["schemas"]["BonusPeriod"][];
+        };
+        /**
+         * BonusAmount
+         * @description The re-priced entries' bonus in one currency: money is never totalled
+         *     across currencies.
+         */
+        BonusAmount: {
+            /**
+             * After
+             * @description Their bonus after, to 2 decimals
+             */
+            after: number;
+            /**
+             * Before
+             * @description Their bonus before, to 2 decimals
+             */
+            before: number;
+            /**
+             * Currency
+             * @description ISO 4217 code: the entries' customers'
+             */
+            currency: string;
+            /**
+             * Entries
+             * @description The finished entries re-priced in it
+             */
+            entries: number;
+        };
+        /**
+         * BonusChange
+         * @description A bonus from a day on, back-dated or not: the finished entries dated from
+         *     then whose bonus it changes are re-priced from their own hourly rate.
+         */
+        BonusChange: {
+            /**
+             * Percent
+             * @description The new bonus, in percent
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)
+             */
+            valid_from: string;
+        };
+        /**
+         * BonusPeriod
+         * @description A period of the user's bonus. A day outside every period has none.
+         */
+        BonusPeriod: {
+            /**
+             * Percent
+             * @description The bonus in percent of what the user bills, to 2 decimals
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+            /**
+             * Valid To
+             * @description Its last day; null while it is in force
+             */
+            valid_to: string | null;
+        };
+        /**
+         * BonusPlan
+         * @description What a bonus change re-prices: the preview's answer (POST
+         *     /api/bonus/preview, nothing changed), or what a change (POST /api/bonus)
+         *     or a removal (POST /api/bonus/remove) did.
+         */
+        BonusPlan: {
+            /**
+             * After
+             * @description The bonus periods after, newest first
+             */
+            after: components["schemas"]["BonusPeriod"][];
+            /**
+             * Amounts
+             * @description The re-priced entries' bonus before and after, per currency, in currency order; empty when none is re-priced
+             */
+            amounts: components["schemas"]["BonusAmount"][];
+            /**
+             * Before
+             * @description The bonus periods before, newest first
+             */
+            before: components["schemas"]["BonusPeriod"][];
+            /**
+             * Entries
+             * @description The finished time entries re-priced: those dated where the bonus changes. A running timer takes the new bonus and is priced at it when it stops
+             */
+            entries: number;
+            /**
+             * First Day
+             * @description The first re-priced entry's date
+             */
+            first_day: string | null;
+            /**
+             * Last Day
+             * @description The last re-priced entry's date
+             */
+            last_day: string | null;
+            /**
+             * Percent
+             * @description The bonus from valid_from on, in percent; for a removal the earlier period's, which takes the removed one's days
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day
+             */
+            valid_from: string;
+        };
+        /**
+         * ConnectionResult
+         * @description What Test connection found; nothing was saved.
+         */
+        ConnectionResult: {
+            /**
+             * Message
+             * @description The projects it lists, or why it did not connect (the tracker's own message, never the token)
+             */
+            message: string;
+            /**
+             * Ok
+             * @description The tracker answered and listed its projects
+             */
+            ok: boolean;
+        };
+        /**
+         * ConnectionTest
+         * @description Test connection (POST /api/trackers/test): the tracker form's values,
+         *     tried without saving anything. With `stored`, that tracker's stored token,
+         *     Jira email and address fill the fields left empty, when it is of the same
+         *     type and the address typed is its own or empty: a stored token is only
+         *     ever sent where it came from.
+         */
+        ConnectionTest: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email
+             */
+            email?: string | null;
+            /**
+             * Stored
+             * @description The tracker whose stored credentials fill the empty fields (the update form's, by its saved name); null for a new one
+             */
+            stored?: string | null;
+            /**
+             * Token
+             * @description The token typed; empty: the stored one
+             */
+            token?: string | null;
+            /**
+             * Type
+             * @description The form's type
+             * @enum {string}
+             */
+            type: "devops" | "jira" | "demo";
+        };
+        /**
+         * CurrentBonus
+         * @description The user's bonus today: the period that covers today on their calendar,
+         *     the bonus a timer started today takes.
+         */
+        CurrentBonus: {
+            /**
+             * Percent
+             * @description In percent, to 2 decimals
+             */
+            percent: number;
+            /**
+             * Valid From
+             * Format: date
+             * @description The day it started
+             */
+            valid_from: string;
         };
         /**
          * CustomerDetails
@@ -927,7 +1363,7 @@ export interface components {
          */
         Customers: {
             /** Customers */
-            customers: components["schemas"]["CustomerSummary"][];
+            customers: components["schemas"]["ListedCustomer"][];
         };
         /**
          * DeleteEntry
@@ -935,6 +1371,18 @@ export interface components {
          *     entries' Delete. A running timer's entry is the stop dialog's to discard.
          */
         DeleteEntry: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
+        /**
+         * DeleteTracker
+         * @description Delete a tracker (POST /api/trackers/{name}/delete): its customers
+         *     keep their projects and time, without a tracker.
+         */
+        DeleteTracker: {
             /**
              * Request Id
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
@@ -958,10 +1406,23 @@ export interface components {
             project_id: number;
         };
         /**
+         * DeletedTracker
+         * @description A tracker a delete removed.
+         */
+        DeletedTracker: {
+            /**
+             * Customers
+             * @description The customers it was taken off, enabled or not: none has a tracker now
+             */
+            customers: string[];
+            /** Name */
+            name: string;
+        };
+        /**
          * Disable
-         * @description Disable a project or a customer: it leaves the Time Tracker, and the
-         *     Data Input page can enable it again. Refused while a timer runs on the
-         *     project, or on any of the customer's projects.
+         * @description Disable a project or a customer: it leaves the Time Tracker, and Add
+         *     project or Add customer can enable it again. Refused while a timer runs
+         *     on the project, or on any of the customer's projects.
          */
         Disable: {
             /**
@@ -969,6 +1430,20 @@ export interface components {
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+        };
+        /**
+         * DisabledProject
+         * @description One of a customer's disabled projects: the customer ⋮'s "Enable a
+         *     project" lists it (spec next-ui-build-3 C1, decision 43).
+         */
+        DisabledProject: {
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * DiscardTimer
@@ -1041,10 +1516,46 @@ export interface components {
              */
             request_id?: string | null;
         };
+        /**
+         * EnableProject
+         * @description Enable a disabled project again (POST /api/projects/{id}/enable), its
+         *     default work item and time as they were (spec next-ui-build-3 C1).
+         */
+        EnableProject: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * ListedCustomer
+         * @description A customer as GET /api/customers lists it: also its colour, the
+         *     disabled ones' too (Add customer's disabled rows show it).
+         */
+        ListedCustomer: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null without one
+             */
+            color: string | null;
+            /**
+             * Enabled
+             * @description On the Time Tracker
+             */
+            enabled: boolean;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
         };
         /**
          * Me
@@ -1240,6 +1751,24 @@ export interface components {
             wage: number;
         };
         /**
+         * RemoveBonus
+         * @description Remove a bonus change (POST /api/bonus/remove): the period before it
+         *     takes its days, its entries re-priced.
+         */
+        RemoveBonus: {
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description The first day of the period to remove: not the first period's, which has no earlier bonus
+             */
+            valid_from: string;
+        };
+        /**
          * RemoveRate
          * @description Remove a rate change (POST /api/customers/{id}/rates/remove): the
          *     earlier period's rate applies from its day, its entries re-priced.
@@ -1309,6 +1838,28 @@ export interface components {
         RunningTimers: {
             /** Timers */
             timers: components["schemas"]["RunningTimer"][];
+        };
+        /**
+         * SaveBonus
+         * @description Change the bonus (POST /api/bonus): the open period ends the day before.
+         */
+        SaveBonus: {
+            /**
+             * Percent
+             * @description The new bonus, in percent
+             */
+            percent: number;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Valid From
+             * Format: date
+             * @description Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)
+             */
+            valid_from: string;
         };
         /**
          * SaveOrder
@@ -1506,6 +2057,11 @@ export interface components {
              */
             currency: string;
             /**
+             * Disabled Projects
+             * @description Its disabled projects, in the user's order: the ⋮'s "Enable a project" (POST /api/projects/{id}/enable); empty when none
+             */
+            disabled_projects?: components["schemas"]["DisabledProject"][];
+            /**
              * Id
              * @description The customer's key
              */
@@ -1630,11 +2186,42 @@ export interface components {
         };
         /**
          * Tracker
-         * @description One of the user's trackers, as the customer form's Tracker offers it.
+         * @description One of the user's trackers: what the customer form's Tracker offers and
+         *     the Trackers drawer lists. Never its token: only whether one is stored.
          */
         Tracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site; null when none is stored
+             */
+            address: string | null;
+            /**
+             * Customers
+             * @description The user's enabled customers on it, in the Time Tracker's order
+             */
+            customers: string[];
+            /**
+             * Disabled Customers
+             * @description The user's disabled customers on it, in the Time Tracker's order: a delete takes it off them too
+             */
+            disabled_customers: string[];
+            /**
+             * Email
+             * @description Jira: the account email, as stored with its API token; null for the other types or without one
+             */
+            email: string | null;
+            /**
+             * Has Token
+             * @description A token is stored that this server can read: false for one a backup restored without its key holds, which is pasted again
+             */
+            has_token: boolean;
             /** Name */
             name: string;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null for none
+             */
+            token_expires: string | null;
             /**
              * Type
              * @enum {string}
@@ -1835,6 +2422,44 @@ export interface components {
             work_item_id: number | null;
         };
         /**
+         * UpdateTracker
+         * @description Change a tracker (PUT /api/trackers/{name}): its name, address, token
+         *     and expiry. Its type stays as it is; the Demo tracker's name and expiry
+         *     are all that change.
+         */
+        UpdateTracker: {
+            /**
+             * Address
+             * @description The Azure DevOps organisation or the Jira site: needed for those
+             */
+            address?: string | null;
+            /**
+             * Email
+             * @description Jira: the account email; empty or left out keeps the stored one
+             */
+            email?: string | null;
+            /**
+             * Name
+             * @description Its name: another renames it, to no other tracker's of the user's
+             */
+            name: string;
+            /**
+             * Request Id
+             * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
+             */
+            request_id?: string | null;
+            /**
+             * Token
+             * @description A new token; empty or left out keeps the stored one
+             */
+            token?: string | null;
+            /**
+             * Token Expires
+             * @description The token's expiry date; null clears it
+             */
+            token_expires: string | null;
+        };
+        /**
          * UpdatedCustomer
          * @description A customer an update saved, and what its rate change re-priced.
          */
@@ -1880,6 +2505,184 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bonus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    change_bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveBonus"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A date on or before the latest period's start, or the percent the bonus already is */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a percent outside 0 to 100, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bonus_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BonusChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A date on or before the latest period's start, or the percent the bonus already is */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A bad value: a percent outside 0 to 100, not a date */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_bonus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveBonus"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BonusPlan"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The first period, or a day no period starts on */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     customers: {
         parameters: {
             query?: never;
@@ -2844,6 +3647,69 @@ export interface operations {
             };
         };
     };
+    enable_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's key */
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnableProject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The project's customer is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     project_entries: {
         parameters: {
             query: {
@@ -3271,6 +4137,248 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has a tracker of that name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the tracker needs is missing or bad */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server can't encrypt the token (its setup): nothing was saved */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    test_connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionTest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionResult"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user's last connection test still runs */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tracker's name, as saved */
+                tracker_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another tracker of the user's has the name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the tracker needs is missing or bad, or the stored token kept can't be read here */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server can't encrypt the token (its setup): nothing was saved */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_tracker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The tracker's name */
+                tracker_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteTracker"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedTracker"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user has no such tracker */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

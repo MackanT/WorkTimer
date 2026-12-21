@@ -4,17 +4,32 @@ end-to-end tests (spec next-ui-build-1 B9; decision 6: made-up data only).
     uv run scripts/seed_demo.py [--database-url URL] [--data-dir DIR] [--fresh]
 
 What it writes, through the data layer (src/pg_database.py) as user 1, the
-single-user install's user, dated around today on that user's calendar: six
+single-user install's user, dated around today on that user's calendar: seven
 customers (Acme Analytics in EUR; Demo Webshop on the Demo tracker, with both
-of its projects, Data Platform as its more tracker projects; Norrby Media
-disabled), each with a colour but Tallbacka Bygg, 2-4 projects each (Acme
-Analytics' Training disabled), their hourly rates (Granvik Logistik in three
-periods, Solberga Energi in two), a bonus that went up two months ago, and
-about three months of time entries on weekdays, some with a comment and the
-Demo customer's with work items. Besides those, whatever the day: three
-entries this week on WEEK_PROJECT, and one on it that crosses midnight (spec
-next-ui-build-2 C12: what its forms show). No timer runs. A few notes go into
-user 1's notes folder under --data-dir.
+of its projects, Data Platform as its more tracker projects; Norrby Media and
+Kvarnby Tryck disabled), each with a colour but Tallbacka Bygg, 2-4 projects
+each (Acme Analytics' Training and Granvik Logistik's Fleet pilot disabled),
+their hourly rates (Granvik Logistik in three periods, Solberga Energi in
+two), a bonus that went up two months ago, and about three months of time
+entries on weekdays, some with a comment and the Demo customer's with work
+items. Besides those, whatever the day: three entries this week on
+WEEK_PROJECT, and one on it that crosses midnight (spec next-ui-build-2 C12:
+what its forms show). No timer runs. A few notes go into user 1's notes folder
+under --data-dir.
+
+Added for build 3 (spec next-ui-build-3 C12: the Trackers drawer, the token
+warning and Enable again): SPARE_TRACKERS, two trackers on no customer, so the
+app never connects to them, each with a made-up placeholder token and an
+expiry counted from the day the seed runs: Company DevOps (an organisation,
+its token expiring in 20 days) and Company Jira (a site and an account email,
+its token expiring in 5 days). Their addresses are ones no one can register
+(spec next-ui-build-3, ticket 14), so even Test connection reaches no one: the
+organisation holds a ".", which Azure DevOps refuses in a name (letters,
+digits and hyphens only; the app checks no more than that one is given), and
+the site is a host under ".invalid" (RFC 2606). The Demo tracker gets no
+expiry. The second
+disabled customer (Kvarnby Tryck) and the disabled project on a second enabled
+customer (Granvik Logistik's Fleet pilot) are the ones named above.
 
 --database-url names the database as the server's admin role, as
 DATABASE_URL_ADMIN does (default: the dev stack's wt_e2e). The database is
@@ -24,9 +39,9 @@ in as the same role and acts as the app's role, worktimer_app (libpq's
 role's password changes.
 
 --data-dir is the app's data folder (default: the repo's data/, the app's own
-when run from source). The Demo tracker's placeholder token is encrypted with
-the token key there, the one the app decrypts it with; without a token the app
-would skip the tracker. The Demo tracker itself exists only with
+when run from source). Every tracker's placeholder token is encrypted with the
+token key there, the one the app decrypts it with; without a token the app
+would skip the Demo tracker. The Demo tracker itself exists only with
 WORKTIMER_DEMO=1 (spec B8); without it the Demo customer is an ordinary one.
 
 Refused: a database that has time entries, users who signed in, or customers.
@@ -71,6 +86,33 @@ DEMO_TOKEN = "made-up placeholder: the Demo tracker needs no token"
 
 
 @dataclass(frozen=True)
+class SpareTracker:
+    """A tracker on no customer: listed and warned about, never connected."""
+
+    name: str
+    kind: str
+    """Its integration_type: devops or jira."""
+    address: str
+    """The DevOps organisation or the Jira site: one no one can register."""
+    token: str
+    """A made-up placeholder, stored encrypted (for Jira the API token,
+    stored as email:token)."""
+    expires_in: int
+    """Its token expires this many days after the day the seed runs."""
+    email: str | None = None
+    """Jira's account email; None for DevOps."""
+
+
+SPARE_TRACKERS = (
+    SpareTracker("Company DevOps", "devops", "worktimer-made-up.invalid",
+                 "made-up placeholder: Company DevOps' token", 20),
+    SpareTracker("Company Jira", "jira", "worktimer-made-up.atlassian.invalid",
+                 "made-up placeholder: Company Jira's token", 5,
+                 email="you@example.invalid"),
+)
+
+
+@dataclass(frozen=True)
 class DemoCustomer:
     name: str
     currency: str
@@ -93,7 +135,7 @@ class DemoCustomer:
 CUSTOMERS = (
     DemoCustomer("Granvik Logistik", "SEK", ((182, 950), (100, 1000), (40, 1050)),
                  (("Route planning", None), ("Warehouse reports", None), ("Support", None)), 5,
-                 color="#38bdf8"),
+                 color="#38bdf8", disabled_projects=("Fleet pilot",)),
     DemoCustomer("Acme Analytics", "EUR", ((182, 95),),
                  (("Data pipeline", None), ("Workshops", None)), 3,
                  color="#f97316", disabled_projects=("Training",)),
@@ -110,6 +152,9 @@ CUSTOMERS = (
     DemoCustomer("Norrby Media", "SEK", ((182, 800),),
                  (("Campaign site", None), ("Video edits", None)), 0,
                  color="#e879f9", enabled=False),
+    DemoCustomer("Kvarnby Tryck", "SEK", ((182, 780),),
+                 (("Catalogue", None), ("Price lists", None)), 0,
+                 color="#2dd4bf", enabled=False),
 )
 
 WEEK_PROJECT = ("Solberga Energi", "Dashboards")
@@ -244,13 +289,29 @@ def _day(today: date, days_back: int) -> str:
     return (today - timedelta(days=days_back)).isoformat()
 
 
+def _trackers(db: PgDatabase, today: date) -> None:
+    """The Demo tracker, with no expiry, and SPARE_TRACKERS, each token's
+    expiry counted from today. insert_tracker encrypts every token; Jira's
+    site, email and API token go in as NiceGUI's tracker form sends them."""
+    db.insert_tracker(DEMO_TRACKER, "demo", org_url=DEMO_ORG_URL, pat_token=DEMO_TOKEN)
+    for tracker in SPARE_TRACKERS:
+        expires = (today + timedelta(days=tracker.expires_in)).isoformat()
+        if tracker.kind == "jira":
+            db.insert_tracker(tracker.name, "jira", jira_site=tracker.address,
+                              jira_email=tracker.email, jira_api_token=tracker.token,
+                              token_expires=expires)
+        else:
+            db.insert_tracker(tracker.name, tracker.kind, org_url=tracker.address,
+                              pat_token=tracker.token, token_expires=expires)
+
+
 def _customers(db: PgDatabase, today: date) -> dict:
-    """The bonus, the Demo tracker, the customers with their colours, rates
-    and projects, then what is disabled; {(customer, project): (customer id,
+    """The bonus, the trackers, the customers with their colours, rates and
+    projects, then what is disabled; {(customer, project): (customer id,
     project id, work item)} of the projects entries go to."""
     for days_back, percent in BONUSES:
         db.insert_bonus(_day(today, days_back), percent)
-    db.insert_tracker(DEMO_TRACKER, "demo", org_url=DEMO_ORG_URL, pat_token=DEMO_TOKEN)
+    _trackers(db, today)
     for customer in CUSTOMERS:
         (first_back, first_rate), *raises = customer.rates
         tracker = {"tracker_name": DEMO_TRACKER, "tracker_project": WEBSHOP} \

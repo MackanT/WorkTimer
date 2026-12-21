@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { anyOverlay, findOverlay } from "../test/overlays";
-import { DATA_INPUT, NAV, PHONE_QUERY, RAIL_COLLAPSED_KEY } from "./nav";
+import { NAV, PHONE_QUERY, RAIL_COLLAPSED_KEY } from "./nav";
 import { notify } from "./notify";
 
 function me(userKey: number) {
@@ -116,30 +116,36 @@ function rail() {
   return screen.getByRole("navigation", { name: "Main" });
 }
 
+/**
+ * The rail's entries: config_ui.yml's navigation without Data Input, which
+ * only NiceGUI has (decision 44 of build 3).
+ */
+const ENTRIES = [
+  "Time Tracker",
+  "Board",
+  "Reports",
+  "Query Editor",
+  "Notepad",
+  "Log",
+  "Documentation",
+  "Settings",
+];
+
 beforeEach(() => {
   window.localStorage.clear();
   mockApi({ "/api/me": me(3) });
 });
 
 describe("the rail", () => {
-  it("lists config_ui.yml's entries with their labels, in its order", () => {
+  it("lists config_ui.yml's entries, without Data Input, in its order", () => {
     renderAt("/next/time");
 
     const labels = within(rail())
       .getAllByRole("listitem")
       .map((item) => item.textContent);
-    expect(labels).toEqual([
-      "Time Tracker",
-      "Data Input",
-      "Board",
-      "Reports",
-      "Query Editor",
-      "Notepad",
-      "Log",
-      "Documentation",
-      "Settings",
-    ]);
+    expect(labels).toEqual(ENTRIES);
     expect(labels).toEqual(NAV.map((item) => item.label));
+    expect(within(rail()).queryByText("Data Input")).not.toBeInTheDocument();
     expect(within(rail()).getByText("WorkTimer")).toBeInTheDocument();
   });
 
@@ -206,39 +212,6 @@ describe("the rail", () => {
     }
     expect(window.location.pathname).toBe("/next/time");
   });
-
-  it("opens the Data Input flyout, whose items open NiceGUI's dialogs", async () => {
-    const user = userEvent.setup();
-    renderAt("/next/time");
-
-    await user.click(within(rail()).getByRole("button", { name: "Data Input" }));
-
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByText("Data Input")).toBeInTheDocument();
-    const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => [item.textContent, item.getAttribute("href")])).toEqual([
-      ["Customers", "/time?open=customer"],
-      ["Projects", "/time?open=project"],
-      ["Bonus", "/time?open=bonus"],
-      ["Trackers", "/time?open=tracker"],
-    ]);
-    expect(items).toHaveLength(DATA_INPUT.length);
-    expect(clickLoadsPage(items[1])).toBe(true);
-  });
-
-  it("opens the flyout from the collapsed rail too", async () => {
-    window.localStorage.setItem(RAIL_COLLAPSED_KEY, "1");
-    const user = userEvent.setup();
-    renderAt("/next/time");
-
-    await user.click(within(rail()).getByRole("button", { name: "Data Input" }));
-
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "Trackers" })).toHaveAttribute(
-      "href",
-      "/time?open=tracker",
-    );
-  });
 });
 
 describe("the phone layout", () => {
@@ -260,6 +233,11 @@ describe("the phone layout", () => {
 
     await user.click(within(banner).getByRole("button", { name: "Open menu" }));
     const drawer = await findOverlay("Menu"); // not findByRole: see src/test/overlays.ts
+    expect(
+      within(drawer)
+        .getAllByRole("listitem", { hidden: true })
+        .map((item) => item.textContent),
+    ).toEqual(ENTRIES); // no Data Input on a phone either
     expect(within(drawer).getByRole("link", { name: "Board", hidden: true })).toHaveAttribute(
       "href",
       "/board",

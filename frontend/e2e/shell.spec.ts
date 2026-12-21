@@ -1,10 +1,11 @@
 /**
  * The B shell around /next/time (spec next-ui-build-1, decisions 9, 21, 24
- * and 25, B11): the rail collapses and the browser remembers it; the Time
- * Tracker entry stays in the new app while every other entry loads its
- * NiceGUI page; Data Input's flyout opens NiceGUI's entity dialogs; and at a
- * phone's width (390 px) a top bar with the running timers, the menu as a
- * drawer, and the cards in one column.
+ * and 25; decision 44 of build 3): the rail collapses and the browser
+ * remembers it; it lists config_ui.yml's navigation without Data Input, which
+ * only NiceGUI has; the Time Tracker entry stays in the new app while every
+ * other entry loads its NiceGUI page; and at a phone's width (390 px) a top
+ * bar with the running timers, the menu as a drawer with the same entries,
+ * and the cards in one column.
  */
 import { expect, test, type Page } from "@playwright/test";
 import { discardRunningTimers, noUpdateBadge, projectId, startTimer } from "./global-setup";
@@ -20,13 +21,8 @@ const NICEGUI_PAGES = [
   ["Settings", "/settings"],
 ] as const;
 
-/** Data Input's items and the entity each opens (config_ui.yml's add_data_page). */
-const DATA_INPUT = [
-  ["Customers", "customer"],
-  ["Projects", "project"],
-  ["Bonus", "bonus"],
-  ["Trackers", "tracker"],
-] as const;
+/** The rail's entries, in order: config_ui.yml's navigation without Data Input. */
+const ENTRIES = ["Time Tracker", ...NICEGUI_PAGES.map(([label]) => label)];
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
@@ -92,6 +88,8 @@ test("the Time Tracker stays in the new app; every other entry loads its NiceGUI
   await page.goto("/next/somewhere");
   await expect(page.getByText("This page does not exist.")).toBeVisible();
   const nav = rail(page);
+  await expect(nav.getByRole("listitem")).toHaveText(ENTRIES);
+  await expect(nav.getByText("Data Input")).toHaveCount(0);
   for (const [label, href] of NICEGUI_PAGES) {
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
   }
@@ -111,22 +109,6 @@ test("the Time Tracker stays in the new app; every other entry loads its NiceGUI
   await nav.getByRole("link", { name: "Reports", exact: true }).click();
   await expect(page).toHaveURL(/\/reports$/);
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(loaded);
-});
-
-test("Data Input's flyout opens NiceGUI's entity dialogs", async ({ page }) => {
-  await page.goto("/next/time");
-  await rail(page).getByRole("button", { name: "Data Input" }).click();
-  const menu = page.getByRole("menu");
-  for (const [label, entity] of DATA_INPUT) {
-    await expect(menu.getByRole("menuitem", { name: label })).toHaveAttribute(
-      "href",
-      `/time?open=${entity}`,
-    );
-  }
-
-  await menu.getByRole("menuitem", { name: "Customers" }).click();
-  await expect(page).toHaveURL(/\/time\?open=customer$/);
-  await expect(page.getByRole("dialog").filter({ hasText: "Customers" })).toBeVisible();
 });
 
 test.describe("at a phone's width", () => {
@@ -151,6 +133,7 @@ test.describe("at a phone's width", () => {
 
     await bar.getByRole("button", { name: "Open menu" }).click();
     const drawer = page.getByRole("dialog", { name: "Menu" });
+    await expect(drawer.getByRole("listitem")).toHaveText(ENTRIES);
     await expect(drawer.getByRole("link", { name: "Reports", exact: true })).toBeVisible();
     await expect(drawer.getByRole("link", { name: "Time Tracker" })).toBeVisible();
     await drawer.getByRole("button", { name: "Close menu" }).click();

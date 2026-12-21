@@ -19,12 +19,19 @@
  * in a temporary folder, removed afterwards with the app's log, app.log.
  *
  * The tests reach the app at `baseURL` (playwright.config.ts), from
- * WORKTIMER_E2E_URL, which this sets. The end of this file holds what the
- * specs share: the API calls that set a test's timers up.
+ * WORKTIMER_E2E_URL, which this sets. Their browser starts from the state in
+ * WORKTIMER_E2E_STATE (playwright.config.ts's `storageState`), a file this
+ * writes in the temporary folder: the token warning (spec next-ui-build-3,
+ * ticket 07) marked as shown today, so the seed's trackers, whose tokens
+ * expire soon (C12), cover nothing in the other specs; the warning's own tests
+ * start without it (trackers.spec.ts). The mark is the user's date when the
+ * run starts: a run that goes past their midnight shows the warning again.
+ * The end of this file holds what the specs share: the API calls that set a
+ * test's timers up.
  */
 import type { APIRequestContext, Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +46,15 @@ export const E2E_DATABASE = "wt_e2e";
 
 /** Where the tests find the app: http://127.0.0.1:<port>. */
 export const URL_VARIABLE = "WORKTIMER_E2E_URL";
+
+/** The browser state the tests start from: a Playwright storage state file. */
+export const STATE_VARIABLE = "WORKTIMER_E2E_STATE";
+
+/**
+ * The token warning's key, `<this>.<user_key>`, holding the user's date it was
+ * hidden on (src/time/TokenWarning.tsx's TRACKERS_WARNED_KEY).
+ */
+const TRACKERS_WARNED_KEY = "worktimer.trackers.warned";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -150,9 +166,31 @@ async function waitUntilReady(base: string, child: ChildProcess, log: string): P
   throw new Error(`The app did not answer within ${READY_TIMEOUT_MS / 60_000} minutes:\n${tail(log)}`);
 }
 
+/**
+ * Writes the browser state the tests start from to `path`: the token warning
+ * hidden today for the user (/api/me: their key, and today in their zone).
+ */
+async function writeStartState(base: string, path: string): Promise<void> {
+  const response = await fetch(`${base}/api/me`);
+  if (!response.ok) throw new Error(`/api/me answered ${response.status}: ${await response.text()}`);
+  const me = (await response.json()) as components["schemas"]["Me"];
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: me.timezone }).format(new Date());
+  const state = {
+    cookies: [],
+    origins: [
+      {
+        origin: base,
+        localStorage: [{ name: `${TRACKERS_WARNED_KEY}.${me.user_key}`, value: today }],
+      },
+    ],
+  };
+  writeFileSync(path, JSON.stringify(state, null, 2));
+}
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const run = mkdtempSync(join(tmpdir(), "worktimer-e2e-"));
   const log = join(run, "app.log");
+  const state = join(run, "storage-state.json");
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
 
@@ -178,11 +216,13 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     await waitUntilReady(base, child, log);
     const page = await fetch(`${base}/next/time`);
     if (!page.ok) throw new Error(`/next/time answered ${page.status}: ${await page.text()}`);
+    await writeStartState(base, state);
   } catch (error) {
     await teardown();
     throw error;
   }
   process.env[URL_VARIABLE] = base;
+  process.env[STATE_VARIABLE] = state;
   return teardown;
 }
 

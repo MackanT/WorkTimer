@@ -11,7 +11,9 @@
  * from the running timers the rail shows), while the date or the time is not
  * complete, and while the time is more than 2 minutes ahead of now (the
  * server's check, made here before sending; the time is read as the server
- * reads it, an hour a clock change skips or repeats included).
+ * reads it, an hour a clock change skips or repeats included: in the hour the
+ * autumn change repeats, the later of its two times up to 2 minutes ahead of
+ * now, decision 47).
  *
  * Start (POST /api/timers/start's start_time) sends the time as the user's
  * clock reads it, with a request id (C2): a retry after a network error sends
@@ -35,7 +37,13 @@ import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { notify } from "../shell/notify";
-import { instantOf, isTooFarAhead, todayIn, wallClockAt, type WallClock } from "../time/clock";
+import {
+  isTooFarAhead,
+  startInstantOf,
+  todayIn,
+  wallClockAt,
+  type WallClock,
+} from "../time/clock";
 import { rangeLabel } from "../time/format";
 import { TIMERS_KEY, useNow, useProjectTimer, useRequestId } from "../timers/useTimers";
 import { FormDrawer } from "./FormDrawer";
@@ -145,7 +153,8 @@ export function PastStartForm({ customer, project, onClose, onBack }: PastStartF
   const startTimer = useStartFromPast();
   const busy = startTimer.isPending;
 
-  const instant = zone === undefined ? NaN : instantOf(start, zone);
+  // As the server reads it at now: in the autumn's repeated hour, the later pass up to now.
+  const instant = zone === undefined ? NaN : startInstantOf(start, zone, now);
   // Nothing to say of the time until the user's zone is known: Start waits for it.
   const timeProblem =
     zone === undefined
@@ -162,8 +171,12 @@ export function PastStartForm({ customer, project, onClose, onBack }: PastStartF
   );
 
   const submit = () => {
-    // The 2-minute check once more at this moment, before sending.
-    if (!canStart || isTooFarAhead(instant, Date.now())) return;
+    // The 2-minute check once more at this moment, before sending: the time
+    // read then. The wall time is what is sent: the server reads it the same way.
+    const at = Date.now();
+    if (!canStart || zone === undefined || isTooFarAhead(startInstantOf(start, zone, at), at)) {
+      return;
+    }
     setError(null);
     startTimer.mutate(
       { projectId: project.id, startTime: `${start.date}T${start.time}` },

@@ -1,11 +1,11 @@
 """What the page smoke tests share (tests/test_smoke_pages.py and
 tests/test_smoke_pages_pg.py, both on Postgres): the pages, the seed data —
 written through the public data-layer API — the fixtures that put the app on a
-seeded throwaway database, a tracker engine over cached work items, and the
-wait for a page to finish building.
+seeded throwaway database (as its app and read-only roles), a tracker engine
+over cached work items, and the wait for a page to finish building.
 
 A module uses the fixtures by importing them:
-``from _smoke import app_url, isolated_app``.
+``from _smoke import app_url, isolated_app, readonly_url``.
 """
 
 import asyncio
@@ -100,8 +100,15 @@ def app_url(pg_schema_db_module, pg_logins, tmp_path_factory):
         wt_globals._shared_pools.pop(url).close()
 
 
+@pytest.fixture(scope="module")
+def readonly_url(pg_schema_db_module, pg_logins):
+    """The read-only role's URL for the same seeded database."""
+    return make_conninfo(pg_schema_db_module, user="worktimer_readonly",
+                         password=pg_logins["worktimer_readonly"])
+
+
 @pytest.fixture(autouse=True)
-def isolated_app(app_url, tmp_path_factory, monkeypatch):
+def isolated_app(app_url, readonly_url, tmp_path_factory, monkeypatch):
     """The app on the seeded database, offline, never touching real data.
     Autouse, so it runs before NiceGUI's own fixtures reset — and clear —
     storage."""
@@ -109,6 +116,10 @@ def isolated_app(app_url, tmp_path_factory, monkeypatch):
         "NiceGUI storage points at the real .nicegui/ — its test fixtures would "
         "delete it. The root conftest.py must set NICEGUI_STORAGE_PATH first.")
     monkeypatch.setenv("DATABASE_URL", app_url)
+    # Read-only transactions (the query editor runs its query as the page
+    # opens, in a task nobody awaits) on the same database, as in production;
+    # without it the run logged an ERROR whenever it finished before the test.
+    monkeypatch.setenv("DATABASE_URL_READONLY", readonly_url)
     # data/ for the PAT key and backups: a throwaway folder, not the real one.
     monkeypatch.setenv("DB_NAME", str(tmp_path_factory.mktemp("data") / "worktimer.db"))
     monkeypatch.setattr(core_app, "_config_loaders", {})  # re-read DB_NAME

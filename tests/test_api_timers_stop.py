@@ -241,6 +241,45 @@ def test_a_stop_before_the_timers_start_is_refused(client, db, frozen, stop):
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("started, end_time, ended_utc, hours", [
+    # Started 02:45 in the first pass (summer time, 00:45 UTC): 02:30 is the second pass.
+    (datetime(2026, 10, 25, 0, 45, tzinfo=timezone.utc), "2026-10-25T02:30", "01:30", 0.75),
+    # Started 02:45 in the second pass (winter time, 01:45 UTC): 02:50 is the second pass too.
+    (datetime(2026, 10, 25, 1, 45, tzinfo=timezone.utc), "2026-10-25T02:50", "01:50", 0.0833),
+], ids=["after a first-pass start", "after a second-pass start"])
+def test_a_stop_time_in_the_repeated_autumn_hour_is_read_after_the_start(
+        client, db, frozen, started, end_time, ended_utc, hours):
+    """Decision 45: on 25 October 2026 Stockholm's 02:00–02:59 happens twice.
+    A stop time there is the first pass unless that is before the timer's
+    start; then the second."""
+    build = _project(db, "Acme", "Build")
+    key = db.start_timer(build, started).time_id
+
+    response = client.post("/api/timers/stop", json={"project_id": build, "end_time": end_time})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["end_local"] == f"{end_time.replace('T', ' ')}:00"
+    assert response.json()["hours"] == pytest.approx(hours, abs=1e-4)
+    assert _entry(db, key)["hours"] == pytest.approx(hours, abs=1e-4)
+    ended = db.fetch_query("select ended_at from time_entries where key_time_entry = %s",
+                           (key,)).iloc[0].ended_at
+    assert ended.astimezone(timezone.utc).strftime("%H:%M") == ended_utc
+
+
+@pytest.mark.postgres
+def test_a_stop_before_the_start_in_both_passes_is_still_refused(client, db, frozen):
+    """Started 03:10 (winter time): 02:30 is before it in either pass."""
+    build = _project(db, "Acme", "Build")
+    key = db.start_timer(build, datetime(2026, 10, 25, 2, 10, tzinfo=timezone.utc)).time_id
+
+    response = client.post("/api/timers/stop",
+                           json={"project_id": build, "end_time": "2026-10-25T02:30"})
+
+    assert (response.status_code, response.json()) == (422, {"detail": STOP_BEFORE_START})
+    assert _entry(db, key)["ended"] is False
+
+
+@pytest.mark.postgres
 def test_a_stop_at_the_timers_very_start_is_an_empty_entry(client, db, frozen):
     _start_at(db, "Acme", "Build", "2026-03-01 09:00:00")
 

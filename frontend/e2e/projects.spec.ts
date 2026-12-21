@@ -9,12 +9,19 @@
  *
  * Closing the drawer (decision 30, C15): with nothing changed, Esc and a click
  * beside it close it at once; with a change, both ask "Discard your changes?"
- * in the footer first.
+ * in the footer first. A drawer opens with the cursor in its first field
+ * (decision 44): a name is typed at once.
+ *
+ * Enable again (spec next-ui-build-3, ticket 04; decision 43): Add project
+ * lists the customer's disabled projects under the form, each with Enable,
+ * which brings one back on its card with a notification.
  *
  * The specs share one seeded database: these add projects of their own (on
  * Tallbacka Bygg, the customer without a colour) and change only those, so
  * the seeded ones stay as the other specs expect them. The one seeded project
- * enabled here, Acme Analytics' Training, is disabled again through the API.
+ * enabled here, Acme Analytics' Training, is disabled again through the API,
+ * and so is the project of this spec's own that Add project's list enables
+ * (disabled first).
  */
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -209,6 +216,88 @@ test("adding a disabled project's name enables it again", async ({ page, request
       expect(response.ok()).toBe(true);
     }
   }
+});
+
+/** One of the customer's projects off the Time Tracker through the API, if it is on it. */
+async function disableAgain(request: APIRequestContext, customer: string, name: string) {
+  const found = (await projects(request, customer)).get(name);
+  if (!found?.enabled) return;
+  const response = await request.post(`/api/projects/${found.id}/disable`, { data: {} });
+  expect(response.ok()).toBe(true);
+}
+
+test("Add project lists the customer's disabled projects, and Enable brings one back", async ({
+  page,
+  request,
+}) => {
+  const name = "Roof plans";
+  await addProject(request, CUSTOMER, name, 7300);
+  await disableAgain(request, CUSTOMER, name); // this spec's own, disabled first
+  await openTimeTracker(page);
+  await expect(projectRow(page, CUSTOMER, name)).toHaveCount(0);
+  try {
+    await card(page, CUSTOMER).getByRole("button", { name: "Add project" }).click();
+    const drawer = page.getByRole("dialog", { name: "Add project" });
+    const list = drawer.getByRole("group", { name: `Disabled projects on ${CUSTOMER}` });
+    await expect(list.getByRole("listitem").filter({ hasText: name })).toHaveCount(1);
+    await list.getByRole("button", { name: `Enable ${name}`, exact: true }).click();
+
+    await expect(notification(page, `${name} enabled again`)).toBeVisible();
+    await expect(drawer).toBeHidden();
+    await expect(projectRow(page, CUSTOMER, name)).toBeVisible();
+    // As it was: its work item kept.
+    expect((await projects(request, CUSTOMER)).get(name)).toMatchObject({
+      enabled: true,
+      work_item_id: 7300,
+    });
+  } finally {
+    await disableAgain(request, CUSTOMER, name);
+  }
+});
+
+test("Add project leaves the list out for a customer without disabled projects", async ({
+  page,
+  request,
+}) => {
+  const customer = "Solberga Energi"; // the seed disables none of its projects
+  expect([...(await projects(request, customer)).values()].every((p) => p.enabled)).toBe(true);
+  await openTimeTracker(page);
+
+  await card(page, customer).getByRole("button", { name: "Add project" }).click();
+  const drawer = page.getByRole("dialog", { name: "Add project" });
+  await expect(drawer.getByRole("textbox", { name: "Name" })).toBeVisible();
+  await expect(drawer.getByRole("group", { name: /^Disabled projects/ })).toHaveCount(0);
+  await drawer.getByRole("button", { name: "Cancel" }).click();
+  await expect(drawer).toBeHidden();
+});
+
+test("a drawer opens with the cursor in its first field: typing at once fills the name", async ({
+  page,
+  request,
+}) => {
+  await openTimeTracker(page);
+
+  await page.getByRole("button", { name: "Add customer", exact: true }).click();
+  const customer = page.getByRole("dialog", { name: "Add customer" });
+  await expect(customer).toBeVisible();
+  await page.keyboard.type("Typed at once");
+  const customerName = customer.getByRole("textbox", { name: "Name" });
+  await expect(customerName).toHaveValue("Typed at once");
+  await expect(customerName).toBeFocused();
+  // Discarded: nothing is added.
+  await customer.getByRole("button", { name: "Close" }).click();
+  await customer.getByRole("button", { name: "Discard" }).click();
+  await expect(customer).toBeHidden();
+
+  await card(page, CUSTOMER).getByRole("button", { name: "Add project" }).click();
+  const project = page.getByRole("dialog", { name: "Add project" });
+  await expect(project).toBeVisible();
+  await page.keyboard.type("Typed too");
+  await expect(project.getByRole("textbox", { name: "Name" })).toHaveValue("Typed too");
+  await project.getByRole("button", { name: "Close" }).click();
+  await project.getByRole("button", { name: "Discard" }).click();
+  await expect(project).toBeHidden();
+  expect((await projects(request, CUSTOMER)).has("Typed too")).toBe(false);
 });
 
 /** A click on the dimmed page beside the drawer: halfway between the page's left edge and it. */

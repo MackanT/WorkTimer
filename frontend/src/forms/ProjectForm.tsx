@@ -18,6 +18,16 @@
  * request id (C2): a retry after a network error sends the lost request's.
  * It notifies "<name> added", "<name> enabled again" or "<name> updated" and
  * the cards load again; a refusal keeps the form open with its message.
+ *
+ * Adding lists the customer's disabled projects under the form, "Disabled
+ * projects on <customer>" (spec next-ui-build-3, ticket 04; decision 43), each
+ * with Enable (POST /api/projects/{id}/enable, through useEnableProject, as
+ * the card ⋮'s "Enable a project" does it): the drawer closes, the project is
+ * back on its card, and a notification says "<name> enabled again"; a failure
+ * keeps the form open with its message. The list is left out when there are
+ * none, when updating, and while the name typed is a disabled project's (Save
+ * enables it then).
+ * EnableList draws it, and Add customer's list of disabled customers too.
  */
 import {
   Button,
@@ -34,9 +44,11 @@ import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
+import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { useRequestId } from "../timers/useTimers";
 import { FormDrawer } from "./FormDrawer";
+import { customerProjectsKey, useEnableProject } from "./useEnableProject";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
@@ -47,6 +59,11 @@ export const UPDATE_TITLE = "Update project";
 export const NAME_PLACEHOLDER = "e.g. Data platform";
 export const WORK_ITEM_LABEL = "Default work item (Git ID)";
 export const NOT_A_NUMBER = "A work item is a number.";
+
+/** The heading of Add project's list of the customer's disabled projects. */
+function disabledProjectsTitle(customer: string): string {
+  return `Disabled projects on ${customer}`;
+}
 
 /** An enabled project of the customer has the name. */
 function takenText(customer: string, project: string): string {
@@ -61,11 +78,6 @@ function disabledTakenText(customer: string, project: string): string {
 /** Adding: the name is a disabled project's, which saving enables again. */
 function enablesAgainText(project: string): string {
   return `${project} was disabled. Saving enables it again, with its time as it was.`;
-}
-
-/** The query key of a customer's projects (GET /api/projects). */
-function customerProjectsKey(customerId: number) {
-  return ["customer-projects", customerId] as const;
 }
 
 const useStyles = makeStyles({
@@ -98,6 +110,115 @@ const useStyles = makeStyles({
   },
   workItemInput: { width: "140px" },
 });
+
+const useListStyles = makeStyles({
+  section: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  },
+  heading: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
+    color: tokens.colorNeutralForeground3,
+  },
+  list: {
+    margin: 0,
+    padding: 0,
+    listStyleType: "none",
+    border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    overflow: "hidden",
+  },
+  row: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    minHeight: "44px",
+    padding: "4px 6px 4px 12px",
+    boxSizing: "border-box",
+    ":not(:first-child)": {
+      borderTop: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke1}`,
+    },
+  },
+  dot: {
+    flexShrink: 0,
+    width: "8px",
+    height: "8px",
+    borderRadius: "50%",
+  },
+  rowName: {
+    flex: 1,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  note: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground3,
+  },
+});
+
+export interface EnableListProps {
+  /** Its heading, and the group's name. */
+  title: string;
+  /** A line under the heading. */
+  note?: string;
+  /** The disabled items, in the user's order; a customer's with its colour (#rrggbb, or none). */
+  items: readonly { id: number; name: string; color?: string | null }[];
+  /** While the form saves: no Enable. */
+  disabled: boolean;
+  onEnable: (id: number) => void;
+}
+
+/**
+ * Add customer's and Add project's list of what is disabled (spec
+ * next-ui-build-3, ticket 04; decision 43; the mockup's): a heading, each item
+ * on a row with Enable ("Enable <name>", after the restore arrow the card ⋮'s
+ * "Enable a project" has too, ticket 16). A customer's row starts with its
+ * colour dot (decision 49, Q22), round and 8 px as the mockup draws it, and
+ * like a card's none without a colour.
+ */
+export function EnableList({ title, note, items, disabled, onEnable }: EnableListProps) {
+  const styles = useListStyles();
+  return (
+    <div role="group" aria-label={title} className={styles.section}>
+      <span className={styles.heading}>{title}</span>
+      {note && <span className={styles.note}>{note}</span>}
+      <ul className={styles.list}>
+        {items.map((item) => (
+          <li key={item.id} className={styles.row}>
+            {item.color && (
+              <span
+                className={styles.dot}
+                style={{ backgroundColor: item.color }}
+                aria-hidden="true"
+                data-dot=""
+              />
+            )}
+            <span className={styles.rowName} title={item.name}>
+              {item.name}
+            </span>
+            <Button
+              size="small"
+              icon={<Icon name="restore" size={18} />}
+              aria-label={`Enable ${item.name}`}
+              disabled={disabled}
+              onClick={() => onEnable(item.id)}
+            >
+              Enable
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** A work item field's value: none (empty), its id, or not a whole number above 0. */
 function parseWorkItem(text: string): number | null | "bad" {
@@ -177,7 +298,16 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
   const [workItemEdited, setWorkItem] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const save = useSaveProject(customer.id, project?.id);
-  const busy = save.isPending;
+  const enable = useEnableProject(
+    customer.id,
+    (enabled) => {
+      notify(`${enabled.name} enabled again`, "success");
+      onClose();
+    },
+    // A signed-out tab says so in its banner.
+    (failure) => setError(failure instanceof SignedOutError ? null : errorMessage(failure)),
+  );
+  const busy = save.isPending || enable.isPending;
 
   const trimmed = name.trim();
   const match = trimmed
@@ -199,6 +329,8 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
   const loaded = listed !== undefined && (adding || own !== undefined);
   const canSave = loaded && trimmed !== "" && changed && !taken && !badWorkItem && !busy;
   const saveLabel = enablesAgain ? "Enable again" : adding ? "Add" : "Save";
+  // Adding: the customer's disabled projects, to enable one again.
+  const disabled = adding && !enablesAgain ? (listed ?? []).filter((p) => !p.enabled) : [];
 
   const submit = () => {
     if (!canSave) return;
@@ -274,7 +406,6 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
           <Input
             value={name}
             placeholder={NAME_PLACEHOLDER}
-            autoFocus
             disabled={busy}
             onChange={(_, data) => setName(data.value)}
           />
@@ -310,6 +441,18 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
             </div>
           )}
         </Field>
+
+        {disabled.length > 0 && (
+          <EnableList
+            title={disabledProjectsTitle(customer.name)}
+            items={disabled}
+            disabled={busy}
+            onEnable={(id) => {
+              setError(null);
+              enable.mutate(id);
+            }}
+          />
+        )}
 
         {projects.isPending && <Spinner size="tiny" label="Loading the projects…" />}
         {loadError && (

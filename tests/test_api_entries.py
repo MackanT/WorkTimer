@@ -309,6 +309,30 @@ def test_a_start_in_the_skipped_hour_after_the_end_is_refused(client, db):
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("end, ended, hours", [
+    # 02:30 in the first pass is before the start: the second pass, 45 minutes later.
+    ("2026-10-25T02:30", "2026-10-25 01:30", 0.75),
+    # 02:50 in the first pass is after it: the first pass wins, 5 minutes.
+    ("2026-10-25T02:50", "2026-10-25 00:50", 0.0833),
+])
+def test_an_end_in_the_repeated_autumn_hour_is_read_after_the_start(client, db, end, ended,
+                                                                     hours):
+    """Decision 45: on 25 October 2026 Stockholm's 02:00–02:59 happens twice.
+    A typed start is its first pass (02:45 summer time, 00:45 UTC); the end
+    is the first pass unless that is before the start, then the second."""
+    build = _project(db, "Acme", "Build")
+
+    response = _add(client, build, "2026-10-25T02:45", end)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["end_local"] == f"{end.replace('T', ' ')}:00"
+    assert response.json()["hours"] == pytest.approx(hours, abs=1e-4)
+    [entry] = _entries(db, build)
+    assert (entry["date"], entry["started"], entry["ended"]) == (20261025, "2026-10-25 00:45",
+                                                                 ended)
+
+
+@pytest.mark.postgres
 def test_an_entry_overlapping_another_is_added_as_today(client, db):
     build = _project(db, "Acme", "Build")
     assert _add(client, build, "2026-03-02T09:00", "2026-03-02T11:00").status_code == 201
@@ -693,6 +717,27 @@ def test_an_edit_with_the_end_before_the_start_is_refused(client, db):
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize("end, ended, hours", [
+    ("2026-10-25T02:30", "2026-10-25 01:30", 0.75),  # the second pass
+    ("2026-10-25T02:50", "2026-10-25 00:50", 0.0833),  # the first pass
+])
+def test_an_edit_into_the_repeated_autumn_hour_is_read_after_the_start(client, db, end, ended,
+                                                                       hours):
+    """As an add reads them (decision 45): the start 02:45 in the first pass,
+    the end in the first pass unless that is before it."""
+    build = _project(db, "Acme", "Build")
+    entry = _added(client, build, "2026-10-25T01:00", "2026-10-25T01:30")
+
+    response = _edit(client, entry, "2026-10-25T02:45", end)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["end_local"] == f"{end.replace('T', ' ')}:00"
+    assert response.json()["hours"] == pytest.approx(hours, abs=1e-4)
+    assert [(e["started"], e["ended"]) for e in _entries(db, build)] == [
+        ("2026-10-25 00:45", ended)]
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("fields", [
     {"start": "2026-03-02T09:00:00+01:00"},  # an offset: the user's clock has none
     {"end": "not a time"},
@@ -868,15 +913,16 @@ def test_managing_entries_needs_a_sign_in(client, hosted):
 @pytest.mark.postgres
 def test_niceguis_manual_entry_is_as_it_was(db):
     """insert_manual_time_row keeps today's behaviour (C5): it adds to a
-    disabled project too, and only the database's check refuses an end
-    before the start."""
-    from psycopg import errors
+    disabled project too. An end before the start it refuses itself, with
+    add_time_entry's message (decision 46), where the database's check
+    refused it before."""
+    from src.pg_database import InvalidEntry
 
     old = _project(db, "Acme", "Old")
     customer = int(db.get_data_input_list().query("project_id == @old").iloc[0].customer_id)
 
     db.insert_manual_time_row(customer, old, "2026-03-02 09:00", "2026-03-02 10:00")
-    with pytest.raises(errors.CheckViolation):
+    with pytest.raises(InvalidEntry, match=END_BEFORE_START):
         db.insert_manual_time_row(customer, old, "2026-03-02 10:00", "2026-03-02 09:00")
 
     assert [e["hours"] for e in _entries(db, old)] == [1.0]
@@ -905,7 +951,9 @@ def test_edit_finished_entry_takes_only_naive_times(db):
 @pytest.mark.postgres
 def test_niceguis_manage_entries_is_as_it_was(db):
     """NiceGUI's get_completed_entries, update_time_entry and
-    delete_time_entry keep today's behaviour (C5): no refusal of their own."""
+    delete_time_entry keep today's behaviour (C5): no refusal of their own,
+    but for an end before the start, which update_time_entry refuses itself
+    (decision 46; tests/test_pg_database.py)."""
     from datetime import datetime
 
     build = _project(db, "Acme", "Build")

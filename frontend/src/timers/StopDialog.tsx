@@ -7,9 +7,11 @@
  * the one chosen. The clock button shows the stop time, a date and a time on
  * the user's clock (spec B16), starting at now there; it waits for their zone
  * (/api/me), and the browser's own zone is never used. The stop may not be
- * before the timer's start, and may be later than now (B17). Without it the
- * timer stops when Save is pressed. Then the comment ("What work was
- * done?"), and Delete (red, on the left), Cancel and Save.
+ * before the timer's start, judged as moments as the server judges it (in
+ * the hour the autumn change repeats, the second pass when the first is
+ * before the start: build 3's decision 45), and may be later than now (B17).
+ * Without it the timer stops when Save is pressed. Then the comment ("What
+ * work was done?"), and Delete (red, on the left), Cancel and Save.
  *
  * Save stops the timer (POST /api/timers/stop) and Delete discards it (POST
  * /api/timers/discard), each with its request id (spec B6): a retry of the
@@ -51,7 +53,7 @@ import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { AMBER } from "../theme";
-import { wallClockAt, type WallClock } from "../time/clock";
+import { endInstantOf, wallClockAt, type WallClock } from "../time/clock";
 import { TrackerSection } from "./TrackerSection";
 import { elapsedSince, TIMERS_KEY, useNow, useRequestId, type RunningTimer } from "./useTimers";
 import { useTracker } from "./useTracker";
@@ -264,10 +266,12 @@ export function StopDialog({ timer, onClose }: StopDialogProps) {
 
   // The custom stop time counts once both its parts are set; else the timer stops now.
   const customEnd = custom && end.date && end.time ? end : undefined;
-  // Both on the user's clock, YYYY-MM-DD HH:MM:SS: compared as text. The
-  // server's 422 still catches the rare stop this misjudges (a clock change).
+  // As moments, the stop read after the start as the server reads it (decision 45).
+  const startMs = timer.start_epoch * 1000;
   const beforeStart =
-    customEnd !== undefined && `${customEnd.date} ${customEnd.time}:00` < timer.start_local;
+    customEnd !== undefined &&
+    zone !== undefined &&
+    endInstantOf(customEnd, zone, startMs) < startMs;
 
   const save = () => {
     if (beforeStart) return;

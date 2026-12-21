@@ -5,7 +5,8 @@ the write path's snapshot and rounding rules, the query editor's row edit
 user.
 """
 
-from datetime import date, timedelta
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pandas as pd
@@ -13,7 +14,16 @@ import pytest
 
 psycopg = pytest.importorskip("psycopg")
 
-from src.pg_database import PgDatabase  # noqa: E402
+from src import clock  # noqa: E402
+from src.pg_database import (  # noqa: E402
+    END_BEFORE_START,
+    START_IN_THE_FUTURE,
+    STOP_BEFORE_START,
+    InvalidEntry,
+    InvalidStart,
+    InvalidStop,
+    PgDatabase,
+)
 
 pytestmark = pytest.mark.postgres
 
@@ -67,6 +77,280 @@ def test_durations_across_a_dst_change_are_real_hours(db, day, hours):
     [e] = _entries(db)
     assert e["duration_hours"] == pytest.approx(hours)
     assert e["cost"] == pytest.approx(1000 * hours)
+
+
+# ── NiceGUI's end before start (decision 46) and the autumn hour (45) ──────
+#
+# Sunday 25 October 2026 in Stockholm: 02:00–02:59 happens twice, first in
+# summer time (00:00–00:59 UTC), then in winter time (01:00–01:59 UTC).
+
+
+def _utc(entry, column):
+    return entry[column].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def test_niceguis_stop_before_the_timers_start_is_refused(db):
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    db.insert_timer_start_row(cid, pid, "2026-09-01 09:00")
+
+    with pytest.raises(InvalidStop, match=STOP_BEFORE_START):
+        db.insert_time_row(cid, pid, git_id=4812, comment="never",
+                           end_time="2026-09-01 08:59")
+
+    [e] = _entries(db)  # nothing written: the timer runs on, as it was
+    assert (e["ended_at"], e["duration_hours"], e["comment"], e["bk_work_item"]) == (
+        None, None, None, None)
+
+
+@pytest.mark.parametrize("start, end, ended, minutes", [
+    # Started 02:45 in the first pass: 02:30 is the second pass.
+    ("first", "2026-10-25 02:30", "2026-10-25 01:30", 45),
+    # Started 02:45 in the second pass: 02:50 is the second pass too.
+    ("second", "2026-10-25 02:50", "2026-10-25 01:50", 5),
+])
+def test_niceguis_stop_in_the_repeated_hour_is_read_after_the_start(db, start, end, ended,
+                                                                    minutes):
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    # The API's start at the device's time: 00:45 or 01:45 UTC. (A typed
+    # 02:45 is the later pass up to now, decision 47: the second, by now.)
+    hour = 0 if start == "first" else 1
+    db.start_timer(pid, datetime(2026, 10, 25, hour, 45, tzinfo=timezone.utc))
+
+    db.insert_time_row(cid, pid, end_time=end)
+
+    [e] = _entries(db)
+    assert _utc(e, "ended_at") == ended
+    assert e["duration_hours"] == pytest.approx(minutes / 60, abs=1e-4)  # numeric(10,4)
+    assert e["cost"] == pytest.approx(round(1000 * minutes / 60, 2))
+
+
+def test_niceguis_stop_now_in_the_second_pass_is_the_real_moment(db, monkeypatch):
+    """A stop "now" is no typed time: it is now's own moment, fold and all.
+    The clock says 02:10 in the second pass (01:10 UTC; clock.now_in hands it
+    out naive with fold=1): a timer started at 01:30, before the change
+    (23:30 UTC the day before), ran 1 h 40 min, not 40 min."""
+    from src import clock
+
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    db.insert_timer_start_row(cid, pid, "2026-10-25 01:30")
+    second_pass = datetime(2026, 10, 25, 1, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(clock, "now_in",
+                        lambda tz: second_pass.astimezone(tz).replace(tzinfo=None))
+
+    db.insert_time_row(cid, pid)
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), _utc(e, "ended_at")) == ("2026-10-24 23:30",
+                                                            "2026-10-25 01:10")
+    assert e["duration_hours"] == pytest.approx(5 / 3, abs=1e-4)  # numeric(10,4)
+
+
+def test_niceguis_stop_now_before_the_timers_start_is_refused(db, monkeypatch):
+    """A start a little ahead (the API allows 2 minutes): a stop now before
+    it is refused, and the timer runs on."""
+    from src import clock
+
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    db.insert_timer_start_row(cid, pid, "2026-09-01 09:01")
+    monkeypatch.setattr(clock, "now_in", lambda tz: datetime(2026, 9, 1, 9, 0))
+
+    with pytest.raises(InvalidStop, match=STOP_BEFORE_START):
+        db.insert_time_row(cid, pid)
+
+    [e] = _entries(db)
+    assert (e["ended_at"], e["duration_hours"]) == (None, None)
+
+
+SECOND_PASS = datetime(2026, 10, 25, 1, 10, tzinfo=timezone.utc)
+"""02:10 in Stockholm, in the second pass of the autumn's repeated hour."""
+
+
+def _in_the_users_zone(db, monkeypatch) -> None:
+    """The session's TimeZone the user's zone (the pools set UTC), so the
+    stored start comes back on the user's clock; and now is SECOND_PASS."""
+    in_utc = db._tx
+
+    @contextmanager
+    def in_the_users_zone():
+        with in_utc() as conn:
+            conn.execute("set local time zone 'Europe/Stockholm'")
+            yield conn
+
+    monkeypatch.setattr(db, "_tx", in_the_users_zone)
+    monkeypatch.setattr(clock, "now_in",
+                        lambda tz: SECOND_PASS.astimezone(tz).replace(tzinfo=None))
+
+
+def _twenty_minutes_from_the_first_pass(db) -> None:
+    """The one entry ran from 02:50 in the first pass to 02:10 in the second."""
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), _utc(e, "ended_at")) == ("2026-10-25 00:50",
+                                                            "2026-10-25 01:10")
+    assert e["duration_hours"] == pytest.approx(1 / 3, abs=1e-4)  # numeric(10,4)
+    assert e["cost"] == pytest.approx(333.33)
+
+
+def test_niceguis_stop_now_is_compared_in_utc_whatever_the_sessions_zone(db, monkeypatch):
+    """The pools set the session's TimeZone to UTC; with the user's own zone
+    there instead, the stored start comes back on the user's clock, and
+    compared as wall-clock times in one zone the fold would drop: 02:10 in
+    the second pass is not before 02:50 in the first, but 20 minutes after
+    it (as clock.end_instant compares, in UTC)."""
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    db.start_timer(pid, datetime(2026, 10, 25, 0, 50, tzinfo=timezone.utc))  # 02:50, first pass
+    _in_the_users_zone(db, monkeypatch)
+
+    db.insert_time_row(cid, pid)
+
+    _twenty_minutes_from_the_first_pass(db)
+
+
+@pytest.mark.parametrize("stop", [
+    {},  # now
+    {"ended_at": SECOND_PASS},  # the device's time
+    {"end_time": datetime(2026, 10, 25, 2, 10)},  # the dialog's, read after the start
+], ids=["now", "the device's time", "the dialog's time"])
+def test_the_apis_stop_is_compared_in_utc_whatever_the_sessions_zone(db, monkeypatch, stop):
+    """stop_timer compares as insert_time_row does above: with the user's
+    zone as the session's, a timer started at 02:50 in the first pass and
+    stopped at 02:10 in the second is saved, 20 minutes long, not refused as
+    a stop before its start."""
+    _acme(db)
+    _, pid = _pid(db, "Build")
+    db.start_timer(pid, datetime(2026, 10, 25, 0, 50, tzinfo=timezone.utc))  # 02:50, first pass
+    _in_the_users_zone(db, monkeypatch)
+
+    stopped = db.stop_timer(pid, **stop)
+
+    assert stopped.hours == pytest.approx(1 / 3, abs=1e-4)
+    _twenty_minutes_from_the_first_pass(db)
+
+
+def test_niceguis_manual_entry_ending_before_its_start_is_refused(db):
+    _acme(db)
+
+    with pytest.raises(InvalidEntry, match=END_BEFORE_START):
+        db.insert_manual_time_row(*_pid(db, "Build"), "2026-09-01 10:00", "2026-09-01 09:59")
+
+    assert _entries(db) == []
+
+
+def test_niceguis_manual_entry_in_the_repeated_hour_is_read_after_the_start(db):
+    """The start is typed too: read as the first pass (02:45 summer time),
+    so 02:30 is the second pass, 45 minutes later."""
+    _acme(db)
+
+    db.insert_manual_time_row(*_pid(db, "Build"), "2026-10-25 02:45", "2026-10-25 02:30")
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), _utc(e, "ended_at")) == ("2026-10-25 00:45",
+                                                            "2026-10-25 01:30")
+    assert (e["duration_hours"], e["fk_date"]) == (pytest.approx(0.75), 20261025)
+
+
+def test_niceguis_entry_edit_ending_before_its_start_is_refused(db):
+    _acme(db)
+    db.insert_manual_time_row(*_pid(db, "Build"), "2026-09-01 09:00", "2026-09-01 10:00")
+    [before] = _entries(db)
+
+    with pytest.raises(InvalidEntry, match=END_BEFORE_START):
+        db.update_time_entry(before["id"], start_time="2026-09-01 10:00",
+                             end_time="2026-09-01 09:59", comment="never")
+    with pytest.raises(InvalidEntry, match=END_BEFORE_START):  # the end alone, too
+        db.update_time_entry(before["id"], end_time="2026-09-01 08:59")
+
+    assert _entries(db) == [before]
+
+
+def test_niceguis_entry_edit_in_the_repeated_hour_is_read_after_the_start(db):
+    _acme(db)
+    db.insert_manual_time_row(*_pid(db, "Build"), "2026-10-25 01:00", "2026-10-25 01:30")
+    [e] = _entries(db)
+
+    db.update_time_entry(e["id"], start_time="2026-10-25 02:45", end_time="2026-10-25 02:30")
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), _utc(e, "ended_at")) == ("2026-10-25 00:45",
+                                                            "2026-10-25 01:30")
+    assert (e["duration_hours"], e["cost"]) == (pytest.approx(0.75), 750)
+
+
+# ── NiceGUI's Start from past time (decisions 47 and 48) ───────────────────
+
+
+def _frozen(monkeypatch, instant: datetime) -> None:
+    """Now is `instant` (UTC), on the user's clock."""
+    monkeypatch.setattr(clock, "now_in", lambda tz: instant.astimezone(tz).replace(tzinfo=None))
+
+
+@pytest.mark.parametrize("now, started", [
+    # Now 02:40 in the second pass: 02:30's second pass, 10 minutes ago.
+    ("2026-10-25 01:40", "2026-10-25 01:30"),
+    # Now 02:29 in the second pass: its second pass, 1 minute ahead (within the limit).
+    ("2026-10-25 01:29", "2026-10-25 01:30"),
+    # Now 02:50 in the first pass: the second pass would be ahead, so the first.
+    ("2026-10-25 00:50", "2026-10-25 00:30"),
+], ids=["second pass, in the past", "second pass, a minute ahead", "first pass"])
+def test_niceguis_start_in_the_repeated_hour_is_the_later_pass_up_to_now(db, monkeypatch, now,
+                                                                       started):
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    _frozen(monkeypatch, datetime.fromisoformat(f"{now}+00:00"))
+
+    db.insert_timer_start_row(cid, pid, "2026-10-25 02:30")
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), e["ended_at"], e["fk_date"]) == (started, None, 20261025)
+    [shown] = db.get_running_timer_rows()
+    assert shown.start_time == "2026-10-25 02:30:00"
+
+
+def test_niceguis_start_more_than_two_minutes_ahead_is_refused(db, monkeypatch):
+    """The API's limit and message (decision 48): 10 minutes ahead starts
+    nothing, 1 minute ahead starts."""
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    _frozen(monkeypatch, datetime(2026, 9, 1, 7, 0, tzinfo=timezone.utc))  # 09:00 in Stockholm
+
+    with pytest.raises(InvalidStart, match=START_IN_THE_FUTURE):
+        db.insert_timer_start_row(cid, pid, "2026-09-01 09:10")
+    assert START_IN_THE_FUTURE == "The start is in the future"
+    assert _entries(db) == [] and db.get_running_timer_rows() == []
+
+    db.insert_timer_start_row(cid, pid, "2026-09-01 09:01")
+
+    [e] = _entries(db)
+    assert (_utc(e, "started_at"), e["ended_at"]) == ("2026-09-01 07:01", None)
+
+
+def test_niceguis_start_ahead_in_both_passes_of_the_autumn_hour_is_refused(db, monkeypatch):
+    """Now 01:50 before the change (23:50 UTC): 02:30 is ahead either way."""
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    _frozen(monkeypatch, datetime(2026, 10, 24, 23, 50, tzinfo=timezone.utc))
+
+    with pytest.raises(InvalidStart, match=START_IN_THE_FUTURE):
+        db.insert_timer_start_row(cid, pid, "2026-10-25 02:30")
+    assert _entries(db) == []
+
+
+def test_an_added_entrys_start_keeps_the_first_pass(db, monkeypatch):
+    """Adding an entry starts no timer: its typed start is the first pass,
+    whatever now is (decision 47), in NiceGUI and the API alike."""
+    _acme(db)
+    cid, pid = _pid(db, "Build")
+    _frozen(monkeypatch, datetime(2026, 10, 25, 1, 40, tzinfo=timezone.utc))  # 02:40, second pass
+
+    db.insert_manual_time_row(cid, pid, "2026-10-25 02:30", "2026-10-25 02:35")
+    db.add_time_entry(pid, datetime(2026, 10, 25, 2, 30), datetime(2026, 10, 25, 2, 35))
+
+    assert [(_utc(e, "started_at"), _utc(e, "ended_at")) for e in _entries(db)] == [
+        ("2026-10-25 00:30", "2026-10-25 00:35")] * 2
 
 
 def test_times_follow_the_users_timezone(db):

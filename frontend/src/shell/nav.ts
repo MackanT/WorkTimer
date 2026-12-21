@@ -1,14 +1,14 @@
 /**
- * The shell's navigation (spec next-ui-build-1, decisions 7, 21 and B11): its
- * entries and where each goes, and the two layout states the shell keeps (the
- * rail collapsed, the phone layout).
+ * The shell's navigation (spec next-ui-build-1, decisions 7 and 21; decision
+ * 44 of build 3): its entries and where each goes, and the two layout states
+ * the shell keeps (the rail collapsed, the phone layout).
  *
- * The entries are config/config_ui.yml's `navigation`: its keys, labels and
- * order (tests/test_api_shell.py reads this file and compares). Only the Time
- * Tracker has moved to the new front end: its entry is a client-side route to
- * /next/time. Every other entry is today's NiceGUI page, reached with a full
- * page load. Data Input is no page: its flyout's items open NiceGUI's entity
- * dialogs on /time (`?open=<entity>`, config_ui.yml's add_data_page keys).
+ * The entries are config/config_ui.yml's `navigation` without Data Input: its
+ * keys, labels and order (tests/test_api_shell.py reads this file and
+ * compares). Data Input stays in NiceGUI's own nav only: the new app covers
+ * it on the Time Tracker. Only the Time Tracker has moved to the new front
+ * end: its entry is a client-side route to /next/time. Every other entry is
+ * today's NiceGUI page, reached with a full page load.
  */
 import { useCallback, useState, useSyncExternalStore } from "react";
 import type { IconName } from "./icons";
@@ -18,9 +18,7 @@ export type NavTarget =
   /** A page of the new front end: a client-side route under /next. */
   | { kind: "route"; to: string }
   /** A NiceGUI page: a full page load. */
-  | { kind: "page"; href: string }
-  /** The Data Input flyout. */
-  | { kind: "menu"; items: readonly DataInputItem[] };
+  | { kind: "page"; href: string };
 
 export interface NavItem {
   /** config_ui.yml's navigation key. */
@@ -28,13 +26,6 @@ export interface NavItem {
   label: string;
   icon: IconName;
   target: NavTarget;
-}
-
-export interface DataInputItem {
-  /** config_ui.yml's add_data_page key: what `/time?open=` names. */
-  entity: string;
-  label: string;
-  icon: IconName;
 }
 
 function route(to: string): NavTarget {
@@ -45,22 +36,8 @@ function page(href: string): NavTarget {
   return { kind: "page", href };
 }
 
-/** The Data Input flyout's items, in the mockup's order (spec B11). */
-export const DATA_INPUT: readonly DataInputItem[] = [
-  { entity: "customer", label: "Customers", icon: "people" },
-  { entity: "project", label: "Projects", icon: "folder" },
-  { entity: "bonus", label: "Bonus", icon: "coin" },
-  { entity: "tracker", label: "Trackers", icon: "link" },
-];
-
-/** A Data Input item's link: NiceGUI's Time Tracker opens that entity's dialog. */
-export function dataInputHref(entity: string): string {
-  return `/time?open=${encodeURIComponent(entity)}`;
-}
-
 export const NAV: readonly NavItem[] = [
   { key: "home", label: "Time Tracker", icon: "clock", target: route("/time") },
-  { key: "data_input", label: "Data Input", icon: "input", target: { kind: "menu", items: DATA_INPUT } },
   { key: "board", label: "Board", icon: "board", target: page("/board") },
   { key: "reports", label: "Reports", icon: "reports", target: page("/reports") },
   { key: "query_editor", label: "Query Editor", icon: "code", target: page("/query_editor") },

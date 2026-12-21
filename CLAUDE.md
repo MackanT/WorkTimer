@@ -117,8 +117,9 @@ with a bare `datetime.now()` fails there.
 
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
   installs neither `/api` nor `/next`: everything new hangs on the switch, and only fixes in shared
-  code reach the NiceGUI pages. On, NiceGUI's nav gains "Time Tracker (new)", and
-  `/time?open=<entity>` opens that Data Input dialog (the new shell's Data Input links).
+  code reach the NiceGUI pages. On, NiceGUI's nav gains "Time Tracker (new)". The new rail is
+  NiceGUI's navigation without Data Input, which only NiceGUI has: the Time Tracker's forms cover
+  it in the new app (tests/test_api_shell.py compares the two).
   `.env.template` ships it commented out (own installs copy that file): developers uncomment it in
   their `.env`. The test copy (`test-copy.sh` writes it) and the e2e tests set it themselves, and
   it is unset on live until 7.0.0.
@@ -148,7 +149,8 @@ with a bare `datetime.now()` fails there.
   inside `FluentProvider`, because the provider copies its className onto the popup layer.
   The Time Tracker's forms live in `frontend/src/forms/`, each in its own `FormDrawer`; `FormHost`
   holds the one open form, and the menus (`src/time/menus.tsx`) open forms through it.
-  frontend/README.md covers its scripts, the forms, the signed-out banner and the e2e tests.
+  frontend/README.md covers its scripts, the forms, the token warning, the signed-out banner, the
+  e2e tests and what the seed writes for them.
 
 ## Trackers
 
@@ -157,7 +159,10 @@ provider returns, azure.py, jira.py, registered by key in registry.py. `TrackerM
 (src/tracker_manager.py) holds one connection per customer. `TrackerEngine` caches the work items
 and answers per (customer, project), using each Azure DevOps project's own process
 (src/trackers/process.py: levels and state categories). Tracker tokens are Fernet-encrypted with
-the data folder's `.pat_key` (src/pat_crypto.py).
+the data folder's `.pat_key` (src/pat_crypto.py). In `/api` a token is write-only: it goes in to
+be encrypted and stored, reads answer only `has_token` and `token_expires`, `/api`'s validation
+422s leave out the `input` FastAPI echoes, and Test connection's message and log lines have it
+taken out (src/api/routes_tracker.py; tests/test_api_trackers.py proves each).
 
 ## Monitoring
 
@@ -264,3 +269,5 @@ a page, an endpoint or front-end code.
   shell's other entries still lead to the NiceGUI pages.
 - **Build 2 (6.6.0), done:** the rest of the Time Tracker at `/next/time`: the ⋮ menus and their
   forms, the add buttons, each card's colour dot and Edit order.
+- **Build 3 (6.7.0), done:** Data Input moved into the Time Tracker: trackers (their drawer and
+  the token warning), the bonus and Enable again, and Data Input left the new rail.

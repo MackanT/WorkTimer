@@ -12,12 +12,19 @@
  * stored. The ids of timers no longer running are dropped, as NiceGUI drops
  * them. When the storage is blocked, this page remembers them for as long as
  * it is open.
+ *
+ * 6.5.0 kept one list for everyone on the browser, under the bare
+ * `worktimer.timers.warned`: it is deleted on load (decision 44), and the
+ * per-user lists are left as they are.
  */
 import { useEffect } from "react";
 import { notify } from "../shell/notify";
 import type { RunningTimer, TimerWarning } from "./useTimers";
 
-/** The start of each user's key: `worktimer.timers.warned.<user_key>`. */
+/**
+ * The start of each user's key: `worktimer.timers.warned.<user_key>`. Bare,
+ * it was 6.5.0's one key for every user of the browser.
+ */
 export const WARNED_KEY = "worktimer.timers.warned";
 
 /** The localStorage key of the warning ids shown to the user. */
@@ -46,6 +53,15 @@ function writeWarned(userKey: number, ids: string[]): void {
     window.localStorage.setItem(key, JSON.stringify(ids));
   } catch {
     // storage blocked: `unstored` keeps them for this page
+  }
+}
+
+/** Deletes 6.5.0's key, the bare WARNED_KEY; the per-user keys stay. */
+export function forgetOldWarned(): void {
+  try {
+    window.localStorage.removeItem(WARNED_KEY);
+  } catch {
+    // storage blocked: nothing to delete
   }
 }
 
@@ -80,11 +96,13 @@ export function checkWarnings(
  * Shows each warning of the running timers once to the user (`userKey`, from
  * /api/me), as a sticky notification. Nothing while the user or the timers
  * are not known (loading, or a failed request): the ids remembered stay.
+ * On load it deletes 6.5.0's key (forgetOldWarned).
  */
 export function useTimerWarnings(
   timers: readonly RunningTimer[] | undefined,
   userKey: number | undefined,
 ): void {
+  useEffect(forgetOldWarned, []);
   useEffect(() => {
     if (!timers || userKey === undefined) return;
     const before = readWarned(userKey);

@@ -1,7 +1,9 @@
 """Customers (spec next-ui-build-2): the Time Tracker's customer menu and form.
 
-GET /api/customers lists every customer, enabled or not: the names the
-customer form checks as you type. GET /api/customers/{customer_id} is the
+GET /api/customers lists every customer, enabled or not, each with its
+colour as a card's (GET /api/time): the names the customer form checks as
+you type, and Add customer's disabled rows with their dots (spec
+next-ui-build-3, ticket 14; decision 49, Q22). GET /api/customers/{customer_id} is the
 form's customer: its colour, expected work %, currency, tracker, tracker
 project, more tracker projects and rate periods (ticket 04, decision 31).
 
@@ -31,11 +33,12 @@ period's rate from its day (remove_rate_change, as set_customer_rate sets it),
 finished entries dated where the rate changes, and say how many.
 
 POST /api/customers/{customer_id}/disable (ticket 03, decision 33) takes the
-customer, and its projects with it, off the Time Tracker; the Data Input page
-enables it again. It is refused with 409 "A timer runs on <project>. Stop it
-first." while one runs on any of its projects, the check and the disable in
-one transaction (disable_idle_customer, C5: NiceGUI keeps its
-disable_customer).
+customer, and its projects with it, off the Time Tracker; Add customer's list
+of disabled customers enables it again (spec next-ui-build-3, ticket 04;
+decision 43), through POST /api/customers/{customer_id}/enable. It is refused
+with 409 "A timer runs on <project>. Stop it first." while one runs on any of
+its projects, the check and the disable in one transaction
+(disable_idle_customer, C5: NiceGUI keeps its disable_customer).
 
 The user's tracker connection restarts in the background (C8,
 core.app.restart_tracker_engine_in_background), never waited for, after an
@@ -77,6 +80,7 @@ from .models import (
     CustomerSummary,
     Disable,
     EnableCustomer,
+    ListedCustomer,
     RateChange,
     RatePeriod,
     RatePlan,
@@ -101,9 +105,10 @@ _NOT_FOUND = {404: {"model": ApiError, "description": "The user has no such cust
 
 @router.get("/customers", response_model=Customers)
 async def customers(user: CurrentUser) -> JSONResponse:
-    """Every customer of the user's, enabled or not, in the user's order."""
+    """Every customer of the user's, enabled or not, in the user's order,
+    each with its colour (null without one)."""
     rows = await user.call("get_customer_list")
-    return JSONResponse(jsonable_encoder(Customers(customers=[_customer(r) for r in rows])))
+    return JSONResponse(jsonable_encoder(Customers(customers=[_listed(r) for r in rows])))
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerDetails, responses=_NOT_FOUND)
@@ -294,8 +299,8 @@ async def disable_customer(
     body: Disable,
 ) -> JSONResponse:
     """Disable the customer, and answer it as it is then: it and its
-    projects leave the Time Tracker, the Data Input page can enable it again,
-    and the user's tracker connection restarts in the background. 409 "A
+    projects leave the Time Tracker, Add customer can enable it again, and
+    the user's tracker connection restarts in the background. 409 "A
     timer runs on <project>. Stop it first." while one runs on any of its
     projects. With a request id, a repeat within 24 hours gets the first
     answer and changes nothing."""
@@ -325,6 +330,11 @@ def _saved(user: ApiUser, row: CustomerRow, restarts: bool) -> dict:
 
 def _customer(row: CustomerInfo) -> CustomerSummary:
     return CustomerSummary(id=row.customer_id, name=row.customer_name, enabled=row.enabled)
+
+
+def _listed(row: CustomerInfo) -> ListedCustomer:
+    return ListedCustomer(id=row.customer_id, name=row.customer_name, enabled=row.enabled,
+                          color=card_color(row.color))
 
 
 def _details(row: CustomerRow) -> CustomerDetails:

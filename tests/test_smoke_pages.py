@@ -26,7 +26,8 @@ from src.pages import root  # noqa: E402
 from src.pg_connection import PgConfig, Pools  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
 
-from _smoke import PAGES, app_url, isolated_app, page_built, projects_engine  # noqa: E402, F401
+from _smoke import (PAGES, app_url, isolated_app, page_built, projects_engine,  # noqa: E402, F401
+                    readonly_url)
 
 # One event loop for the module, as in production: the app keeps module-level
 # asyncio.Locks (core/app.py _tracker_init_locks) bound to the first loop

@@ -68,6 +68,14 @@ class TimeProject(BaseModel):
     running: bool = Field(description="A timer is running on the project now")
 
 
+class DisabledProject(BaseModel):
+    """One of a customer's disabled projects: the customer ⋮'s "Enable a
+    project" lists it (spec next-ui-build-3 C1, decision 43)."""
+
+    id: int = Field(description="The project's key")
+    name: str
+
+
 class TimeCustomer(BaseModel):
     """A customer's card: its enabled projects in the user's order (none for a
     customer without projects)."""
@@ -79,6 +87,10 @@ class TimeCustomer(BaseModel):
         None, description="The customer's colour, #rrggbb in lower case: its card's dot; "
                           "null without one (no dot)")
     projects: list[TimeProject]
+    disabled_projects: list[DisabledProject] = Field(
+        default_factory=list,
+        description="Its disabled projects, in the user's order: the ⋮'s \"Enable a project\" "
+                    "(POST /api/projects/{id}/enable); empty when none")
 
 
 class TimeView(BaseModel):
@@ -345,9 +357,19 @@ class UpdateProject(BaseModel):
 
 
 class Disable(BaseModel):
-    """Disable a project or a customer: it leaves the Time Tracker, and the
-    Data Input page can enable it again. Refused while a timer runs on the
-    project, or on any of the customer's projects."""
+    """Disable a project or a customer: it leaves the Time Tracker, and Add
+    project or Add customer can enable it again. Refused while a timer runs
+    on the project, or on any of the customer's projects."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class EnableProject(BaseModel):
+    """Enable a disabled project again (POST /api/projects/{id}/enable), its
+    default work item and time as they were (spec next-ui-build-3 C1)."""
 
     request_id: str | None = Field(
         None, min_length=1, max_length=100,
@@ -361,6 +383,15 @@ class CustomerSummary(BaseModel):
     id: int = Field(description="The customer's key")
     name: str
     enabled: bool = Field(description="On the Time Tracker")
+
+
+class ListedCustomer(CustomerSummary):
+    """A customer as GET /api/customers lists it: also its colour, the
+    disabled ones' too (Add customer's disabled rows show it)."""
+
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null "
+                    "without one")
 
 
 # ── Customers (GET/POST /api/customers, GET/PUT /api/customers/{id}) ────────
@@ -400,7 +431,7 @@ class Customers(BaseModel):
     """Every customer of the user's, enabled or not, in the user's order
     (GET /api/customers): the names the customer form checks as you type."""
 
-    customers: list[CustomerSummary]
+    customers: list[ListedCustomer]
 
 
 class RatePeriod(BaseModel):
@@ -558,23 +589,133 @@ class UpdatedCustomer(SavedCustomer):
                     "says so; 0 without a rate change")
 
 
-# ── Trackers (GET /api/trackers, GET /api/trackers/{name}/projects) ─────────
+# ── Trackers (/api/trackers, spec next-ui-build-3 C1, C3, C6, C9) ───────────
+# A token goes in only to be encrypted and stored (decision 40): no model the
+# API answers has a token field.
 
 TrackerType = Literal["devops", "jira", "demo"]
 """A tracker's type: Azure DevOps, Jira Cloud, or the Demo tracker (local work and tests)."""
 
+NewTrackerType = Literal["devops", "jira"]
+"""The types a tracker is added as: the Demo tracker is only seeded (spec C7)."""
+
+TrackerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+"""A tracker's name, spaces around it dropped; never empty."""
+
+FormText = Annotated[str, StringConstraints(strip_whitespace=True)]
+"""A form's text, spaces around it dropped: an address, an email or a token."""
+
 
 class Tracker(BaseModel):
-    """One of the user's trackers, as the customer form's Tracker offers it."""
+    """One of the user's trackers: what the customer form's Tracker offers and
+    the Trackers drawer lists. Never its token: only whether one is stored."""
 
     name: str
     type: TrackerType
+    address: str | None = Field(
+        description="The Azure DevOps organisation or the Jira site; null when none is stored")
+    has_token: bool = Field(
+        description="A token is stored that this server can read: false for one a backup "
+                    "restored without its key holds, which is pasted again")
+    token_expires: date | None = Field(description="The token's expiry date; null for none")
+    customers: list[str] = Field(
+        description="The user's enabled customers on it, in the Time Tracker's order")
+    disabled_customers: list[str] = Field(
+        description="The user's disabled customers on it, in the Time Tracker's order: a "
+                    "delete takes it off them too")
+    email: str | None = Field(
+        description="Jira: the account email, as stored with its API token; null for the "
+                    "other types or without one")
 
 
 class Trackers(BaseModel):
     """The user's trackers by name (GET /api/trackers)."""
 
     trackers: list[Tracker]
+
+
+class AddTracker(BaseModel):
+    """Add a tracker (POST /api/trackers): Azure DevOps with its organisation
+    and personal access token, or Jira with its site, account email and API
+    token. The token is stored encrypted and never answered."""
+
+    name: TrackerName = Field(description="Its name: no other tracker's of the user's")
+    type: NewTrackerType = Field(description="Azure DevOps or Jira; it never changes after")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site: needed")
+    email: FormText | None = Field(None, description="Jira: the account email, needed")
+    token: FormText | None = Field(
+        None, description="The personal access token (Azure DevOps) or API token (Jira): needed")
+    token_expires: date | None = Field(None, description="The token's expiry date; null for none")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class UpdateTracker(BaseModel):
+    """Change a tracker (PUT /api/trackers/{name}): its name, address, token
+    and expiry. Its type stays as it is; the Demo tracker's name and expiry
+    are all that change."""
+
+    name: TrackerName = Field(description="Its name: another renames it, to no other "
+                                          "tracker's of the user's")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site: needed for those")
+    email: FormText | None = Field(
+        None, description="Jira: the account email; empty or left out keeps the stored one")
+    token: FormText | None = Field(
+        None, description="A new token; empty or left out keeps the stored one")
+    token_expires: date | None = Field(
+        description="The token's expiry date; null clears it")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeleteTracker(BaseModel):
+    """Delete a tracker (POST /api/trackers/{name}/delete): its customers
+    keep their projects and time, without a tracker."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class DeletedTracker(BaseModel):
+    """A tracker a delete removed."""
+
+    name: str
+    customers: list[str] = Field(
+        description="The customers it was taken off, enabled or not: none has a tracker now")
+
+
+class ConnectionTest(BaseModel):
+    """Test connection (POST /api/trackers/test): the tracker form's values,
+    tried without saving anything. With `stored`, that tracker's stored token,
+    Jira email and address fill the fields left empty, when it is of the same
+    type and the address typed is its own or empty: a stored token is only
+    ever sent where it came from."""
+
+    type: TrackerType = Field(description="The form's type")
+    address: FormText | None = Field(
+        None, description="The Azure DevOps organisation or the Jira site")
+    email: FormText | None = Field(None, description="Jira: the account email")
+    token: FormText | None = Field(None, description="The token typed; empty: the stored one")
+    stored: str | None = Field(
+        None, description="The tracker whose stored credentials fill the empty fields (the "
+                          "update form's, by its saved name); null for a new one")
+
+
+class ConnectionResult(BaseModel):
+    """What Test connection found; nothing was saved."""
+
+    ok: bool = Field(description="The tracker answered and listed its projects")
+    message: str = Field(
+        description="The projects it lists, or why it did not connect (the tracker's own "
+                    "message, never the token)")
 
 
 class TrackerProjects(BaseModel):
@@ -587,6 +728,105 @@ class TrackerProjects(BaseModel):
         description="The projects a ready connection to the tracker lists; false: the "
                     "tracker projects (and more tracker projects) the user's customers on "
                     "it use")
+
+
+# ── The bonus (/api/bonus, spec next-ui-build-3 C1, C2; decision 42) ────────
+
+BonusPercent = Annotated[float, Field(ge=0, le=100)]
+"""A bonus in percent of what the user bills: 0 to 100, kept to 2 decimals."""
+
+
+class BonusPeriod(BaseModel):
+    """A period of the user's bonus. A day outside every period has none."""
+
+    valid_from: date = Field(description="Its first day")
+    valid_to: date | None = Field(description="Its last day; null while it is in force")
+    percent: float = Field(description="The bonus in percent of what the user bills, to 2 "
+                                       "decimals")
+
+
+class CurrentBonus(BaseModel):
+    """The user's bonus today: the period that covers today on their calendar,
+    the bonus a timer started today takes."""
+
+    percent: float = Field(description="In percent, to 2 decimals")
+    valid_from: date = Field(description="The day it started")
+
+
+class Bonus(BaseModel):
+    """The user's bonus and its history (GET /api/bonus)."""
+
+    current: CurrentBonus | None = Field(
+        description="The period that covers today on the user's calendar, the bonus a timer "
+                    "started today takes; null when none does (no bonus yet, the last period "
+                    "has ended, or the first starts later)")
+    periods: list[BonusPeriod] = Field(
+        description="Every period, newest first: one starting after today comes before "
+                    "today's")
+
+
+class BonusChange(BaseModel):
+    """A bonus from a day on, back-dated or not: the finished entries dated from
+    then whose bonus it changes are re-priced from their own hourly rate."""
+
+    percent: BonusPercent = Field(description="The new bonus, in percent")
+    valid_from: date = Field(
+        description="Its first day, on the user's calendar: after the latest period's start "
+                    "(any day with no bonus yet)")
+
+
+class SaveBonus(BonusChange):
+    """Change the bonus (POST /api/bonus): the open period ends the day before."""
+
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
+
+
+class BonusAmount(BaseModel):
+    """The re-priced entries' bonus in one currency: money is never totalled
+    across currencies."""
+
+    currency: str = Field(description="ISO 4217 code: the entries' customers'")
+    entries: int = Field(description="The finished entries re-priced in it")
+    before: float = Field(description="Their bonus before, to 2 decimals")
+    after: float = Field(description="Their bonus after, to 2 decimals")
+
+
+class BonusPlan(BaseModel):
+    """What a bonus change re-prices: the preview's answer (POST
+    /api/bonus/preview, nothing changed), or what a change (POST /api/bonus)
+    or a removal (POST /api/bonus/remove) did."""
+
+    percent: float = Field(
+        description="The bonus from valid_from on, in percent; for a removal the earlier "
+                    "period's, which takes the removed one's days")
+    valid_from: date = Field(description="Its first day")
+    before: list[BonusPeriod] = Field(description="The bonus periods before, newest first")
+    after: list[BonusPeriod] = Field(description="The bonus periods after, newest first")
+    entries: int = Field(
+        description="The finished time entries re-priced: those dated where the bonus "
+                    "changes. A running timer takes the new bonus and is priced at it when it "
+                    "stops")
+    first_day: date | None = Field(description="The first re-priced entry's date")
+    last_day: date | None = Field(description="The last re-priced entry's date")
+    amounts: list[BonusAmount] = Field(
+        description="The re-priced entries' bonus before and after, per currency, in currency "
+                    "order; empty when none is re-priced")
+
+
+class RemoveBonus(BaseModel):
+    """Remove a bonus change (POST /api/bonus/remove): the period before it
+    takes its days, its entries re-priced."""
+
+    valid_from: date = Field(
+        description="The first day of the period to remove: not the first period's, which "
+                    "has no earlier bonus")
+    request_id: str | None = Field(
+        None, min_length=1, max_length=100,
+        description="An id the device made for this request (crypto.randomUUID()): a repeat "
+                    "within 24 hours gets the first answer and changes nothing")
 
 
 # ── Time entries (/api/entries, /api/projects/{id}/entries) ─────────────────

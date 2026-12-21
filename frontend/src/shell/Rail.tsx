@@ -11,23 +11,16 @@ import {
   Button,
   createFocusOutlineStyle,
   makeStyles,
-  Menu,
-  MenuGroup,
-  MenuGroupHeader,
-  MenuItemLink,
-  MenuList,
-  MenuPopover,
-  MenuTrigger,
   mergeClasses,
   tokens,
   Tooltip,
 } from "@fluentui/react-components";
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import { NavLink } from "react-router";
 import { AMBER, slate } from "../theme";
 import { RunningTimers } from "../timers/RunningTimers";
 import { Icon } from "./icons";
-import { dataInputHref, NAV, type DataInputItem, type NavItem } from "./nav";
+import { NAV, type NavItem } from "./nav";
 import { UpdateBadge } from "./UpdateBadge";
 
 const RAIL_WIDTH = 248;
@@ -115,8 +108,8 @@ const useStyles = makeStyles({
     ...createFocusOutlineStyle(),
   },
   itemCollapsed: { justifyContent: "center", padding: 0 },
-  // The selected item (the page shown, or Data Input while its flyout is
-  // open): a lighter slate and the amber bar at its left edge.
+  // The selected item (the page shown): a lighter slate and the amber bar at
+  // its left edge.
   selected: {
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground1,
@@ -257,9 +250,6 @@ function RailEntry({
   );
   const itemClass = mergeClasses(styles.item, iconsOnly && styles.itemCollapsed);
 
-  if (target.kind === "menu") {
-    return <DataInputEntry item={item} items={target.items} iconsOnly={iconsOnly} />;
-  }
   if (target.kind === "route") {
     // Client-side, inside /next: no page load.
     return named(
@@ -284,59 +274,3 @@ function RailEntry({
   );
 }
 
-/** Data Input: a flyout whose items open NiceGUI's entity dialogs (spec B11). */
-function DataInputEntry({
-  item,
-  items,
-  iconsOnly,
-}: {
-  item: NavItem;
-  items: readonly DataInputItem[];
-  iconsOnly: boolean;
-}) {
-  const styles = useStyles();
-  const [open, setOpen] = useState(false);
-  const trigger = (
-    <button
-      type="button"
-      className={mergeClasses(
-        styles.item,
-        iconsOnly && styles.itemCollapsed,
-        open && styles.selected,
-      )}
-    >
-      <Icon name={item.icon} className={styles.icon} />
-      {!iconsOnly && (
-        <>
-          <span className={styles.label}>{item.label}</span>
-          <Icon name="chevron" size={16} className={styles.icon} />
-        </>
-      )}
-    </button>
-  );
-  return (
-    <Menu
-      open={open}
-      onOpenChange={(_, data) => setOpen(data.open)}
-      positioning={{ position: "after", align: "top", offset: 10 }}
-    >
-      <MenuTrigger disableButtonEnhancement>{named(trigger, item.label, iconsOnly)}</MenuTrigger>
-      <MenuPopover>
-        <MenuList>
-          <MenuGroup>
-            <MenuGroupHeader>{item.label}</MenuGroupHeader>
-            {items.map((entry) => (
-              <MenuItemLink
-                key={entry.entity}
-                href={dataInputHref(entry.entity)}
-                icon={<Icon name={entry.icon} size={18} />}
-              >
-                {entry.label}
-              </MenuItemLink>
-            ))}
-          </MenuGroup>
-        </MenuList>
-      </MenuPopover>
-    </Menu>
-  );
-}

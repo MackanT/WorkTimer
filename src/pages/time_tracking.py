@@ -11,7 +11,7 @@ Full time tracking interface with customer/project cards, timers, and DevOps int
 from nicegui import app, context, ui
 import asyncio
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import timedelta
 from .. import clock
 from typing import Callable, Dict, Optional
 from dataclasses import dataclass, field
@@ -20,6 +20,7 @@ from ..core import AppCore
 from ..globals import _seconds_until_next
 from ..helpers import UI_STYLES, extract_devops_id
 from .. import helpers, tracker_options
+from ..pg_database import InvalidEntry, InvalidStart, InvalidStop
 
 from ..ui.elements import (
     datetime_input,
@@ -481,14 +482,8 @@ async def time_tracking_page():
         if int(project_id) not in proj_options:
             proj_options[int(project_id)] = p_name
 
-        # Start time of the running row, to default/validate the stop time.
-        running = await core.query_engine.function_db(
-            "get_running_timer_start", customer_id, project_id
-        )
-        start_str = str(running.iloc[0]["start_time"]) if not running.empty else None
         now_dt = clock.now_local(core.timezone)
         dt_local_fmt = "%Y-%m-%d %H:%M"
-        db_fmt = "%Y-%m-%d %H:%M:%S"
 
         _stop_card.clear()
         with _stop_card:
@@ -595,22 +590,11 @@ async def time_tracking_page():
 
                 # Default (field hidden) → None, so the DB stamps the stop time at
                 # the moment of saving. A manual value is used only when revealed.
+                # The data layer judges it against the timer's start, as moments
+                # (decisions 45, 46): a stop before it is refused with a warning.
                 if _end_shown["v"]:
                     end_val = (end_input.value
                                or clock.now_local(core.timezone).strftime(dt_local_fmt))
-                    if start_str:
-                        try:
-                            if (
-                                datetime.strptime(end_val, dt_local_fmt)
-                                < datetime.strptime(start_str, db_fmt)
-                            ):
-                                ui.notify(
-                                    "Stop time can't be before the timer's start",
-                                    type="warning",
-                                )
-                                return
-                        except ValueError:
-                            pass
                 else:
                     end_val = None
 
@@ -620,11 +604,11 @@ async def time_tracking_page():
                     f"end={end_val}",
                 )
 
-                if on_save_callback:
-                    await on_save_callback(
-                        git_id_val, comment_input.value, store_to_devops,
-                        new_project_id, end_val,
-                    )
+                if on_save_callback and not await on_save_callback(
+                    git_id_val, comment_input.value, store_to_devops,
+                    new_project_id, end_val,
+                ):
+                    return  # refused: the dialog stays open with the warning
 
                 _stop_dialog.close()
 
@@ -684,7 +668,9 @@ async def time_tracking_page():
         async def handle_save(
             git_id_val, comment, store_to_devops, new_project_id=None, end_time=None
         ):
-            """Save time entry with comment and optionally to DevOps."""
+            """Save time entry with comment and optionally to DevOps. Whether
+            the dialog may close: False when the stop was refused (before the
+            timer's start, decision 46), which the dialog shows as a warning."""
             try:
                 await core.query_engine.function_db(
                     "insert_time_row",
@@ -700,10 +686,13 @@ async def time_tracking_page():
 
                 core.event_bus.notify("Entry saved successfully!", type_="positive")
 
+            except InvalidStop as e:
+                ui.notify(str(e), type="warning")
+                return False
             except Exception as e:
                 core.logger.error(f"Error saving timer: {e}")
                 core.event_bus.notify(f"Error saving timer: {e}", type_="negative")
-                return
+                return True
 
             # Save to DevOps if requested
             if store_to_devops and git_id_val and git_id_val > 0:
@@ -724,6 +713,7 @@ async def time_tracking_page():
                     )
                     col = "positive" if status else "negative"
                     core.event_bus.notify(msg, type_=col)
+            return True
 
         async def handle_delete():
             """Delete the time entry."""
@@ -813,6 +803,9 @@ async def time_tracking_page():
                     )
                     core.event_bus.notify("Time entry added!", type_="positive")
                     await update_time_tracker()
+                except InvalidEntry as e:  # an end before the start (decision 46)
+                    ui.notify(str(e), type="warning")
+                    return  # the dialog stays open to fix the times
                 except Exception as e:
                     core.logger.error(f"Manual time entry failed: {e}")
                     core.event_bus.notify(f"Error saving entry: {e}", type_="negative")
@@ -871,6 +864,9 @@ async def time_tracking_page():
                         cb.set_value(True)
                     await on_timer_started(customer_id, project_id)
                     core.event_bus.notify("Timer started!", type_="positive")
+                except InvalidStart as e:  # more than 2 minutes ahead (decision 48)
+                    ui.notify(str(e), type="warning")
+                    return  # the dialog stays open to fix the time
                 except Exception as e:
                     core.logger.error(f"Manual start failed: {e}")
                     core.event_bus.notify(f"Error starting timer: {e}", type_="negative")
@@ -896,7 +892,6 @@ async def time_tracking_page():
         )
         c_name = info.iloc[0]["customer_name"] if not info.empty else "Unknown"
         p_name = info.iloc[0]["project_name"] if not info.empty else "Unknown"
-        dt_fmt = "%Y-%m-%d %H:%M"
         editing = {"id": None}
 
         async def _reload_list():
@@ -915,16 +910,16 @@ async def time_tracking_page():
                     _render_row(r)
 
         async def _save_edit(tid, s_val, e_val, c_val):
+            # The data layer judges the end against the start, as moments
+            # (decisions 45, 46): an end before it is refused with a warning.
             try:
-                if datetime.strptime(e_val, dt_fmt) < datetime.strptime(s_val, dt_fmt):
-                    ui.notify("End can't be before start", type="warning")
-                    return
-            except ValueError:
-                pass
-            await core.query_engine.function_db(
-                "update_time_entry", tid,
-                start_time=s_val, end_time=e_val, comment=c_val or None,
-            )
+                await core.query_engine.function_db(
+                    "update_time_entry", tid,
+                    start_time=s_val, end_time=e_val, comment=c_val or None,
+                )
+            except InvalidEntry as e:
+                ui.notify(str(e), type="warning")
+                return  # the edit stays open to fix the times
             editing["id"] = None
             await _reload_list()
             await update_time_tracker()

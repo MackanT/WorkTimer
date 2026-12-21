@@ -233,6 +233,95 @@
         "title": "AddProject",
         "type": "object"
       },
+      "AddTracker": {
+        "description": "Add a tracker (POST /api/trackers): Azure DevOps with its organisation\nand personal access token, or Jira with its site, account email and API\ntoken. The token is stored encrypted and never answered.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site: needed",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email, needed",
+            "title": "Email"
+          },
+          "name": {
+            "description": "Its name: no other tracker's of the user's",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The personal access token (Azure DevOps) or API token (Jira): needed",
+            "title": "Token"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null for none",
+            "title": "Token Expires"
+          },
+          "type": {
+            "description": "Azure DevOps or Jira; it never changes after",
+            "enum": [
+              "devops",
+              "jira"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "AddTracker",
+        "type": "object"
+      },
       "AddedEntry": {
         "description": "The time entry an add saved, and what the tracker answered.",
         "properties": {
@@ -342,6 +431,323 @@
           "detail"
         ],
         "title": "ApiError",
+        "type": "object"
+      },
+      "Bonus": {
+        "description": "The user's bonus and its history (GET /api/bonus).",
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrentBonus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The period that covers today on the user's calendar, the bonus a timer started today takes; null when none does (no bonus yet, the last period has ended, or the first starts later)"
+          },
+          "periods": {
+            "description": "Every period, newest first: one starting after today comes before today's",
+            "items": {
+              "$ref": "#/components/schemas/BonusPeriod"
+            },
+            "title": "Periods",
+            "type": "array"
+          }
+        },
+        "required": [
+          "current",
+          "periods"
+        ],
+        "title": "Bonus",
+        "type": "object"
+      },
+      "BonusAmount": {
+        "description": "The re-priced entries' bonus in one currency: money is never totalled\nacross currencies.",
+        "properties": {
+          "after": {
+            "description": "Their bonus after, to 2 decimals",
+            "title": "After",
+            "type": "number"
+          },
+          "before": {
+            "description": "Their bonus before, to 2 decimals",
+            "title": "Before",
+            "type": "number"
+          },
+          "currency": {
+            "description": "ISO 4217 code: the entries' customers'",
+            "title": "Currency",
+            "type": "string"
+          },
+          "entries": {
+            "description": "The finished entries re-priced in it",
+            "title": "Entries",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "entries",
+          "before",
+          "after"
+        ],
+        "title": "BonusAmount",
+        "type": "object"
+      },
+      "BonusChange": {
+        "description": "A bonus from a day on, back-dated or not: the finished entries dated from\nthen whose bonus it changes are re-priced from their own hourly rate.",
+        "properties": {
+          "percent": {
+            "description": "The new bonus, in percent",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Percent",
+            "type": "number"
+          },
+          "valid_from": {
+            "description": "Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "percent",
+          "valid_from"
+        ],
+        "title": "BonusChange",
+        "type": "object"
+      },
+      "BonusPeriod": {
+        "description": "A period of the user's bonus. A day outside every period has none.",
+        "properties": {
+          "percent": {
+            "description": "The bonus in percent of what the user bills, to 2 decimals",
+            "title": "Percent",
+            "type": "number"
+          },
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its last day; null while it is in force",
+            "title": "Valid To"
+          }
+        },
+        "required": [
+          "valid_from",
+          "valid_to",
+          "percent"
+        ],
+        "title": "BonusPeriod",
+        "type": "object"
+      },
+      "BonusPlan": {
+        "description": "What a bonus change re-prices: the preview's answer (POST\n/api/bonus/preview, nothing changed), or what a change (POST /api/bonus)\nor a removal (POST /api/bonus/remove) did.",
+        "properties": {
+          "after": {
+            "description": "The bonus periods after, newest first",
+            "items": {
+              "$ref": "#/components/schemas/BonusPeriod"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "amounts": {
+            "description": "The re-priced entries' bonus before and after, per currency, in currency order; empty when none is re-priced",
+            "items": {
+              "$ref": "#/components/schemas/BonusAmount"
+            },
+            "title": "Amounts",
+            "type": "array"
+          },
+          "before": {
+            "description": "The bonus periods before, newest first",
+            "items": {
+              "$ref": "#/components/schemas/BonusPeriod"
+            },
+            "title": "Before",
+            "type": "array"
+          },
+          "entries": {
+            "description": "The finished time entries re-priced: those dated where the bonus changes. A running timer takes the new bonus and is priced at it when it stops",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first re-priced entry's date",
+            "title": "First Day"
+          },
+          "last_day": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last re-priced entry's date",
+            "title": "Last Day"
+          },
+          "percent": {
+            "description": "The bonus from valid_from on, in percent; for a removal the earlier period's, which takes the removed one's days",
+            "title": "Percent",
+            "type": "number"
+          },
+          "valid_from": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "percent",
+          "valid_from",
+          "before",
+          "after",
+          "entries",
+          "first_day",
+          "last_day",
+          "amounts"
+        ],
+        "title": "BonusPlan",
+        "type": "object"
+      },
+      "ConnectionResult": {
+        "description": "What Test connection found; nothing was saved.",
+        "properties": {
+          "message": {
+            "description": "The projects it lists, or why it did not connect (the tracker's own message, never the token)",
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "description": "The tracker answered and listed its projects",
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "message"
+        ],
+        "title": "ConnectionResult",
+        "type": "object"
+      },
+      "ConnectionTest": {
+        "description": "Test connection (POST /api/trackers/test): the tracker form's values,\ntried without saving anything. With `stored`, that tracker's stored token,\nJira email and address fill the fields left empty, when it is of the same\ntype and the address typed is its own or empty: a stored token is only\never sent where it came from.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email",
+            "title": "Email"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker whose stored credentials fill the empty fields (the update form's, by its saved name); null for a new one",
+            "title": "Stored"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token typed; empty: the stored one",
+            "title": "Token"
+          },
+          "type": {
+            "description": "The form's type",
+            "enum": [
+              "devops",
+              "jira",
+              "demo"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ConnectionTest",
+        "type": "object"
+      },
+      "CurrentBonus": {
+        "description": "The user's bonus today: the period that covers today on their calendar,\nthe bonus a timer started today takes.",
+        "properties": {
+          "percent": {
+            "description": "In percent, to 2 decimals",
+            "title": "Percent",
+            "type": "number"
+          },
+          "valid_from": {
+            "description": "The day it started",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "percent",
+          "valid_from"
+        ],
+        "title": "CurrentBonus",
         "type": "object"
       },
       "CustomerDetails": {
@@ -518,7 +924,7 @@
         "properties": {
           "customers": {
             "items": {
-              "$ref": "#/components/schemas/CustomerSummary"
+              "$ref": "#/components/schemas/ListedCustomer"
             },
             "title": "Customers",
             "type": "array"
@@ -551,6 +957,27 @@
         "title": "DeleteEntry",
         "type": "object"
       },
+      "DeleteTracker": {
+        "description": "Delete a tracker (POST /api/trackers/{name}/delete): its customers\nkeep their projects and time, without a tracker.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "DeleteTracker",
+        "type": "object"
+      },
       "DeletedEntry": {
         "description": "The finished entry a delete deleted.",
         "properties": {
@@ -572,8 +999,31 @@
         "title": "DeletedEntry",
         "type": "object"
       },
+      "DeletedTracker": {
+        "description": "A tracker a delete removed.",
+        "properties": {
+          "customers": {
+            "description": "The customers it was taken off, enabled or not: none has a tracker now",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "customers"
+        ],
+        "title": "DeletedTracker",
+        "type": "object"
+      },
       "Disable": {
-        "description": "Disable a project or a customer: it leaves the Time Tracker, and the\nData Input page can enable it again. Refused while a timer runs on the\nproject, or on any of the customer's projects.",
+        "description": "Disable a project or a customer: it leaves the Time Tracker, and Add\nproject or Add customer can enable it again. Refused while a timer runs\non the project, or on any of the customer's projects.",
         "properties": {
           "request_id": {
             "anyOf": [
@@ -591,6 +1041,26 @@
           }
         },
         "title": "Disable",
+        "type": "object"
+      },
+      "DisabledProject": {
+        "description": "One of a customer's disabled projects: the customer ⋮'s \"Enable a\nproject\" lists it (spec next-ui-build-3 C1, decision 43).",
+        "properties": {
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "DisabledProject",
         "type": "object"
       },
       "DiscardTimer": {
@@ -712,6 +1182,27 @@
         "title": "EnableCustomer",
         "type": "object"
       },
+      "EnableProject": {
+        "description": "Enable a disabled project again (POST /api/projects/{id}/enable), its\ndefault work item and time as they were (spec next-ui-build-3 C1).",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          }
+        },
+        "title": "EnableProject",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -723,6 +1214,46 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ListedCustomer": {
+        "description": "A customer as GET /api/customers lists it: also its colour, the\ndisabled ones' too (Add customer's disabled rows show it).",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb in lower case, as a card's dot (GET /api/time); null without one",
+            "title": "Color"
+          },
+          "enabled": {
+            "description": "On the Time Tracker",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "color"
+        ],
+        "title": "ListedCustomer",
         "type": "object"
       },
       "Me": {
@@ -1018,6 +1549,36 @@
         "title": "RatePlan",
         "type": "object"
       },
+      "RemoveBonus": {
+        "description": "Remove a bonus change (POST /api/bonus/remove): the period before it\ntakes its days, its entries re-priced.",
+        "properties": {
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "valid_from": {
+            "description": "The first day of the period to remove: not the first period's, which has no earlier bonus",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid_from"
+        ],
+        "title": "RemoveBonus",
+        "type": "object"
+      },
       "RemoveRate": {
         "description": "Remove a rate change (POST /api/customers/{id}/rates/remove): the\nearlier period's rate applies from its day, its entries re-priced.",
         "properties": {
@@ -1131,6 +1692,44 @@
           "timers"
         ],
         "title": "RunningTimers",
+        "type": "object"
+      },
+      "SaveBonus": {
+        "description": "Change the bonus (POST /api/bonus): the open period ends the day before.",
+        "properties": {
+          "percent": {
+            "description": "The new bonus, in percent",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Percent",
+            "type": "number"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "valid_from": {
+            "description": "Its first day, on the user's calendar: after the latest period's start (any day with no bonus yet)",
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "percent",
+          "valid_from"
+        ],
+        "title": "SaveBonus",
         "type": "object"
       },
       "SaveOrder": {
@@ -1478,6 +2077,14 @@
             "title": "Currency",
             "type": "string"
           },
+          "disabled_projects": {
+            "description": "Its disabled projects, in the user's order: the ⋮'s \"Enable a project\" (POST /api/projects/{id}/enable); empty when none",
+            "items": {
+              "$ref": "#/components/schemas/DisabledProject"
+            },
+            "title": "Disabled Projects",
+            "type": "array"
+          },
           "id": {
             "description": "The customer's key",
             "title": "Id",
@@ -1674,11 +2281,69 @@
         "type": "object"
       },
       "Tracker": {
-        "description": "One of the user's trackers, as the customer form's Tracker offers it.",
+        "description": "One of the user's trackers: what the customer form's Tracker offers and\nthe Trackers drawer lists. Never its token: only whether one is stored.",
         "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site; null when none is stored",
+            "title": "Address"
+          },
+          "customers": {
+            "description": "The user's enabled customers on it, in the Time Tracker's order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "disabled_customers": {
+            "description": "The user's disabled customers on it, in the Time Tracker's order: a delete takes it off them too",
+            "items": {
+              "type": "string"
+            },
+            "title": "Disabled Customers",
+            "type": "array"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email, as stored with its API token; null for the other types or without one",
+            "title": "Email"
+          },
+          "has_token": {
+            "description": "A token is stored that this server can read: false for one a backup restored without its key holds, which is pasted again",
+            "title": "Has Token",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null for none",
+            "title": "Token Expires"
           },
           "type": {
             "enum": [
@@ -1692,7 +2357,13 @@
         },
         "required": [
           "name",
-          "type"
+          "type",
+          "address",
+          "has_token",
+          "token_expires",
+          "customers",
+          "disabled_customers",
+          "email"
         ],
         "title": "Tracker",
         "type": "object"
@@ -2064,6 +2735,86 @@
         "title": "UpdateProject",
         "type": "object"
       },
+      "UpdateTracker": {
+        "description": "Change a tracker (PUT /api/trackers/{name}): its name, address, token\nand expiry. Its type stays as it is; the Demo tracker's name and expiry\nare all that change.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Azure DevOps organisation or the Jira site: needed for those",
+            "title": "Address"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jira: the account email; empty or left out keeps the stored one",
+            "title": "Email"
+          },
+          "name": {
+            "description": "Its name: another renames it, to no other tracker's of the user's",
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing",
+            "title": "Request Id"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A new token; empty or left out keeps the stored one",
+            "title": "Token"
+          },
+          "token_expires": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The token's expiry date; null clears it",
+            "title": "Token Expires"
+          }
+        },
+        "required": [
+          "name",
+          "token_expires"
+        ],
+        "title": "UpdateTracker",
+        "type": "object"
+      },
       "UpdatedCustomer": {
         "description": "A customer an update saved, and what its rate change re-priced.",
         "properties": {
@@ -2143,9 +2894,211 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/bonus": {
+      "get": {
+        "description": "The user's current bonus, the period that covers today on their\ncalendar (null when none does), and every period, newest first.",
+        "operationId": "bonus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Bonus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Bonus",
+        "tags": [
+          "bonus"
+        ]
+      },
+      "post": {
+        "description": "Make the percent the user's bonus from its day on, and answer what\nthat did: the open period ends the day before, and the finished entries\ndated from then whose bonus it changes are re-priced; a running timer\ntakes the new bonus when it stops. 409 for a day on or before the latest\nperiod's start, and for the percent the bonus already is. With a request\nid, a repeat within 24 hours gets the first answer and changes nothing.",
+        "operationId": "change_bonus",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveBonus"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BonusPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A date on or before the latest period's start, or the percent the bonus already is"
+          },
+          "422": {
+            "description": "A bad value: a percent outside 0 to 100, not a date"
+          }
+        },
+        "summary": "Change Bonus",
+        "tags": [
+          "bonus"
+        ]
+      }
+    },
+    "/api/bonus/preview": {
+      "post": {
+        "description": "What the bonus from its day would re-price, as the Bonus drawer tells\nit before saving: the periods before and after, and the finished entries\nre-priced with their bonus before and after, per currency. Refused as a\nsave would be. Nothing changes.",
+        "operationId": "bonus_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BonusChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BonusPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A date on or before the latest period's start, or the percent the bonus already is"
+          },
+          "422": {
+            "description": "A bad value: a percent outside 0 to 100, not a date"
+          }
+        },
+        "summary": "Bonus Preview",
+        "tags": [
+          "bonus"
+        ]
+      }
+    },
+    "/api/bonus/remove": {
+      "post": {
+        "description": "Remove the bonus change on its day, and answer what that did: the\nperiod before it takes its days, the entries dated there re-priced. 409\nfor the first period, which has no earlier bonus, and for a day no period\nstarts on. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
+        "operationId": "remove_bonus",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveBonus"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BonusPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The first period, or a day no period starts on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Bonus",
+        "tags": [
+          "bonus"
+        ]
+      }
+    },
     "/api/customers": {
       "get": {
-        "description": "Every customer of the user's, enabled or not, in the user's order.",
+        "description": "Every customer of the user's, enabled or not, in the user's order,\neach with its colour (null without one).",
         "operationId": "customers",
         "responses": {
           "200": {
@@ -2371,7 +3324,7 @@
     },
     "/api/customers/{customer_id}/disable": {
       "post": {
-        "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, the Data Input page can enable it again,\nand the user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
+        "description": "Disable the customer, and answer it as it is then: it and its\nprojects leave the Time Tracker, Add customer can enable it again, and\nthe user's tracker connection restarts in the background. 409 \"A\ntimer runs on <project>. Stop it first.\" while one runs on any of its\nprojects. With a request id, a repeat within 24 hours gets the first\nanswer and changes nothing.",
         "operationId": "disable_customer",
         "parameters": [
           {
@@ -3295,7 +4248,7 @@
     },
     "/api/projects/{project_id}/disable": {
       "post": {
-        "description": "Disable the project, and answer it as it is then: it leaves the Time\nTracker, and the Data Input page can enable it again. 409 \"A timer runs\non <project>. Stop it first.\" while one does. With a request id, a\nrepeat within 24 hours gets the first answer and changes nothing.",
+        "description": "Disable the project, and answer it as it is then: it leaves the Time\nTracker, and Add project can enable it again. 409 \"A timer runs on\n<project>. Stop it first.\" while one does. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
         "operationId": "disable_project",
         "parameters": [
           {
@@ -3373,6 +4326,91 @@
           }
         },
         "summary": "Disable Project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/enable": {
+      "post": {
+        "description": "Enable a disabled project again, its default work item and time as\nthey were, and answer it as it is then: it is back on the Time Tracker.\nAn enabled one stays as it is. 409 \"<customer> is disabled\" for a project\nof a disabled customer. With a request id, a repeat within 24 hours gets\nthe first answer and changes nothing.",
+        "operationId": "enable_project",
+        "parameters": [
+          {
+            "description": "The project's key",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "description": "The project's key",
+              "title": "Project Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such project"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The project's customer is disabled"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Project",
         "tags": [
           "projects"
         ]
@@ -3469,7 +4507,7 @@
     },
     "/api/time": {
       "get": {
-        "description": "Every enabled customer in the user's order, each with its currency and\nits enabled projects' hours and bonus in the range (running timers counted\nup to now), and the range itself. 422 when only one of start and end is\ngiven, when a span comes with them, or when start is after end.",
+        "description": "Every enabled customer in the user's order, each with its currency,\nits enabled projects' hours and bonus in the range (running timers counted\nup to now) and its disabled projects, and the range itself. 422 when only\none of start and end is given, when a span comes with them, or when start\nis after end.",
         "operationId": "time_tracker",
         "parameters": [
           {
@@ -3962,7 +5000,7 @@
     },
     "/api/trackers": {
       "get": {
-        "description": "The user's trackers by name, each with its type: the customer form's\nTracker choices.",
+        "description": "The user's trackers by name, each with its type, address, whether a\ntoken is stored and its expiry, its enabled customers and, for Jira, the\naccount email: the customer form's Tracker choices and the Trackers\ndrawer's list. Never a token.",
         "operationId": "trackers",
         "responses": {
           "200": {
@@ -3987,6 +5025,304 @@
           }
         },
         "summary": "Trackers",
+        "tags": [
+          "tracker"
+        ]
+      },
+      "post": {
+        "description": "Add a tracker, its token stored encrypted, and answer it as it is\nthen (without the token). Azure DevOps needs its organisation and\npersonal access token, Jira its site, account email and API token. The\nuser's tracker connection restarts in the background. With a request id,\na repeat within 24 hours gets the first answer and adds nothing. 503,\nadding nothing, when the server can't encrypt the token: its repeat runs\nagain.",
+        "operationId": "add_tracker",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has a tracker of that name"
+          },
+          "422": {
+            "description": "A value the tracker needs is missing or bad"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The server can't encrypt the token (its setup): nothing was saved"
+          }
+        },
+        "summary": "Add Tracker",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/test": {
+      "post": {
+        "description": "Try the tracker form's values without saving anything: the provider\nconnects in a thread of Test connection's own, for 15 seconds at most,\nand the answer says whether it did and what it lists, or the tracker's\nmessage why not (the tokens taken out). With `stored`, that tracker's\nstored token, Jira email and address fill the fields left empty, when it\nis of the same type and the address is its own or empty. One test per\nuser at a time: 409 while theirs still runs, also one whose answer said\nit timed out. The Demo tracker answers in demo mode only.",
+        "operationId": "test_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionTest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user's last connection test still runs"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Test Connection",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}": {
+      "put": {
+        "description": "Rename the tracker and set its address, token and expiry, and answer\nit as it is then (without the token). An empty or missing token keeps\nthe stored one, and so does an empty Jira email; a null expiry clears\nit; the type stays, and the Demo tracker changes its name and expiry\nonly. Its customers keep it. The user's tracker connection restarts in\nthe background. With a request id, a repeat within 24 hours gets the\nfirst answer and changes nothing. 422 \"Paste the token again: …\" when\nthe stored token kept is one the server can't read; 503, changing\nnothing, when it can't encrypt the new one: its repeat runs again.",
+        "operationId": "update_tracker",
+        "parameters": [
+          {
+            "description": "The tracker's name, as saved",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name, as saved",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Another tracker of the user's has the name"
+          },
+          "422": {
+            "description": "A value the tracker needs is missing or bad, or the stored token kept can't be read here"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The server can't encrypt the token (its setup): nothing was saved"
+          }
+        },
+        "summary": "Update Tracker",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/trackers/{tracker_name}/delete": {
+      "post": {
+        "description": "Delete the tracker, and answer the customers it was taken off: they\nkeep their projects and time, without a tracker. The user's tracker\nconnection restarts in the background. With a request id, a repeat\nwithin 24 hours gets the first answer and changes nothing.",
+        "operationId": "delete_tracker",
+        "parameters": [
+          {
+            "description": "The tracker's name",
+            "in": "path",
+            "name": "tracker_name",
+            "required": true,
+            "schema": {
+              "description": "The tracker's name",
+              "title": "Tracker Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteTracker"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedTracker"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user has no such tracker"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Tracker",
         "tags": [
           "tracker"
         ]

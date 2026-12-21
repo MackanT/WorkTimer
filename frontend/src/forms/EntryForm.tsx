@@ -12,7 +12,9 @@
  *
  * Start and end are compared, and the duration counted, as instants in the
  * user's zone, as the server does: the hour a clock change skips or repeats
- * reads as it reads there.
+ * reads as it reads there, the end read after the start (in the hour the
+ * autumn change repeats, the second pass when the first is before the start:
+ * build 3's decision 45).
  *
  * Add (POST /api/entries) sends both times as the user's clock reads them,
  * with a request id (C2): a retry after a network error sends the lost
@@ -54,7 +56,7 @@ import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
-import { HOUR_MS, instantOf, wallClockAt } from "../time/clock";
+import { endInstantOf, HOUR_MS, instantOf, wallClockAt } from "../time/clock";
 import { formatHours } from "../time/format";
 import { COMMENT_PLACEHOLDER } from "../timers/StopDialog";
 import { TrackerSection } from "../timers/TrackerSection";
@@ -164,7 +166,7 @@ interface Judged {
 
 function judge(times: Times, zone: string): Judged {
   const start = instantOf({ date: times.startDate, time: times.startTime }, zone);
-  const end = instantOf({ date: times.endDate, time: times.endTime }, zone);
+  const end = endInstantOf({ date: times.endDate, time: times.endTime }, zone, start);
   if (Number.isNaN(start) || Number.isNaN(end)) {
     return { valid: false, beforeStart: false, text: PICK_TIMES_TEXT };
   }

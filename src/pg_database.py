@@ -21,12 +21,13 @@ import gzip
 import json
 import os
 import re
+import threading
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from textwrap import dedent
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -35,7 +36,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.numeric import FloatLoader
 
 from . import clock
-from .pat_crypto import decrypt_pat, encrypt_pat
+from .pat_crypto import decrypt_pat, encrypt_pat, is_encrypted
 from .pg_connection import LOCAL_USER, Pools
 
 _CENT = Decimal("0.01")
@@ -192,6 +193,9 @@ class CustomerInfo:
     customer_id: int
     customer_name: str
     enabled: bool
+    color: str | None
+    """The colour as stored, or None (decision 49, Q22: Add customer's
+    disabled rows show it)."""
 
 
 @dataclass(frozen=True)
@@ -264,11 +268,103 @@ class RatePlan:
 
 
 @dataclass(frozen=True)
+class BonusPeriod:
+    """One period of the user's bonus: from a day until the next change,
+    valid_to its last day (None: still in force). A day outside every period
+    has no bonus."""
+
+    valid_from: date
+    valid_to: date | None
+    percent: Decimal
+    """The bonus in percent of what the user bills: 10 for 10 %."""
+
+
+@dataclass(frozen=True)
+class BonusAmount:
+    """The bonus of the entries a bonus change re-prices, in one currency
+    (their customers'): money is never totalled across currencies."""
+
+    currency: str
+    entries: int
+    """The finished entries re-priced in it."""
+    before: Decimal
+    """Their user_bonus before the change."""
+    after: Decimal
+    """Their user_bonus after it."""
+
+
+@dataclass(frozen=True)
+class BonusPlan:
+    """What a bonus change does, or did: a typed row for the new front end's
+    Bonus drawer (spec next-ui-build-3, ticket 08; decision 42), from
+    preview_bonus_change, change_bonus and remove_bonus_change."""
+
+    percent: Decimal
+    """The bonus from valid_from on, in percent; for a removal the earlier
+    period's, which takes the removed one's days."""
+    valid_from: date
+    before: tuple[BonusPeriod, ...]
+    """The bonus periods as they are (or were), newest first."""
+    after: tuple[BonusPeriod, ...]
+    """The bonus periods after the change, newest first."""
+    entries: int
+    """The finished time entries re-priced: those dated where the bonus
+    changes, whose own bonus was another. A running timer takes the new bonus
+    and is priced at it when it stops, so it is not counted (build 2's C17)."""
+    first_day: date | None
+    """The first re-priced entry's date, None without any."""
+    last_day: date | None
+    amounts: tuple[BonusAmount, ...]
+    """Their bonus before and after, per currency, in currency order."""
+
+
+@dataclass(frozen=True)
+class BonusHistory:
+    """The user's bonus as the Bonus drawer shows it (spec next-ui-build-3,
+    ticket 08): today's, and every period."""
+
+    current: BonusPeriod | None
+    """The period that covers today on the user's calendar (users.timezone):
+    the bonus a timer started today takes (_snapshots). None when no period
+    does: no bonus yet, the last one has ended, or the first starts later."""
+    periods: tuple[BonusPeriod, ...]
+    """Every period, newest first: a later one than today's comes first."""
+
+
+@dataclass(frozen=True)
 class TrackerInfo:
-    """One of the user's trackers: its name and type (devops, jira, demo)."""
+    """One of the user's trackers as the new front end shows it (spec
+    next-ui-build-3 C1, C9): never its token (decision 40), only whether one
+    is stored and when it expires."""
 
     tracker_name: str
     integration_type: str
+    """devops, jira or demo."""
+    address: str | None
+    """The Azure DevOps organisation or the Jira site, as stored; None for none."""
+    has_token: bool
+    """A token is stored and the data folder's key reads it: False for one a
+    backup restored without its `.pat_key` holds, so the form asks for it."""
+    token_expires: date | None
+    customers: tuple[str, ...]
+    """The user's enabled customers on it, in the Time Tracker's order."""
+    disabled_customers: tuple[str, ...]
+    """The user's disabled customers on it, in the Time Tracker's order: a
+    delete takes it off them too (decision 49, Q21)."""
+    email: str | None
+    """Jira's account email: the part before the ":" of its decrypted
+    credentials, never the token; None for other types, or without one the
+    key reads."""
+
+
+@dataclass(frozen=True)
+class RemovedTracker:
+    """A tracker remove_tracker deleted, and the customers it was taken off."""
+
+    tracker_name: str
+    customers: tuple[str, ...]
+    """Its customers, enabled or not, in the Time Tracker's order: none of
+    them has a tracker now."""
 
 
 @dataclass(frozen=True)
@@ -292,12 +388,20 @@ class TimerConflict(ValueError):
 
 class InvalidStop(ValueError):
     """stop_timer refused the stop's values: a stop before the timer's start,
-    or a move to a project that is not another of the same customer's."""
+    or a move to a project that is not another of the same customer's.
+    NiceGUI's insert_time_row refuses a stop before the start with it too
+    (decision 46)."""
+
+
+class InvalidStart(ValueError):
+    """NiceGUI's insert_timer_start_row refused the typed start: more than 2
+    minutes ahead of now, with the API's message (decision 48)."""
 
 
 class InvalidEntry(ValueError):
     """add_time_entry or edit_finished_entry refused the entry's times: an
-    end before its start."""
+    end before its start. NiceGUI's insert_manual_time_row and
+    update_time_entry refuse one with it too (decision 46)."""
 
 
 class EntryConflict(ValueError):
@@ -308,7 +412,8 @@ class EntryConflict(ValueError):
 class ProjectConflict(ValueError):
     """add_project or change_project refused: the name is another project's
     of the same customer (for add_project an enabled one's: a disabled one is
-    enabled again), or add_project's customer is disabled."""
+    enabled again), or add_project's or enable_project_again's customer is
+    disabled."""
 
 
 class DisableConflict(ValueError):
@@ -331,7 +436,41 @@ class RateConflict(ValueError):
     the customer's first, which has no earlier rate to take its place."""
 
 
+class BonusConflict(ValueError):
+    """preview_bonus_change or change_bonus refused the change: a date on or
+    before the latest bonus period's start, or the percent the bonus already
+    is; remove_bonus_change refused: no bonus period starts on that day, or it
+    is the first, which has no earlier bonus to take its place."""
+
+
+class InvalidBonus(ValueError):
+    """preview_bonus_change or change_bonus refused a percent outside 0 to 100."""
+
+
+class TrackerConflict(ValueError):
+    """add_tracker or change_tracker refused the name: another tracker of the
+    user's has it."""
+
+
+class InvalidTracker(ValueError):
+    """add_tracker or change_tracker refused a value: no name, a type that is
+    not Azure DevOps or Jira (add_tracker), an Azure DevOps tracker without its
+    organisation, a Jira one without its site, account email or API token, a
+    new tracker without its token, or a change that keeps a stored token the
+    data folder's key can't read. Its message never holds the token."""
+
+
+class TokenNotEncrypted(RuntimeError):
+    """add_tracker or change_tracker could not encrypt the token (the
+    server's setup: no `cryptography`, or no usable `.pat_key`), so nothing
+    was saved. Raised before the database sees the token: the schema refuses
+    a plain one, and its refusal would quote the row, token and all."""
+
+
 STOP_BEFORE_START = "Stop time can't be before the timer's start"
+START_IN_THE_FUTURE = "The start is in the future"
+"""A start from past time more than 2 minutes ahead of now: the API's 422
+(src/api/routes_timers.py) and NiceGUI's InvalidStart (decision 48)."""
 MOVE_TO_OTHER_CUSTOMER = "A timer can only move to another project of the same customer"
 END_BEFORE_START = "The end is before the start"
 ENTRY_TIMER_RUNS = "The entry's timer is still running. Stop it first."
@@ -354,6 +493,99 @@ def _customer_taken_text(name: str, enabled: bool) -> str:
     """Why change_customer refused `name`: another customer has it."""
     return f"Another customer is named {name}." if enabled else \
         f"A disabled customer is named {name}."
+
+
+TRACKER_TYPES = ("devops", "jira")
+"""The tracker types add_tracker makes; the Demo tracker is only seeded."""
+TRACKER_NEEDS_NAME = "A tracker needs a name"
+TRACKER_TYPE_UNKNOWN = "A tracker is Azure DevOps or Jira"
+DEVOPS_NEEDS_ORGANISATION = "An Azure DevOps tracker needs its organisation"
+JIRA_NEEDS_SITE = "A Jira tracker needs its site"
+JIRA_NEEDS_EMAIL = "A Jira tracker needs the account email"
+JIRA_NEEDS_TOKEN = "A Jira tracker needs its API token"
+NEW_TRACKER_NEEDS_TOKEN = "A new tracker needs its token"
+TOKEN_NOT_ENCRYPTED = "The token can't be encrypted here, so the tracker was not saved"
+STORED_TOKEN_UNREADABLE = "Paste the token again: the stored one can't be read here."
+UNREADABLE_TOKEN_WARNING = (
+    "A stored tracker token can't be read with this data folder's .pat_key (a backup "
+    "restored without its key?): its tracker asks for the token again")
+"""The one WARNING a process logs when it meets such a token (_quiet_token)."""
+
+_unreadable_token_warned = False
+"""UNREADABLE_TOKEN_WARNING was logged in this process."""
+_unreadable_token_lock = threading.Lock()
+
+
+class _QuietLog:
+    """The log decrypt_pat gets for a read that may meet a token the key
+    can't read: its errors are noted, not logged, so a list read per request
+    logs none (the caller warns once per process, _warn_unreadable_token);
+    its other lines go to `log`."""
+
+    def __init__(self, log):
+        self._log = log
+        self.errors: list[str] = []
+
+    def error(self, msg, *args, **kwargs):
+        self.errors.append(str(msg) % args if args else str(msg))
+
+    def warning(self, msg, *args, **kwargs):
+        self._log.warning(msg, *args, **kwargs)
+
+    def info(self, msg, *args, **kwargs):
+        self._log.info(msg, *args, **kwargs)
+
+    def debug(self, msg, *args, **kwargs):
+        self._log.debug(msg, *args, **kwargs)
+
+
+def _warn_unreadable_token(log, why: list[str]) -> None:
+    """UNREADABLE_TOKEN_WARNING with what decrypt_pat said, once per process."""
+    global _unreadable_token_warned
+    with _unreadable_token_lock:
+        if _unreadable_token_warned:
+            return
+        _unreadable_token_warned = True
+    log.warning(f"{UNREADABLE_TOKEN_WARNING} ({why[0]})" if why else UNREADABLE_TOKEN_WARNING)
+
+
+def _tracker_exists_text(name: str) -> str:
+    """Why add_tracker or change_tracker refused `name` (the mockup's words)."""
+    return f"A tracker named {name} exists already."
+
+
+def _text(value) -> str:
+    """A form value as stored: spaces around it dropped, "" for none."""
+    return str(value or "").strip()
+
+
+def _tracker_address(kind: str, address) -> str:
+    """The organisation (Azure DevOps) or site (Jira) as stored, or
+    InvalidTracker without one."""
+    text = _text(address)
+    if not text:
+        raise InvalidTracker(JIRA_NEEDS_SITE if kind == "jira" else DEVOPS_NEEDS_ORGANISATION)
+    return text
+
+
+def _tracker_expiry(token_expires) -> date | None:
+    """A token's expiry as stored (None clears it), or InvalidTracker."""
+    if token_expires is None or isinstance(token_expires, date):
+        return token_expires
+    try:
+        return _clean_expiry(token_expires)
+    except ValueError as e:
+        raise InvalidTracker(str(e)) from None
+
+
+def jira_parts(credentials: str) -> tuple[str, str]:
+    """(email, API token) of Jira's decrypted "email:token" credentials;
+    ("", "") for anything else, so a token stored without its email is never
+    taken for an email."""
+    if ":" not in (credentials or ""):
+        return "", ""
+    email, _, token = credentials.partition(":")
+    return email.strip(), token.strip()
 
 
 def _tracker_project(value) -> str | None:
@@ -539,6 +771,80 @@ def _with_rate(periods: list[tuple], start: date, wage: int) -> list[tuple]:
     return merged
 
 
+_BONUS_STEP = Decimal("0.0001")
+"""bonuses.bonus_pct is a fraction, numeric(5,4): 0.1000 for 10 %."""
+
+
+def _bonus_values(percent, valid_from) -> tuple[Decimal, date]:
+    """(the bonus as the column holds it, its first day) from a form's
+    values; InvalidBonus for a percent outside 0 to 100."""
+    try:
+        value = Decimal(str(percent))
+    except InvalidOperation:
+        value = Decimal("NaN")
+    if not value.is_finite() or not 0 <= value <= 100:
+        raise InvalidBonus("A bonus is a percent from 0 to 100.")
+    return (value / 100).quantize(_BONUS_STEP, ROUND_HALF_UP), \
+        date.fromisoformat(str(valid_from)[:10])
+
+
+def _percent(fraction) -> Decimal:
+    """A stored bonus (0.1000) in percent (10.00)."""
+    return (Decimal(fraction) * 100).quantize(_CENT)
+
+
+def _percent_text(fraction) -> str:
+    """A stored bonus as the new front end shows one: "10" for 0.1000,
+    "12.5" for 0.1250."""
+    return format((Decimal(fraction) * 100).normalize(), "f")
+
+
+def _bonus_period_on(periods: list[tuple], day: date) -> tuple | None:
+    """The bonus period holding `day`, as _snapshots looks it up; None for none."""
+    return next((p for p in periods if p[0] <= day and (p[1] is None or day <= p[1])), None)
+
+
+def _bonus_on(periods: list[tuple], day: date) -> Decimal:
+    """The bonus in force on `day`, as _snapshots looks it up: the period
+    holding the day, else none (0)."""
+    period = _bonus_period_on(periods, day)
+    return period[2] if period else Decimal(0)
+
+
+def _typed_bonus_period(period: tuple) -> BonusPeriod:
+    first, end, bonus = period
+    return BonusPeriod(first, end, _percent(bonus))
+
+
+def _typed_bonus_periods(periods: list[tuple]) -> tuple[BonusPeriod, ...]:
+    """(valid_from, valid_to, bonus_pct) periods, oldest first, as typed rows,
+    newest first."""
+    return tuple(_typed_bonus_period(p) for p in reversed(periods))
+
+
+def _typed_bonus_plan(plan: dict) -> BonusPlan:
+    """A bonus plan as the new front end gets it: the finished entries it
+    re-prices counted, with their bonus per currency; a running timer (a
+    change without a user_bonus) not."""
+    totals: dict[str, list] = {}
+    for currency, _, old, new in plan["finished"]:
+        total = totals.setdefault(currency, [0, Decimal(0), Decimal(0)])
+        total[0] += 1
+        total[1] += old
+        total[2] += new
+    days = [day for _, day, _, _ in plan["finished"]]
+    return BonusPlan(
+        percent=_percent(plan["bonus"]), valid_from=plan["valid_from"],
+        before=_typed_bonus_periods(plan["before"]), after=_typed_bonus_periods(plan["after"]),
+        entries=len(days), first_day=min(days, default=None), last_day=max(days, default=None),
+        amounts=tuple(BonusAmount(currency, n, before, after)
+                      for currency, (n, before, after) in sorted(totals.items())))
+
+
+def _bonus_repriced(plan: BonusPlan) -> str:
+    return f"; {plan.entries} time entries re-priced" if plan.entries else ""
+
+
 class PgDatabase:
     backend = "postgres"
 
@@ -641,9 +947,73 @@ class PgDatabase:
     # ── time entries: the one write path ────────────────────────────────────
 
     @staticmethod
+    def _hold_bonuses(conn) -> None:
+        """The user's bonuses held for a write that takes a bonus snapshot or
+        computes a user_bonus (a start, a stop, an added or edited entry, a
+        rate's re-pricing), until it commits: the user's row for share. A
+        bonus change or removal holds that row for no key update
+        (_lock_bonuses), so the two take turns: when the bonus write comes
+        first, this write waits and then reads its periods and the snapshot
+        it gave; when this write comes first, the bonus write waits and then
+        reads what this one wrote, a stop's user_bonus and a start's new
+        entry, and re-prices them. Writes that only share it do not wait for
+        each other. This is the least locking that holds both ways: the bonus
+        writes reading their entries for update instead would hold back a
+        stop, but not a start, whose new entry they cannot see before it
+        commits. Taken again in one transaction it changes nothing; taken
+        before the write locks an entry (stop_timer, edit_finished_entry),
+        since a bonus write holding the row may be waiting for that entry."""
+        conn.execute("select key_user from users where key_user = app_user() for share")
+
+    @staticmethod
+    def _hold_rates(conn, key_project: int | None = None, *,
+                    key_customer: int | None = None) -> None:
+        """The rates of the project's customer (or of the customer
+        `key_customer`) held for a write that ends an entry, computes its
+        cost or takes its wage snapshot (a stop, an added entry, an edit of
+        its times, NiceGUI's Start from past time in insert_timer_start_row,
+        a pasted import in import_pasted_entries, once per customer it
+        finds here), until it commits: the user's bonuses first
+        (_hold_bonuses), then the customer's row for share. A rate change or
+        removal locks that row for update before it reads the customer's
+        entries (_rate_plan_for), so the two take turns: when the rate write
+        comes first, this write waits and then reads the entry's new wage
+        snapshot; when this write comes first, the rate write waits and then
+        re-prices what it wrote (a stopped entry's cost and user_bonus
+        instead of clearing them as a running timer's, a started or
+        imported entry's wage snapshot). Writes that only share it do not
+        wait for each other. It keeps the lock order the code uses, so no
+        deadlock is added: the user's row, then the customer's, then the
+        project's, then the entry's. It is therefore taken before the write
+        locks or updates an entry, or adds a project to the customer, since
+        a rate write holding the customer may be waiting for that entry.
+        (start_timer takes the user's row last, in _snapshots: only a bonus
+        write holds that row against it, and a bonus write locks no customer
+        or project.)"""
+        PgDatabase._hold_bonuses(conn)
+        if key_customer is not None:
+            conn.execute("select key_customer from customers where key_customer = %s "
+                         "for share", (key_customer,))
+            return
+        conn.execute("select key_customer from customers where key_customer = "
+                     "(select fk_customer from projects where key_project = %s) for share",
+                     (key_project,))
+
+    @staticmethod
+    def _hold_entry_rates(conn, key_time_entry: int) -> None:
+        """The rates of the entry's customer held, as _hold_rates holds a
+        project's (only the bonuses when there is no such entry)."""
+        PgDatabase._hold_rates(conn, PgDatabase._one(
+            conn, "select fk_project from time_entries where key_time_entry = %s",
+            (int(key_time_entry),)))
+
+    @staticmethod
     def _snapshots(conn, key_project: int, day: date) -> tuple[int, Decimal]:
         """(wage, bonus) in force on `day`. Before a customer's first wage
-        period the first wage applies; with no bonus period, no bonus."""
+        period the first wage applies; with no bonus period, no bonus. The
+        user's bonuses are held first (_hold_bonuses), so a bonus write at
+        the same time cannot leave the entry with the snapshot it replaced."""
+        PgDatabase._hold_bonuses(conn)
         wage = conn.execute(
             """
             select w.wage
@@ -668,6 +1038,9 @@ class PgDatabase:
 
     def _start(self, conn, key_project: int, start: datetime, tz: ZoneInfo,
                git_id=None, comment=None) -> int:
+        """A new entry started at `start`, naive on the clock of `tz`, with
+        the snapshots of its day; its key. Its fold is kept: the second pass
+        of the autumn's repeated hour is stored as that moment."""
         wage, bonus = self._snapshots(conn, key_project, start.date())
         return self._one(
             conn,
@@ -684,7 +1057,14 @@ class PgDatabase:
     @staticmethod
     def _stop(conn, key_time_entry: int, ended: datetime, **changes) -> None:
         """End (or re-price) an entry from its stored start and snapshots;
-        `changes` are further columns to set in the same update."""
+        `changes` are further columns to set in the same update. The user's
+        bonuses are held before the snapshot is read (_hold_bonuses): a bonus
+        write at the same time either comes first, and the entry is priced
+        at the snapshot it gave, or waits and re-prices the ended entry. Its
+        callers hold the customer's rates first (_hold_rates), before any
+        lock on the entry, so a rate change or removal takes turns with it
+        the same way."""
+        PgDatabase._hold_bonuses(conn)
         started, wage, bonus = conn.execute(
             "select started_at, wage_snapshot, bonus_pct_snapshot from time_entries "
             "where key_time_entry = %s", (key_time_entry,)).fetchone()
@@ -702,22 +1082,39 @@ class PgDatabase:
         comment: str = None, new_project_id: int = None, end_time: str = None,
     ):
         """Toggle the project's timer: start one at now, or stop the running
-        one — optionally at `end_time`, and re-assigned to `new_project_id`."""
+        one — optionally at `end_time`, and re-assigned to `new_project_id`.
+        A typed `end_time` (local) is read after the timer's start
+        (clock.end_instant: in the autumn's repeated hour, the second pass
+        when the first is before the start, decision 45); a stop now is now's
+        own moment (clock.now_in keeps its fold). InvalidStop(STOP_BEFORE_START)
+        for a stop before the start, and nothing is written (decision 46).
+        Both are compared as UTC moments, as end_instant compares them: two
+        times in one zone compare by their wall clocks, dropping the fold,
+        and the stored start comes back in the session's zone. The user's
+        bonuses and the customer's rates are held first (_hold_rates: the
+        user's row, then the customer's), so a bonus or rate write at the
+        same time takes turns with the stop or the start."""
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             tz = self._timezone(conn)
             now = clock.now_in(tz).replace(microsecond=0)
-            running = self._one(
-                conn,
-                "select key_time_entry from time_entries "
+            running = conn.execute(
+                "select key_time_entry, started_at from time_entries "
                 "where fk_project = %s and ended_at is null and deleted_at is null "
                 "order by key_time_entry desc limit 1",
                 (project_id,),
-            )
+            ).fetchone()
             if running is None:
                 self._start(conn, project_id, now, tz)
                 self.log_engine.info(f"Starting timer for project {project_id}")
                 return
-            ended = (_parse_local(end_time) if end_time else now).replace(tzinfo=tz)
+            running, started = running
+            # Only a typed time needs the rule: `now` is naive but keeps its
+            # fold (the second pass of the autumn hour), which end_instant drops.
+            ended = (clock.end_instant(_parse_local(end_time), tz, started) if end_time
+                     else now.replace(tzinfo=tz).astimezone(timezone.utc))
+            if ended < started.astimezone(timezone.utc):
+                raise InvalidStop(STOP_BEFORE_START)
             moving = new_project_id is not None and int(new_project_id) != int(project_id)
             changes = {"comment": comment, "bk_work_item": _work_item(git_id)}
             if moving:
@@ -728,9 +1125,27 @@ class PgDatabase:
                 + (f" (re-assigned to {new_project_id})" if moving else ""))
 
     def insert_timer_start_row(self, customer_id: int, project_id: int, start_time: str):
-        """Start a timer at an explicit (local) time instead of now."""
+        """Start a timer at an explicit (local) time instead of now: NiceGUI's
+        Start from past time. The typed start is read at now
+        (clock.start_instant: in the autumn's repeated hour, the second pass
+        when that is not more than 2 minutes ahead of now, decision 47), as
+        the API's start reads it. InvalidStart(START_IN_THE_FUTURE) for a
+        start more than 2 minutes ahead of now (the API's limit, decision
+        48), and nothing is written. The user's bonuses and the customer's
+        rates are held first (_hold_rates: the user's row, then the
+        customer's), before the snapshots are read, so a bonus or rate
+        write at the same time takes turns with the start: one that comes
+        first gives the new entry the rate in force on its start day, and
+        one that comes second waits and re-prices the new entry."""
         with self._tx() as conn:
-            self._start(conn, project_id, _parse_local(start_time), self._timezone(conn))
+            self._hold_rates(conn, int(project_id))
+            tz = self._timezone(conn)
+            now = clock.now_utc()
+            started = clock.start_instant(_parse_local(start_time), tz, now)
+            if started - now > clock.AHEAD_LIMIT:
+                raise InvalidStart(START_IN_THE_FUTURE)
+            # Naive on the user's clock, its fold kept: _start reads it in tz.
+            self._start(conn, project_id, started.astimezone(tz).replace(tzinfo=None), tz)
 
     def start_timer(self, project_id: int, started_at: datetime | None = None
                     ) -> RunningTimerRow:
@@ -779,22 +1194,37 @@ class PgDatabase:
 
     def stop_timer(self, project_id: int, ended_at: datetime | None = None,
                    comment: str | None = None, new_project_id: int | None = None,
-                   git_id: int | None = None) -> StoppedEntryRow:
-        """Stop the project's running timer at now, or at `ended_at` (an
-        aware instant: the stop dialog's time, or the device's time of a
-        replayed stop), with `comment`, and logged under `new_project_id`
-        when that is given: another project of the same customer, whose wage
-        is the customer's, so the entry's snapshots hold. With `git_id` (the
-        work item, as insert_time_row's) the entry is for that work item,
-        stored in the same transaction as the stop; without it the entry's
-        work item stays as it is. Stops only, never starts, unlike the
-        toggling insert_time_row: LookupError when the user has no such
-        project, TimerConflict when no timer runs on it, InvalidStop for a
-        stop before the timer's start or a move to any other project. The
-        running entry is locked first, so two stops at once end it once."""
+                   git_id: int | None = None, end_time: datetime | None = None
+                   ) -> StoppedEntryRow:
+        """Stop the project's running timer at now, at `ended_at` (an aware
+        instant: the device's time of a replayed stop) or at `end_time` (the
+        stop dialog's time, naive on the user's clock, which wins over
+        `ended_at`: read after the timer's start by clock.end_instant, so in
+        the autumn's repeated hour it is the second pass when the first is
+        before the start, decision 45), with `comment`, and logged under
+        `new_project_id` when that is given: another project of the same
+        customer, whose wage is the customer's, so the entry's snapshots
+        hold. With `git_id` (the work item, as insert_time_row's) the entry is
+        for that work item, stored in the same transaction as the stop;
+        without it the entry's work item stays as it is. Stops only, never
+        starts, unlike the toggling insert_time_row: LookupError when the
+        user has no such project, TimerConflict when no timer runs on it,
+        InvalidStop for a stop before the timer's start or a move to any
+        other project. The stop and the start are compared as UTC moments,
+        as insert_time_row compares them: two times in one zone compare by
+        their wall clocks, dropping the autumn hour's fold, and the stored
+        start comes back in the session's zone. The user's bonuses and the
+        customer's rates are held first (_hold_rates: the user's row, then
+        the customer's; a bonus write or a rate change at the same time takes
+        turns with the stop), then the running entry is locked, so two stops
+        at once end it once."""
         if ended_at is not None and ended_at.tzinfo is None:
             raise ValueError("ended_at must be timezone-aware")
+        if end_time is not None and end_time.tzinfo is not None:
+            raise ValueError("end_time is a naive time on the user's clock")
         with self._tx() as conn:
+            # Before the entry's lock, which a bonus or rate write may wait for.
+            self._hold_rates(conn, int(project_id))
             found = conn.execute(
                 "select project_name, fk_customer from projects where key_project = %s",
                 (int(project_id),)).fetchone()
@@ -814,8 +1244,10 @@ class PgDatabase:
                 raise TimerConflict(f"No timer is running on {name}")
             key, started = running
             tz = self._timezone(conn)
-            ended = (ended_at or clock.now_utc()).astimezone(tz).replace(microsecond=0)
-            if ended < started:
+            if end_time is not None:
+                ended_at = clock.end_instant(end_time, tz, started)
+            ended = (ended_at or clock.now_utc()).astimezone(timezone.utc).replace(microsecond=0)
+            if ended < started.astimezone(timezone.utc):
                 raise InvalidStop(STOP_BEFORE_START)
             changes = {"comment": comment}
             if git_id is not None:
@@ -845,11 +1277,23 @@ class PgDatabase:
         self, customer_id: int, project_id: int, start_time: str, end_time: str,
         git_id: int = None, comment: str = None,
     ):
-        """A complete entry with explicit (local) start and end."""
+        """A complete entry with explicit (local) start and end. The end is
+        read after the start (clock.end_instant: in the autumn's repeated
+        hour, the second pass when the first is before the start, decision
+        45). InvalidEntry(END_BEFORE_START) for an end before the start, and
+        nothing is written (decision 46). The user's bonuses and the
+        customer's rates are held first (_hold_rates), so a bonus or rate
+        write at the same time takes turns with it."""
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             tz = self._timezone(conn)
-            key = self._start(conn, project_id, _parse_local(start_time), tz, git_id, comment)
-            self._stop(conn, key, _parse_local(end_time).replace(tzinfo=tz))
+            start = _parse_local(start_time)
+            started = start.replace(tzinfo=tz)
+            ended = clock.end_instant(_parse_local(end_time), tz, started)
+            if ended < started:
+                raise InvalidEntry(END_BEFORE_START)
+            key = self._start(conn, project_id, start, tz, git_id, comment)
+            self._stop(conn, key, ended)
 
     def add_time_entry(self, project_id: int, start: datetime, end: datetime,
                        comment: str | None = None, git_id: int | None = None) -> TimeEntryRow:
@@ -860,14 +1304,18 @@ class PgDatabase:
         naive times on the user's clock (C4), read in their zone. The entry
         belongs to the start's date and takes that day's wage and bonus, also
         when it ends on a later day, as insert_manual_time_row's; with
-        `comment` (empty: none) and for the work item `git_id`. No overlap
-        check (parity). InvalidEntry for an end before the start;
-        LookupError when the user has no such project, or it or its customer
-        is disabled."""
+        `comment` (empty: none) and for the work item `git_id`. The end is
+        read after the start as insert_manual_time_row reads it (decision
+        45). No overlap check (parity). InvalidEntry for an end before the
+        start; LookupError when the user has no such project, or it or its
+        customer is disabled. The user's bonuses and the customer's rates
+        are held first (_hold_rates), so a bonus or rate write at the same
+        time takes turns with it."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
+            self._hold_rates(conn, int(project_id))
             enabled = self._one(
                 conn,
                 "select p.is_enabled and c.is_enabled from projects p "
@@ -876,10 +1324,13 @@ class PgDatabase:
             if not enabled:  # None: not the user's; False: it or its customer is disabled
                 raise LookupError(f"No project {project_id}")
             tz = self._timezone(conn)
-            ended = end.replace(tzinfo=tz)
-            # As instants, between which the duration counts: on the night the
-            # clocks go forward, 02:30 (an hour that is skipped) lies after 03:10.
-            if ended.timestamp() < start.replace(tzinfo=tz).timestamp():
+            started = start.replace(tzinfo=tz)
+            # In the autumn's repeated hour, the second pass when the first is
+            # before the start (decision 45). Compared as instants, between
+            # which the duration counts: on the night the clocks go forward,
+            # 02:30 (an hour that is skipped) lies after 03:10.
+            ended = clock.end_instant(end, tz, started)
+            if ended < started:
                 raise InvalidEntry(END_BEFORE_START)
             key = self._start(conn, int(project_id), start, tz, git_id, comment or None)
             self._stop(conn, key, ended)
@@ -948,18 +1399,20 @@ class PgDatabase:
         in their zone. Its project and work item stay; it is re-priced as
         _edit_time_entry re-prices: from the new times at its own wage and
         bonus, or at the new day's when the start moves to another day, which
-        the entry then belongs to. InvalidEntry for an end before the start;
-        EntryConflict for a running timer's entry; LookupError when the user
-        has no such entry."""
+        the entry then belongs to. The end is read after the start as
+        add_time_entry reads it (decision 45). InvalidEntry for an end before
+        the start (from _edit_time_entry); EntryConflict for a running timer's
+        entry; LookupError when the user has no such entry. The user's
+        bonuses and the customer's rates are held before the entry is locked
+        (_hold_entry_rates: the user's row, then the customer's, then the
+        entry's)."""
         if start.tzinfo is not None or end.tzinfo is not None:
             raise ValueError("start and end are naive times on the user's clock")
         start, end = start.replace(microsecond=0), end.replace(microsecond=0)
         with self._tx() as conn:
+            # Before the entry's lock, which a bonus or rate write may wait for.
+            self._hold_entry_rates(conn, time_id)
             key = self._lock_finished_entry(conn, time_id)
-            tz = self._timezone(conn)
-            # As instants, as add_time_entry compares them (a clock change's hours).
-            if end.replace(tzinfo=tz).timestamp() < start.replace(tzinfo=tz).timestamp():
-                raise InvalidEntry(END_BEFORE_START)
             self._edit_time_entry(conn, key, start_time=f"{start:%Y-%m-%d %H:%M:%S}",
                                   end_time=f"{end:%Y-%m-%d %H:%M:%S}", comment=comment or "")
             self.log_engine.info(f"Edited time entry {key}")
@@ -1002,7 +1455,9 @@ class PgDatabase:
         self, time_id: int, start_time: str = None, end_time: str = None,
         comment: str = None, git_id: int = None,
     ) -> None:
-        """Edit only the given fields; the cost follows the new times."""
+        """Edit only the given fields; the cost follows the new times.
+        InvalidEntry(END_BEFORE_START) for an end before the start, and
+        nothing is written (decision 46)."""
         with self._tx() as conn:
             self._edit_time_entry(conn, int(time_id), start_time, end_time, comment, git_id)
 
@@ -1010,7 +1465,16 @@ class PgDatabase:
                          comment=None, git_id=None, project: int = None) -> None:
         """The edit half of the write path ("Manage entries" and the query
         editor's row edit). Snapshots stay unless the entry moves to another
-        day; a completed entry is re-priced from its (new) times."""
+        day; a completed entry is re-priced from its (new) times. A new end is
+        read after the entry's (new) start (clock.end_instant: in the
+        autumn's repeated hour, the second pass when the first is before the
+        start, decision 45); InvalidEntry(END_BEFORE_START) when the entry
+        would end before it starts, before anything is written. The user's
+        bonuses and the customer's rates are held before the entry is read
+        (_hold_entry_rates), so a bonus or rate write at the same time cannot
+        leave it priced at a bonus or rate it replaced; a caller that locks
+        the entry first holds them before that lock (edit_finished_entry)."""
+        self._hold_entry_rates(conn, key)
         row = conn.execute(
             "select fk_project, started_at, ended_at, fk_date, wage_snapshot, bonus_pct_snapshot "
             "from time_entries where key_time_entry = %s and deleted_at is null", (key,)).fetchone()
@@ -1033,11 +1497,13 @@ class PgDatabase:
                 wage, bonus = self._snapshots(conn, key_project, start.date())
                 changes.update(wage_snapshot=wage, bonus_pct_snapshot=bonus)
         if end_time is not None:
-            ended = _parse_local(end_time).replace(tzinfo=tz)
+            ended = clock.end_instant(_parse_local(end_time), tz, started)
             changes["ended_at"] = ended
         if not changes:
             return
         if ended is not None:  # re-priced in the same statement: no half-edited row
+            if ended < started:
+                raise InvalidEntry(END_BEFORE_START)
             hours, cost, user_bonus = _money(started, ended, wage or 0, bonus or 0)
             changes.update(duration_hours=hours, cost=cost, user_bonus=user_bonus)
         assignments = ", ".join(f"{c} = %({c})s" for c in changes)
@@ -1199,9 +1665,25 @@ class PgDatabase:
     def _rate_plan_for(conn, key: int, wage: int, start: date) -> dict:
         """What `wage` from `start` changes for the customer `key`: its rate
         periods before and after, and each time entry it re-prices (the
-        `changes` the write makes, with their `days`)."""
+        `changes` the write makes, with their `days`). A re-priced entry's
+        user_bonus is computed from its bonus snapshot, so the user's bonuses
+        are held before the entries are read (_hold_bonuses). Then the
+        customer's row is locked for update (a preview takes it too, for its
+        short transaction): a write that ends one of the customer's entries,
+        computes its cost or takes its wage snapshot holds that row for share
+        (_hold_rates), so the two take turns. When that write comes first,
+        the plan waits for it and reads what it wrote, so a stopped entry is
+        re-priced, not cleared as a running timer's, and a started or
+        imported one is re-priced too; when the plan comes first, the write
+        waits and reads the new wage snapshot. The entries are locked only by
+        the update that re-prices them (_apply_rate_plan), after both rows.
+        change_customer and remove_rate_change lock the customer's row
+        before this, so theirs is the customer's, the user's, then the
+        entries'; that adds no deadlock, as only a bonus write holds the
+        user's row against them, and a bonus write locks no customer."""
+        PgDatabase._hold_bonuses(conn)
         customer_name, currency = conn.execute(
-            "select customer_name, currency from customers where key_customer = %s",
+            "select customer_name, currency from customers where key_customer = %s for update",
             (key,)).fetchone()
         before = [tuple(p) for p in conn.execute(
             "select valid_from, valid_to, wage from customer_wages where fk_customer = %s "
@@ -1427,10 +1909,11 @@ class PgDatabase:
     _RUNNING = "te.ended_at is null and te.deleted_at is null"
 
     def disable_idle_project(self, project_id: int) -> ProjectInfo:
-        """The project disabled (off the Time Tracker; the Data Input page
-        enables it again), and as it is then. DisableConflict "A timer runs on
-        <name>. Stop it first." while one runs on it; LookupError when the
-        user has no such project. A disabled project stays disabled."""
+        """The project disabled (off the Time Tracker; Add project, NiceGUI's
+        Data Input page and enable_project_again enable it again), and as it
+        is then. DisableConflict "A timer runs on <name>. Stop it first."
+        while one runs on it; LookupError when the user has no such project.
+        A disabled project stays disabled."""
         with self._tx() as conn:
             row = conn.execute(f"select {self._PROJECT_INFO} from projects "
                                f"where key_project = %s for update",
@@ -1450,17 +1933,18 @@ class PgDatabase:
 
     def disable_idle_customer(self, customer_id: int) -> CustomerInfo:
         """The customer disabled (it and its projects are off the Time
-        Tracker; the Data Input page enables it again), and as it is then.
+        Tracker; Add customer, NiceGUI's Data Input page and
+        enable_customer_again enable it again), and as it is then.
         DisableConflict "A timer runs on <project>. Stop it first." while one
         runs on any of its projects, enabled or not (the first by name);
         LookupError when the user has no such customer."""
         with self._tx() as conn:
-            found = conn.execute("select customer_name from customers "
+            found = conn.execute("select customer_name, color from customers "
                                  "where key_customer = %s for update",
                                  (int(customer_id),)).fetchone()
             if found is None:
                 raise LookupError(f"No customer {customer_id}")
-            customer_name = found[0]
+            customer_name, color = found
             running = self._one(
                 conn,
                 f"""
@@ -1476,7 +1960,58 @@ class PgDatabase:
             conn.execute("update customers set is_enabled = false where key_customer = %s",
                          (int(customer_id),))
             self.log_engine.info(f"Disabled customer {customer_name}")
-            return CustomerInfo(int(customer_id), customer_name, enabled=False)
+            return CustomerInfo(int(customer_id), customer_name, enabled=False,
+                                color=color or None)
+
+    # The new front end's Enable again (spec next-ui-build-3, ticket 04;
+    # decision 43): Add project's list of disabled projects and the customer
+    # ⋮'s "Enable a project", by key and typed (C4), so NiceGUI keeps its
+    # enable_project as it is. Customers come back through
+    # enable_customer_again.
+
+    def enable_project_again(self, project_id: int) -> ProjectInfo:
+        """The disabled project back on the Time Tracker, its default work
+        item and time as they were, and as it is then; an enabled one stays
+        as it is. ProjectConflict "<customer> is disabled" when its customer
+        is (as add_project refuses it, and NiceGUI's enable_project changes
+        nothing then); LookupError when the user has no such project. The
+        customer's row is locked first, as add_project's, so a disable of the
+        customer at the same time comes before or after it."""
+        with self._tx() as conn:
+            customer = self._one(conn, "select fk_customer from projects where key_project = %s",
+                                 (int(project_id),))
+            if customer is None:
+                raise LookupError(f"No project {project_id}")
+            customer_name, customer_enabled = conn.execute(
+                "select customer_name, is_enabled from customers "
+                "where key_customer = %s for update", (customer,)).fetchone()
+            if not customer_enabled:
+                raise ProjectConflict(f"{customer_name} is disabled")
+            row = conn.execute(f"select {self._PROJECT_INFO} from projects "
+                               f"where key_project = %s for update",
+                               (int(project_id),)).fetchone()
+            project = self._project_info(row)
+            if project.enabled:
+                return project
+            row = conn.execute(f"update projects set is_enabled = true where key_project = %s "
+                               f"returning {self._PROJECT_INFO}",
+                               (project.project_id,)).fetchone()
+        self.log_engine.info(f"Enabled project {project.project_name} of {customer_name} again")
+        return self._project_info(row)
+
+    def get_disabled_projects(self) -> list[ProjectInfo]:
+        """The disabled projects of the enabled customers, in the Time
+        Tracker's order (the customers', then each one's projects'): the
+        customer ⋮'s "Enable a project"."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select p.key_project, p.fk_customer, p.project_name, p.is_enabled, "
+                "p.bk_work_item "
+                "from projects p join customers c on c.key_customer = p.fk_customer "
+                "where c.is_enabled and not p.is_enabled "
+                f'order by {_CUSTOMER_ORDER}, p.sort_order, p.project_name collate "C"'
+            ).fetchall()
+        return [self._project_info(row) for row in rows]
 
     # The new front end's customer form (spec next-ui-build-2, ticket 04;
     # decisions 31 and 32): by key and typed (C5), so NiceGUI keeps
@@ -1485,13 +2020,15 @@ class PgDatabase:
     # insert_customer makes one.
 
     def get_customer_list(self) -> list[CustomerInfo]:
-        """Every customer, enabled or not, in the Time Tracker's order: the
-        names the customer form checks as you type."""
+        """Every customer, enabled or not, in the Time Tracker's order, with
+        its colour: the names the customer form checks as you type, and Add
+        customer's disabled rows with their dots."""
         with self._tx() as conn:
             rows = conn.execute(
-                "select c.key_customer, c.customer_name, c.is_enabled from customers c "
-                f"order by {_CUSTOMER_ORDER}").fetchall()
-        return [CustomerInfo(int(key), name, bool(enabled)) for key, name, enabled in rows]
+                "select c.key_customer, c.customer_name, c.is_enabled, c.color "
+                f"from customers c order by {_CUSTOMER_ORDER}").fetchall()
+        return [CustomerInfo(int(key), name, bool(enabled), color or None)
+                for key, name, enabled, color in rows]
 
     @staticmethod
     def _customer_details(conn, customer_id: int) -> CustomerDetails | None:
@@ -1608,7 +2145,9 @@ class PgDatabase:
         also one that took it after the check (a save racing this one);
         InvalidCustomer for a tracker the user does not have or a negative
         rate; LookupError when the user has no such customer. Its row is
-        locked first."""
+        locked first, so a stop, an added, started or imported entry or an
+        edit of one of its entries at the same time (_hold_rates) takes turns
+        with the rate."""
         rate = None if wage is None else _rate_values(wage, rate_from, InvalidCustomer)
         with self._tx() as conn:
             old = conn.execute(
@@ -1675,7 +2214,9 @@ class PgDatabase:
         sets it (the entries dated in that span re-priced), and what that did.
         RateConflict when no period starts that day, or for the first period,
         which has no earlier rate; LookupError when the user has no such
-        customer. Its row is locked first."""
+        customer. Its row is locked first, so a stop, an added, started or
+        imported entry or an edit of one of its entries at the same time
+        (_hold_rates) takes turns with the removal."""
         start = date.fromisoformat(str(valid_from)[:10])
         with self._tx() as conn:
             name = self._one(conn, "select customer_name from customers "
@@ -1703,13 +2244,14 @@ class PgDatabase:
         it is then; an enabled one stays as it is. LookupError when the user
         has no such customer."""
         with self._tx() as conn:
-            name = self._one(conn, "update customers set is_enabled = true "
-                                   "where key_customer = %s returning customer_name",
-                             (int(customer_id),))
-        if name is None:
+            row = conn.execute("update customers set is_enabled = true "
+                               "where key_customer = %s returning customer_name, color",
+                               (int(customer_id),)).fetchone()
+        if row is None:
             raise LookupError(f"No customer {customer_id}")
+        name, color = row
         self.log_engine.info(f"Enabled customer {name} again")
-        return CustomerInfo(int(customer_id), name, enabled=True)
+        return CustomerInfo(int(customer_id), name, enabled=True, color=color or None)
 
     # ── bonuses ─────────────────────────────────────────────────────────────
 
@@ -1722,6 +2264,191 @@ class PgDatabase:
                          (start - timedelta(days=1),))
             conn.execute("insert into bonuses (bonus_pct, valid_from) values (%s, %s)",
                          (round(min(bonus_percent / 100, 1), 3), start))
+
+    # The new front end's Bonus drawer (spec next-ui-build-3, ticket 08;
+    # decision 42, C4): NiceGUI keeps insert_bonus above, which re-prices
+    # nothing. A change here works like a rate change (_rate_plan_for): each
+    # entry whose day gets another bonus is re-priced from its own wage
+    # snapshot.
+
+    def get_bonus(self) -> BonusHistory:
+        """The user's bonus: the period that covers today on their calendar
+        (clock.today_local in users.timezone), the bonus a timer started now
+        takes, and every period, newest first. At most one period is open (no
+        valid_to), and none overlap (the table's exclusion constraint)."""
+        with self._tx() as conn:
+            periods = self._bonus_periods(conn)
+            today = clock.today_local(self._timezone(conn))
+        current = _bonus_period_on(periods, today)
+        return BonusHistory(current=_typed_bonus_period(current) if current else None,
+                            periods=_typed_bonus_periods(periods))
+
+    def preview_bonus_change(self, percent, valid_from) -> BonusPlan:
+        """What change_bonus would do, without doing it: the bonus periods
+        before and after `percent` from `valid_from`, and the finished entries
+        it re-prices with their bonus before and after, per currency.
+        BonusConflict and InvalidBonus as change_bonus."""
+        bonus, start = _bonus_values(percent, valid_from)
+        with self._tx() as conn:
+            return _typed_bonus_plan(self._bonus_change_plan(conn, bonus, start))
+
+    def change_bonus(self, percent, valid_from) -> BonusPlan:
+        """`percent` becomes the user's bonus from `valid_from` on, back-dated
+        or not, and what that did: the latest period ends the day before, and
+        each entry dated from then whose bonus that changes gets the new
+        bonus_pct_snapshot and a user_bonus from its own wage snapshot; a
+        running timer gets the snapshot, and its user_bonus when it stops.
+        BonusConflict for a date on or before the latest period's start
+        ("Pick a date after 5 Nov 2026, when 10 % started.", or "starts."
+        when that period starts after today on the user's calendar) and for
+        the percent the open period already has; InvalidBonus for a percent
+        outside 0 to 100. With no bonus yet any date starts the first period.
+        A start, a stop or another write of an entry's bonus at the same time
+        takes turns with it (_lock_bonuses, _hold_bonuses): it either comes
+        first and is re-priced here, or waits and takes the new bonus."""
+        bonus, start = _bonus_values(percent, valid_from)
+        with self._tx() as conn:
+            self._lock_bonuses(conn)
+            plan = self._bonus_change_plan(conn, bonus, start)
+            self._apply_bonus_plan(conn, plan)
+        typed = _typed_bonus_plan(plan)
+        self.log_engine.info(f"Bonus {_percent_text(bonus)} % from {start}"
+                             f"{_bonus_repriced(typed)}")
+        return typed
+
+    def remove_bonus_change(self, valid_from) -> BonusPlan:
+        """The bonus change on `valid_from` removed, and what that did: the
+        period before it takes its days (up to its end, or open when it was
+        the open one), the entries dated where the bonus changes re-priced as
+        change_bonus re-prices them. Only the removed change's days change:
+        when the period before ends earlier than the day before the removed
+        one starts (a gap, as imported 5.x data can have), the gap keeps no
+        bonus, and the removed change's days get the earlier bonus as a
+        period of their own. The removed period is kept as history (deleted_at).
+        BonusConflict when no period starts that day, or for the first
+        period, which has no earlier bonus. Takes turns with a start, a stop
+        or another write of an entry's bonus at the same time, as
+        change_bonus does."""
+        start = date.fromisoformat(str(valid_from)[:10])
+        with self._tx() as conn:
+            self._lock_bonuses(conn)
+            before = self._bonus_periods(conn)
+            index = next((i for i, (first, _, _) in enumerate(before) if first == start), None)
+            if index is None:
+                raise BonusConflict(f"No bonus change starts on {_day_text(start)}.")
+            if index == 0:
+                raise BonusConflict("The first bonus can't be removed: no earlier bonus "
+                                    "takes its place.")
+            (first, earlier_end, bonus), (_, end, _) = before[index - 1], before[index]
+            if earlier_end == start - timedelta(days=1):  # the period before runs on
+                after = [*before[:index - 1], (first, end, bonus), *before[index + 1:]]
+            else:  # a gap before the removed change: it stays without a bonus
+                after = [*before[:index], (start, end, bonus), *before[index + 1:]]
+            plan = self._bonus_plan_for(conn, before, after, bonus, start)
+            self._apply_bonus_plan(conn, plan)
+        typed = _typed_bonus_plan(plan)
+        self.log_engine.info(f"Removed the bonus change on {start}: bonus "
+                             f"{_percent_text(bonus)} %{_bonus_repriced(typed)}")
+        return typed
+
+    @staticmethod
+    def _bonus_periods(conn) -> list[tuple]:
+        """The user's bonus periods, (valid_from, valid_to or None, bonus_pct), oldest first."""
+        return [tuple(p) for p in conn.execute(
+            "select valid_from, valid_to, bonus_pct from bonuses where deleted_at is null "
+            "order by valid_from")]
+
+    @staticmethod
+    def _lock_bonuses(conn) -> None:
+        """A bonus write's turn, taken before it reads anything: the bonuses
+        have no parent row, so the user's own row is held, for no key update.
+        Two bonus writes take turns on it, and so do a bonus write and a
+        write that takes a bonus snapshot or computes a user_bonus, which
+        holds the row for share (_hold_bonuses): whichever comes second
+        waits, then reads what the first wrote. Inserts that only reference
+        the row (key share) are not held up."""
+        conn.execute("select key_user from users where key_user = app_user() "
+                     "for no key update")
+
+    def _bonus_change_plan(self, conn, bonus: Decimal, start: date) -> dict:
+        """What `bonus` from `start` changes: the latest period ends the day
+        before (when it runs that far) and a new open one starts. A start on
+        or before the latest period's is refused, naming that period as one
+        that "started", or that "starts" when it begins after today on the
+        user's calendar."""
+        before = self._bonus_periods(conn)
+        after = [(start, None, bonus)]
+        if before:
+            first, end, latest = before[-1]
+            if start <= first:
+                today = clock.today_local(self._timezone(conn))
+                begins = "started" if first <= today else "starts"
+                raise BonusConflict(f"Pick a date after {_day_text(first)}, when "
+                                    f"{_percent_text(latest)} % {begins}.")
+            if end is None and bonus == latest:
+                raise BonusConflict(f"Your bonus is {_percent_text(latest)} % already.")
+            if end is None or end >= start:
+                end = start - timedelta(days=1)
+            after = [*before[:-1], (first, end, latest), *after]
+        return self._bonus_plan_for(conn, before, after, bonus, start)
+
+    @staticmethod
+    def _bonus_plan_for(conn, before: list[tuple], after: list[tuple], bonus: Decimal,
+                        start: date) -> dict:
+        """What the bonus periods `after` instead of `before` change: each of
+        the user's entries whose day gets another bonus than it had, and than
+        its own snapshot (`changes`, the write's), and of those the finished
+        ones' (currency, day, user_bonus before, after) (`finished`)."""
+        changed = set(before) ^ set(after)
+        changes, finished = [], []
+        if changed:  # no day before the first changed period gets another bonus
+            since = _date_key(min(first for first, _, _ in changed))
+            for entry, date_key, started, ended, wage, own, user_bonus, currency in conn.execute(
+                    "select te.key_time_entry, te.fk_date, te.started_at, te.ended_at, "
+                    "te.wage_snapshot, te.bonus_pct_snapshot, te.user_bonus, c.currency "
+                    "from time_entries te join projects p on p.key_project = te.fk_project "
+                    "join customers c on c.key_customer = p.fk_customer "
+                    "where te.deleted_at is null and te.fk_date >= %s", (since,)):
+                day = _day(date_key)
+                new = _bonus_on(after, day)
+                if new == _bonus_on(before, day) or new == own:
+                    continue  # the bonus for its day is unchanged, or already its own
+                new_bonus = None
+                if ended is not None:  # a running timer gets its user_bonus when it stops
+                    _, _, new_bonus = _money(started, ended, wage or 0, new)
+                    finished.append((currency, day, user_bonus or Decimal(0), new_bonus))
+                changes.append((new, new_bonus, entry))
+        return {"bonus": bonus, "valid_from": start, "before": before, "after": after,
+                "changes": changes, "finished": finished}
+
+    @staticmethod
+    def _apply_bonus_plan(conn, plan: dict) -> None:
+        # A period's valid_from is unique among the live ones (no overlaps):
+        # a removed one is kept as history first, then ends move, then a new
+        # one starts, so the exclusion constraint holds after each statement.
+        # A period that keeps its first day but gets another bonus (a removal
+        # after a gap) is a removed one and a new one.
+        before = {first: rest for first, *rest in plan["before"]}
+        after = {first: rest for first, *rest in plan["after"]}
+        kept = {first for first in before.keys() & after.keys()
+                if before[first][1] == after[first][1]}
+        for first in sorted(before.keys() - kept):
+            conn.execute("update bonuses set deleted_at = now() "
+                         "where deleted_at is null and valid_from = %s", (first,))
+        for first in sorted(kept):
+            if before[first] != after[first]:
+                conn.execute("update bonuses set valid_to = %s "
+                             "where deleted_at is null and valid_from = %s",
+                             (after[first][0], first))
+        for first in sorted(after.keys() - kept):
+            end, bonus = after[first]
+            conn.execute("insert into bonuses (bonus_pct, valid_from, valid_to) "
+                         "values (%s, %s, %s)", (bonus, first, end))
+        if plan["changes"]:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "update time_entries set bonus_pct_snapshot = %s, user_bonus = %s "
+                    "where key_time_entry = %s", plan["changes"])
 
     # ── reads ───────────────────────────────────────────────────────────────
 
@@ -2226,16 +2953,190 @@ class PgDatabase:
             order by {_CUSTOMER_ORDER}
             """)
 
-    # The new front end's customer form (spec next-ui-build-2, ticket 04):
-    # typed (C5), and never a token.
+    # The new front end's customer form (spec next-ui-build-2, ticket 04) and
+    # Trackers drawer (spec next-ui-build-3, ticket 05): typed (C5, C4), and
+    # never a token (decision 40). NiceGUI keeps insert_tracker,
+    # update_tracker and delete_tracker as they are.
 
     def get_tracker_list(self) -> list[TrackerInfo]:
-        """Every tracker of the user's, by name, with its type: the customer
-        form's Tracker choices."""
+        """Every tracker of the user's, by name: its type, address, whether a
+        token the key reads is stored and its expiry, its enabled and its
+        disabled customers and, for Jira, the account email (C9). The customer
+        form's Tracker choices and the Trackers drawer's list. A token the
+        key can't read logs one WARNING per process, never an error per
+        read."""
         with self._tx() as conn:
-            rows = conn.execute("select tracker_name, integration_type from trackers "
-                                'order by tracker_name collate "C"').fetchall()
-        return [TrackerInfo(name, kind) for name, kind in rows]
+            return self._trackers(conn)
+
+    def _trackers(self, conn, key_tracker: int | None = None) -> list[TrackerInfo]:
+        """The user's trackers as TrackerInfo, by name; with `key_tracker`
+        that one only. Each token is decrypted here, quietly, for has_token
+        and Jira's email, and goes no further."""
+        rows = conn.execute(
+            f"""
+            select t.tracker_name, t.integration_type, t.org_url, t.pat_token,
+                   t.token_expires,
+                   array(select c.customer_name from customers c
+                         where c.fk_tracker = t.key_tracker and c.is_enabled
+                         order by {_CUSTOMER_ORDER}),
+                   array(select c.customer_name from customers c
+                         where c.fk_tracker = t.key_tracker and not c.is_enabled
+                         order by {_CUSTOMER_ORDER})
+            from trackers t
+            where %(key)s::integer is null or t.key_tracker = %(key)s
+            order by t.tracker_name collate "C"
+            """, {"key": key_tracker}).fetchall()
+        trackers = []
+        for name, kind, address, stored, expires, customers, disabled in rows:
+            token = self._quiet_token(stored)
+            email = (jira_parts(token)[0] or None) if kind == "jira" and token else None
+            trackers.append(TrackerInfo(
+                tracker_name=name, integration_type=kind, address=address or None,
+                has_token=bool(token), token_expires=expires, customers=tuple(customers),
+                disabled_customers=tuple(disabled), email=email))
+        return trackers
+
+    def _quiet_token(self, stored) -> str | None:
+        """A stored token decrypted without an error in the log: "" for none,
+        None when the data folder's key can't read it (a backup restored
+        without its `.pat_key`), which warns once per process."""
+        if not stored:
+            return ""
+        quiet = _QuietLog(self.log_engine)
+        token = decrypt_pat(stored, self.db_file, quiet) or ""
+        if token:
+            return token
+        _warn_unreadable_token(self.log_engine, quiet.errors)
+        return None
+
+    def _encrypted(self, secret: str) -> str:
+        """`secret` encrypted for the trackers table; TokenNotEncrypted, before
+        the database is reached, when it can't be."""
+        encrypted = encrypt_pat(secret, self.db_file, self.log_engine)
+        if not is_encrypted(encrypted):
+            raise TokenNotEncrypted(TOKEN_NOT_ENCRYPTED)
+        return encrypted
+
+    def add_tracker(self, tracker_name: str, integration_type: str, address: str,
+                    token: str, email: str | None = None,
+                    token_expires=None) -> TrackerInfo:
+        """A new tracker of the user's, and the tracker as it is then: Azure
+        DevOps with its organisation and personal access token, or Jira with
+        its site, account email and API token (stored encrypted as
+        "email:token", as insert_tracker packs it), each without the spaces
+        around it; `token_expires` a date or None. InvalidTracker for a value
+        it lacks or a type that is neither; TrackerConflict when the user has
+        a tracker of that name, also one another request added a moment
+        before; TokenNotEncrypted, adding nothing, when the token can't be
+        encrypted here."""
+        name = _text(tracker_name)
+        if not name:
+            raise InvalidTracker(TRACKER_NEEDS_NAME)
+        kind = _text(integration_type).lower()
+        if kind not in TRACKER_TYPES:
+            raise InvalidTracker(TRACKER_TYPE_UNKNOWN)
+        address = _tracker_address(kind, address)
+        email, token = _text(email), _text(token)
+        if kind == "jira" and not email:
+            raise InvalidTracker(JIRA_NEEDS_EMAIL)
+        if not token:
+            raise InvalidTracker(NEW_TRACKER_NEEDS_TOKEN)
+        expires = _tracker_expiry(token_expires)
+        secret = self._encrypted(f"{email}:{token}" if kind == "jira" else token)
+        try:
+            with self._tx() as conn:
+                if self._one(conn, "select key_tracker from trackers where tracker_name = %s",
+                             (name,)) is not None:
+                    raise TrackerConflict(_tracker_exists_text(name))
+                key = self._one(
+                    conn,
+                    "insert into trackers (tracker_name, integration_type, org_url, pat_token, "
+                    "token_expires) values (%s, %s, %s, %s, %s) returning key_tracker",
+                    (name, kind, address, secret, expires))
+                [tracker] = self._trackers(conn, key)
+        except pg_errors.UniqueViolation:
+            # Another request added the name a moment before: refused as if it had come first.
+            raise TrackerConflict(_tracker_exists_text(name)) from None
+        self.log_engine.info(f"Added tracker {name}")
+        return tracker
+
+    def change_tracker(self, tracker_name: str, new_name: str, address: str | None = None,
+                       token: str | None = None, email: str | None = None,
+                       token_expires=None) -> TrackerInfo:
+        """The tracker renamed to `new_name`, its address and token expiry set
+        (None clears the expiry), and the tracker as it is then; its type never
+        changes. An empty token keeps the stored one, as does an empty Jira
+        email (C9). Azure DevOps needs its organisation, Jira its site and an
+        account email and API token, given or stored; the Demo tracker has
+        neither, so only its name and expiry change. Its customers keep it.
+        InvalidTracker for a value it lacks, also for a stored token kept
+        that the data folder's key can't read (STORED_TOKEN_UNREADABLE: the
+        form shows no token then, so it is pasted again); TrackerConflict
+        when another tracker of the user's has the name, also one that took
+        it after the check; LookupError when the user has no such tracker;
+        TokenNotEncrypted, changing nothing, when the token can't be
+        encrypted here. Its row is locked first."""
+        name = _text(new_name)
+        if not name:
+            raise InvalidTracker(TRACKER_NEEDS_NAME)
+        expires = _tracker_expiry(token_expires)
+        with self._tx() as conn:
+            old = conn.execute("select key_tracker, integration_type, pat_token from trackers "
+                               "where tracker_name = %s for update", (tracker_name,)).fetchone()
+            if old is None:
+                raise LookupError(f"No tracker {tracker_name}")
+            key, kind, stored = old
+            changes = {"tracker_name": name, "token_expires": expires}
+            if kind in TRACKER_TYPES:
+                changes["org_url"] = _tracker_address(kind, address)
+                token = _text(token)
+                old = self._quiet_token(stored)  # None: the key can't read it
+                if old is None and not token:
+                    # The list says has_token false, so the form shows none to keep.
+                    raise InvalidTracker(STORED_TOKEN_UNREADABLE)
+                if kind == "jira":
+                    old_email, old_token = jira_parts(old or "")
+                    email = _text(email) or old_email
+                    if not email:
+                        raise InvalidTracker(JIRA_NEEDS_EMAIL)
+                    if not (token or old_token):
+                        raise InvalidTracker(JIRA_NEEDS_TOKEN)
+                    if token or email != old_email:
+                        changes["pat_token"] = self._encrypted(f"{email}:{token or old_token}")
+                elif token:
+                    changes["pat_token"] = self._encrypted(token)
+            if self._one(conn, "select key_tracker from trackers "
+                               "where tracker_name = %s and key_tracker <> %s",
+                         (name, key)) is not None:
+                raise TrackerConflict(_tracker_exists_text(name))
+            assignments = ", ".join(f"{column} = %({column})s" for column in changes)
+            try:
+                conn.execute(f"update trackers set {assignments} where key_tracker = %(key)s",
+                             {**changes, "key": key})
+            except pg_errors.UniqueViolation:
+                # Another save took the name after the check above: refused as if it had come
+                # first. The name is the only unique value this update can change.
+                raise TrackerConflict(_tracker_exists_text(name)) from None
+            [tracker] = self._trackers(conn, key)
+        self.log_engine.info(f"Updated tracker {name}")
+        return tracker
+
+    def remove_tracker(self, tracker_name: str) -> RemovedTracker:
+        """The tracker deleted, and the customers it was taken off, enabled
+        or not: they have no tracker now (the foreign key detaches them, as
+        delete_tracker does). LookupError when the user has no such
+        tracker."""
+        with self._tx() as conn:
+            key = self._one(conn, "select key_tracker from trackers "
+                                  "where tracker_name = %s for update", (tracker_name,))
+            if key is None:
+                raise LookupError(f"No tracker {tracker_name}")
+            customers = tuple(name for (name,) in conn.execute(
+                f"select c.customer_name from customers c where c.fk_tracker = %s "
+                f"order by {_CUSTOMER_ORDER}", (key,)))
+            conn.execute("delete from trackers where key_tracker = %s", (key,))
+        self.log_engine.info(f"Deleted tracker {tracker_name}")
+        return RemovedTracker(tracker_name, customers)
 
     def get_tracker_use(self, tracker_name: str) -> TrackerUse:
         """The tracker, its enabled customers in the Time Tracker's order,
@@ -2903,7 +3804,15 @@ class PgDatabase:
         """Import `entries` in one transaction. A new customer gets its rate
         from `rates` (by its name as pasted; 0 if missing) from its first
         imported day, and is created disabled when in `inactive`; customers
-        here keep their rates and state."""
+        here keep their rates and state. The rates of each customer here are
+        held (_hold_rates: the user's row, then the customer's) when the
+        import first reaches one of its entries, before it adds a project to
+        the customer or reads its snapshots, so a bonus or rate write at the
+        same time takes turns with the import: one that comes first gives
+        the imported entries the rate in force on their days, and one that
+        comes second waits and re-prices them. A customer the import creates
+        is not held: no other transaction can see it before the import
+        commits."""
         from .paste_import import placed
 
         rates = {self._name_key(k): v for k, v in (rates or {}).items()}
@@ -2919,6 +3828,7 @@ class PgDatabase:
             tz = self._timezone(conn)
             customers, projects, here = self._paste_targets(conn)
             snapshots: dict = {}
+            held: set = set()  # the customers whose rates are held, and those created here
             for e, (start, end) in zip(entries, placed(entries)):
                 key = self._entry_key(e)
                 if here[key]:
@@ -2935,8 +3845,13 @@ class PgDatabase:
                                  "values (%s, %s, %s)",
                                  (customer, int(round(float(rates.get(ck) or 0))), first_day[ck]))
                     customers[ck] = (customer, e.customer, enabled)
+                    held.add(customer)  # unseen by others until this commits: nothing to hold
                     new_customers.append(e.customer)
                 customer, customer_name, _ = customers[ck]
+                if customer not in held:
+                    # Before a project is added to it and its snapshots are read.
+                    self._hold_rates(conn, key_customer=customer)
+                    held.add(customer)
                 pk = (customer, self._name_key(e.project))
                 if pk not in projects:
                     projects[pk] = (self._one(

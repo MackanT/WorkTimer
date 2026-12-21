@@ -14,6 +14,9 @@ starts now, or at the device's time when one is given (spec B6: not more than
 ticket 07; decision 34) sends start_time, on the user's clock (C4): it sets
 the start, the timer starts then and not at device_time (as end_time sets a
 stop's end), and a start_time more than 2 minutes ahead of now is a 422 too.
+In the hour the autumn change repeats, start_time is the later of its two
+times that is not more than 2 minutes ahead of now, else the first
+(clock.start_instant, decision 47), and the 2-minute check judges that.
 A device_time sent with it is still checked, as for a stop: more than 2
 minutes ahead of the server is a 422. A request id makes a repeat count once
 (src/api/requests.py).
@@ -22,10 +25,11 @@ The stop dialog (ticket 07): GET /api/timers/projects lists the projects a
 timer can be logged under when it stops (its customer's), POST
 /api/timers/stop stops it through the data layer's stop_timer, which stops
 only: 409 when no timer runs. It stops now, at the dialog's stop time on the
-user's clock (which may lie in the future, spec B17), or at the device's time
-(spec B6: not ahead, else 422); never before the timer's start (422). With a
-comment, and moved to another of the customer's projects if asked (any other
-project: 422). POST
+user's clock (which may lie in the future, spec B17; in the hour the autumn
+change repeats, read after the timer's start by the data layer, decision 45),
+or at the device's time (spec B6: not ahead, else 422); never before the
+timer's start (422). With a comment, and moved to another of the customer's
+projects if asked (any other project: 422). POST
 /api/timers/discard is the dialog's Delete: delete_time_row. Stops and
 discards take request ids as starts do, from the same store.
 
@@ -38,7 +42,6 @@ repeated stop gets the first answer and posts nothing again.
 """
 
 from dataclasses import asdict
-from datetime import timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
@@ -47,7 +50,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 from .. import clock, timers
-from ..pg_database import InvalidStop, RunningTimerRow, TimerConflict
+from ..pg_database import START_IN_THE_FUTURE, InvalidStop, RunningTimerRow, TimerConflict
 from .deps import ApiUser, CurrentUser
 from .models import (
     ApiError,
@@ -68,8 +71,9 @@ from .routes_tracker import store_comment
 NO_SUCH_PROJECT = "No such project"
 NOT_RUNNING = "No timer is running on this project"
 IN_THE_FUTURE = "device_time is in the future"
-START_IN_THE_FUTURE = "The start is in the future"
-DEVICE_CLOCK_AHEAD = timedelta(minutes=2)
+# START_IN_THE_FUTURE ("The start is in the future") is the data layer's, which
+# NiceGUI's start refuses with too (decision 48).
+DEVICE_CLOCK_AHEAD = clock.AHEAD_LIMIT
 """How far ahead of the server a device's clock may be (spec B6), and a start
 from past time (decision 34)."""
 
@@ -113,8 +117,10 @@ async def start_timer(user: CurrentUser, body: StartTimer) -> JSONResponse:
             return Answer(422, {"detail": IN_THE_FUTURE})
         started_at = body.device_time
         if body.start_time is not None:  # Start from past time, on the user's clock
-            started_at = body.start_time.replace(tzinfo=await user.timezone())
-            if started_at - clock.now_utc() > DEVICE_CLOCK_AHEAD:
+            # In the autumn's repeated hour, the later pass up to now (decision 47).
+            now = clock.now_utc()
+            started_at = clock.start_instant(body.start_time, await user.timezone(), now)
+            if started_at - now > DEVICE_CLOCK_AHEAD:
                 return Answer(422, {"detail": START_IN_THE_FUTURE})
         try:
             row = await user.call("start_timer", body.project_id, started_at)
@@ -177,13 +183,13 @@ async def stop_timer(user: CurrentUser, body: StopTimer) -> JSONResponse:
         if body.device_time is not None and \
                 body.device_time - clock.now_utc() > DEVICE_CLOCK_AHEAD:
             return Answer(422, {"detail": IN_THE_FUTURE})
-        ended_at = body.device_time
-        if body.end_time is not None:  # the dialog's time, on the user's clock
-            ended_at = body.end_time.replace(tzinfo=await user.timezone())
         try:
             # The work item is stored with the stop, in one transaction (spec B15).
-            row = await user.call("stop_timer", body.project_id, ended_at, body.comment,
-                                  body.new_project_id, body.work_item_id)
+            # The dialog's time (on the user's clock) wins over device_time, and
+            # the data layer reads it after the timer's start (decision 45).
+            row = await user.call("stop_timer", body.project_id, body.device_time, body.comment,
+                                  body.new_project_id, body.work_item_id,
+                                  end_time=body.end_time)
         except LookupError:
             return Answer(404, {"detail": NO_SUCH_PROJECT})
         except TimerConflict as e:

@@ -5,8 +5,14 @@ without it neither /api nor /next exists, so the app is exactly as before.
 On, it adds the typed JSON API at /api, one APIRouter per area, behind the
 same sign-in (deps.py) and cross-site guard (src/http_safety.py) as the
 pages, and the built front end at /next (next_static.py).
+
+A validation error's 422 under /api leaves out the `input` FastAPI echoes by
+default (spec next-ui-build-3 C3): a body's token never comes back in one. No
+client reads it; the front end shows each error's `msg`. Other paths keep
+FastAPI's answer.
 """
 
+import inspect
 import os
 
 from fastapi import APIRouter
@@ -31,8 +37,8 @@ def _operation_id(route: APIRoute) -> str:
 def api_router() -> APIRouter:
     """Every /api route: each area's router under the one prefix. A request
     without a sign-in gets 401 and an ApiError body (deps.py)."""
-    from . import (routes_customers, routes_entries, routes_me, routes_order, routes_projects,
-                   routes_shell, routes_time, routes_timers, routes_tracker)
+    from . import (routes_bonus, routes_customers, routes_entries, routes_me, routes_order,
+                   routes_projects, routes_shell, routes_time, routes_timers, routes_tracker)
     from .models import ApiError
 
     router = APIRouter(
@@ -49,14 +55,50 @@ def api_router() -> APIRouter:
     router.include_router(routes_entries.router)
     router.include_router(routes_tracker.router)
     router.include_router(routes_order.router)
+    router.include_router(routes_bonus.router)
     return router
+
+
+def _is_api(path: str) -> bool:
+    return path == PREFIX or path.startswith(PREFIX + "/")
+
+
+def without_input(errors) -> list[dict]:
+    """FastAPI's validation errors without the `input` each one echoes (C3)."""
+    return [{key: value for key, value in error.items() if key != "input"}
+            for error in errors]
+
+
+def _validation_handler(app):
+    """The app's handler for a request that fails validation: under /api a
+    422 {"detail": [...]} without the inputs; elsewhere the handler the app
+    had (FastAPI's own)."""
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+
+    other = app.exception_handlers.get(RequestValidationError,
+                                       request_validation_exception_handler)
+
+    async def handler(request, exc):
+        if _is_api(request.url.path):
+            return JSONResponse({"detail": jsonable_encoder(without_input(exc.errors()))},
+                                status_code=422)
+        answer = other(request, exc)
+        return await answer if inspect.isawaitable(answer) else answer
+
+    return handler
 
 
 def install(app) -> None:
     """Add /api and /next to the app. main.py calls it before ui.run, and
     only when enabled()."""
+    from fastapi.exceptions import RequestValidationError
+
     from . import next_static, routes_shell
 
+    app.add_exception_handler(RequestValidationError, _validation_handler(app))
     app.include_router(api_router())
     next_static.install(app)
     # Last: any other /api path answers a JSON 404, not NiceGUI's HTML page.

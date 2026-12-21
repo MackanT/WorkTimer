@@ -1,11 +1,15 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { MIDNIGHT_MARGIN_MS, NEW_DAY_TEXT, RUNNING_REFRESH_MS } from "../pages/TimePage";
+import type { components } from "../api/schema";
 import { NOT_WHILE_EDITING } from "./EditOrder";
+import { TRACKERS_WARNED_KEY, UPDATE_TRACKER } from "./TokenWarning";
+
+type Tracker = components["schemas"]["Tracker"];
 
 /** What /api/time gives for each span, as on Sunday 1 March 2026. */
 const RANGES: Record<string, [string, string]> = {
@@ -23,6 +27,8 @@ interface Api {
   running?: boolean;
   /** PUT /api/order fails with a 500. */
   orderFails?: boolean;
+  /** GET /api/trackers' answer; without them it answers 404. */
+  trackers?: Tracker[];
 }
 
 function json(body: unknown): Response {
@@ -91,7 +97,12 @@ const savedOrders: unknown[] = [];
 /** While true, GET /api/time fails with a 500 (a refresh that fails). */
 let timeFails = false;
 
-function mockApi({ zone = "Europe/Stockholm", running = false, orderFails = false }: Api = {}) {
+function mockApi({
+  zone = "Europe/Stockholm",
+  running = false,
+  orderFails = false,
+  trackers,
+}: Api = {}) {
   const disabled: Disabled = { projects: new Set(), customers: new Set() };
   let saved: SavedOrder | null = null;
   savedOrders.length = 0;
@@ -122,6 +133,7 @@ function mockApi({ zone = "Europe/Stockholm", running = false, orderFails = fals
         version: "6.5.0",
       });
     }
+    if (url.pathname === "/api/trackers" && trackers) return json({ trackers });
     if (url.pathname === "/api/time") {
       if (timeFails) return new Response("Internal Server Error", { status: 500 });
       return json(timeView(url, running, disabled, saved));
@@ -296,7 +308,8 @@ describe("the forms", () => {
     await user.click(within(drawer).getByRole("button", { name: "Close", hidden: true }));
     await waitFor(() => expect(anyOverlay()).toBeNull());
 
-    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    const globex = await screen.findByRole("region", { name: "Globex" });
+    await user.click(within(globex).getByRole("button", { name: "Add project" }));
     expect(await findOverlay("Add project")).toHaveTextContent("Globex");
     expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
   });
@@ -650,5 +663,66 @@ describe("Edit order", () => {
     expect(button("Edit order")).toBeInTheDocument();
     expect(cardNames()).toEqual(["Acme", "Globex"]);
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  });
+});
+
+describe("the token warning", () => {
+  const ZONE = "Europe/Stockholm";
+
+  /** The user's today, YYYY-MM-DD, `days` on. */
+  function dayFromToday(days: number): string {
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: ZONE }).format(new Date());
+    const date = new Date(`${today}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
+
+  const JIRA: Tracker = {
+    name: "Kestrel Jira",
+    type: "jira",
+    address: "kestrel.atlassian.net",
+    has_token: true,
+    token_expires: dayFromToday(5),
+    customers: ["Acme"],
+    disabled_customers: [],
+    email: "you@example.com",
+  };
+
+  beforeEach(() => window.localStorage.clear());
+
+  it("shows on the page, and Update tracker opens the tracker's form in its place", async () => {
+    mockApi({ zone: ZONE, trackers: [JIRA] });
+    const user = userEvent.setup();
+    await renderPage();
+
+    const warning = await screen.findByRole("alert", {
+      name: "Kestrel Jira: the token expires in 5 days",
+    });
+    expect(warning).toHaveAccessibleDescription(
+      expect.stringContaining("Renew it in Jira, then paste the new token into the tracker."),
+    );
+    await user.click(within(warning).getByRole("button", { name: UPDATE_TRACKER }));
+
+    const form = await findOverlay("Update tracker");
+    expect(within(form).getByRole("textbox", { name: "Name", hidden: true })).toHaveValue(
+      "Kestrel Jira",
+    );
+    expect(warning).not.toBeInTheDocument();
+    // The user's own key (/api/me's user_key 3) holds their date: hidden for the day.
+    expect(window.localStorage.getItem(`${TRACKERS_WARNED_KEY}.3`)).toBe(dayFromToday(0));
+  });
+
+  it("shows nothing once dismissed today", async () => {
+    window.localStorage.setItem(`${TRACKERS_WARNED_KEY}.3`, dayFromToday(0));
+    const fetchMock = mockApi({ zone: ZONE, trackers: [JIRA] });
+    await renderPage();
+    const asked = () =>
+      fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost").pathname);
+    await waitFor(() => expect(asked()).toContain("/api/me"));
+    // The user's answer drawn (TanStack Query tells the page on a timeout of 0).
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(asked()).not.toContain("/api/trackers");
   });
 });

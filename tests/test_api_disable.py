@@ -4,7 +4,10 @@ it off the Time Tracker, refused with 409 while a timer runs on the project or
 on any of the customer's projects; disabling a customer restarts the user's
 tracker connection in the background (C8). Request ids make a repeat count
 once, per user, and row-level security makes another user's not found.
-NiceGUI's disable_project and disable_customer are as they were (C5).
+NiceGUI's disable_project and disable_customer are as they were (C5). What is
+disabled here comes back through POST /api/projects/{id}/enable and POST
+/api/customers/{id}/enable (spec next-ui-build-3, ticket 04: Add project, the
+card ⋮'s "Enable a project" and Add customer), as it was.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -13,6 +16,7 @@ itself is tests/test_tracker_startup.py's: here it is only counted.
 """
 
 import logging
+from datetime import date
 
 import pytest
 from fastapi import FastAPI
@@ -203,7 +207,7 @@ def test_a_repeated_project_disable_with_the_same_request_id_counts_once(client,
     body = {"request_id": "3c2b1a0f-9e8d-4c7b-a6f5-e4d3c2b1a0f9"}
 
     first = client.post(f"/api/projects/{support}/disable", json=body)
-    db.enable_project("Acme", "Support")  # enabled again on the Data Input page
+    db.enable_project("Acme", "Support")  # enabled again on NiceGUI's Data Input page
     again = client.post(f"/api/projects/{support}/disable", json=body)
 
     assert (first.status_code, again.status_code) == (200, 200)
@@ -310,6 +314,43 @@ def test_a_repeated_customer_disable_with_the_same_request_id_counts_once(
     assert again.json() == first.json()
     assert "Acme" in _cards(client)  # not disabled again
     assert restarts == [1]  # and restarted once
+
+
+# ── Enabled again (spec next-ui-build-3, ticket 04) ─────────────────────────
+
+
+@pytest.mark.postgres
+def test_a_disabled_project_is_enabled_again_as_it_was(client, app_db, restarts, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    support = _project(db, "Acme", "Support")
+    db.insert_manual_time_row(_customer(db, "Acme"), support, "2026-03-02 09:00",
+                              "2026-03-02 10:00")
+    client.post(f"/api/projects/{support}/disable", json={})
+
+    response = client.post(f"/api/projects/{support}/enable", json={})
+
+    assert (response.status_code, response.json()["enabled"]) == (200, True)
+    assert _cards(client)["Acme"] == ["Build", "Support"]
+    assert len(db.finished_entries(support, date(2026, 3, 2), date(2026, 3, 2))) == 1  # its time
+    assert client.post(f"/api/projects/{support}/disable", json={}).status_code == 200
+    assert restarts == []  # a project's enable restarts no tracker connection
+
+
+@pytest.mark.postgres
+def test_a_disabled_customer_is_enabled_again_with_its_projects_as_they_were(
+        client, app_db, restarts, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    acme = _customer(db, "Acme")
+    client.post(f"/api/customers/{acme}/disable", json={})
+
+    response = client.post(f"/api/customers/{acme}/enable", json={})
+
+    assert response.status_code == 200
+    assert _cards(client)["Acme"] == ["Build", "Support"]  # Old stays disabled
+    assert _enabled(db, "Acme") == {"Build": True, "Old": False, "Support": True}
+    assert restarts == [1, 1]  # the disable's and the enable's
 
 
 # ── Each user's own ─────────────────────────────────────────────────────────

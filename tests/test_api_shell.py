@@ -1,6 +1,6 @@
 """The B shell's API (spec next-ui-build-1, ticket 04): GET /api/update for the
 owner's update badge, the JSON 404 every unknown /api path gets, and the new
-shell's navigation, which follows config/config_ui.yml.
+shell's navigation, which follows config/config_ui.yml's but for Data Input.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app that, like NiceGUI's, answers a raised 404 with an HTML page. The
@@ -273,26 +273,19 @@ def _nav_ts() -> str:
     return (ROOT / "frontend" / "src" / "shell" / "nav.ts").read_text(encoding="utf-8")
 
 
-def test_the_new_shells_nav_has_config_uis_entries_in_its_order():
+def test_the_new_shells_nav_has_config_uis_entries_but_data_input_in_its_order():
+    """Decision 7 (both apps show the same navigation), as decision 44 of
+    build 3 amends it: except Data Input, which only NiceGUI has; the new app
+    covers it on the Time Tracker."""
     navigation = {key: row for key, row in _config_ui()["navigation"].items()
                   if row.get("enabled", True)}
+    assert "data_input" in navigation  # NiceGUI keeps its own
 
     entries = re.findall(r'key: "(\w+)",\s*label: "([^"]+)"', _nav_ts())
 
-    assert entries == [(key, row["label"]) for key, row in navigation.items()]
-    # Every page but the Time Tracker (/next/time) and Data Input (a flyout)
-    # is NiceGUI's, at its path.
+    assert entries == [(key, row["label"]) for key, row in navigation.items()
+                       if key != "data_input"]
+    # Every page but the Time Tracker (/next/time) is NiceGUI's, at its path.
     pages = re.findall(r'page\("([^"]+)"\)', _nav_ts())
     assert pages == [row["path"] for key, row in navigation.items()
                      if key not in ("home", "data_input")]
-
-
-def test_the_data_input_flyout_opens_config_uis_entity_dialogs():
-    sections = {name: section["meta"] for name, section in _config_ui()["add_data_page"].items()
-                if section.get("meta", {}).get("build_function") == "render_entity_tabs"}
-
-    items = re.findall(r'entity: "(\w+)",\s*label: "([^"]+)"', _nav_ts())
-
-    assert sorted(items) == sorted((name, meta["friendly_name"])
-                                   for name, meta in sections.items())
-    assert [label for _, label in items] == ["Customers", "Projects", "Bonus", "Trackers"]
