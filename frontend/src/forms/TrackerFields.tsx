@@ -15,9 +15,10 @@
  * Choosing another tracker starts its project and more projects afresh. The
  * section shows what the form holds (`value`) and tells it every change.
  *
- * Under the tracker choice, "Manage trackers" opens the Trackers drawer, and
- * with no trackers at all the section says so and offers "Add a tracker"
- * instead of the choice (spec next-ui-build-3, ticket 06; decision 39).
+ * Under the tracker choice, "Manage trackers" (after the mockup's link icon,
+ * ticket 16) opens the Trackers drawer, and with no trackers at all the
+ * section says so and offers "Add a tracker" instead of the choice (spec
+ * next-ui-build-3, ticket 06; decision 39).
  */
 import {
   Button,
@@ -287,8 +288,7 @@ export function TrackerFields({
             <Button
               appearance="transparent"
               className={styles.manage}
-              icon={<Icon name="chevron" size={16} />}
-              iconPosition="after"
+              icon={<Icon name="link" size={18} />}
               disabled={disabled}
               onClick={onManage}
             >

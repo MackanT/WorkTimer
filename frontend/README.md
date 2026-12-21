@@ -58,10 +58,12 @@ Update tracker) and `BonusForm` (the Bonus drawer).
 - **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
   for the customer form, Manage entries and the Trackers list, full screen on a phone, the page
   dimmed and not clickable behind it. It opens with the cursor in the body's first field, so a
-  name can be typed at once. Each form draws its own: a header (title, a sub-line with the
-  customer's dot, a back arrow when it was opened from another form), a body that scrolls and a
-  footer with the form's buttons. A question the form asks takes the footer's place, under an
-  amber line, so nothing stacks; closing with changes asks "Discard your changes?" there.
+  name can be typed at once, except at phone width, where the focus stays on the drawer's back
+  arrow or ✕, so the keyboard stays down. Each form draws its own: a header (title, a sub-line
+  with the customer's dot, a back arrow when it was opened from another form), a body that
+  scrolls and a footer with the form's buttons. A question the form asks takes the footer's
+  place, under an amber line, so nothing stacks; closing with changes asks "Discard your
+  changes?" there.
 - **The host**, `FormHost.tsx`, holds the one open form and the item it is for. It is a render
   prop, `<FormHost>{(openForm) => …}</FormHost>` (the lint rule forbids exporting a hook from a
   `.tsx`): `pages/TimePage.tsx` passes `openForm` down as `onOpenForm`. `openForm` takes
@@ -71,7 +73,8 @@ Update tracker) and `BonusForm` (the Bonus drawer).
   also name the form to return to: the customer form hands itself over that way with what was
   typed into it (`kept`), when its Tracker section opens "Manage trackers" (or "Add a tracker",
   with no trackers), so its back arrow shows its unsaved edits again, and a tracker added from
-  there comes back picked for the customer, not yet saved.
+  there comes back picked for the customer, not yet saved: only when the customer form had no
+  tracker picked, else the picked one, its projects and the form's edits stay as they were.
 - **Where forms open:** the menus, `src/time/menus.tsx` (`ProjectMenu` and `CustomerMenu`, Fluent
   `Menu`s behind a ⋮ button named "<name> menu"); a card's Add project and the Add customer card;
   the customer form's Tracker section; and the toolbar's "10 %" button beside the Bonus switch
@@ -140,8 +143,8 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency, each card's colour dot (none without a colour) |
 | `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
 | `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, a disabled project's name enabled again, Add project's list of disabled projects and its Enable, the cursor in the first field, closing the drawer (Esc and a click beside it: at once, or "Discard your changes?" with a change), the drawer at phone width |
-| `customers.spec.ts` | The Add customer card (colour, first rate), names that exist (refused, or Enable for a disabled one), Add customer's list of disabled customers and its Enable, Update customer (colour, tracker project, more tracker projects), Change rate's preview and the re-priced totals, ✕ on a rate change, the drawer at phone width |
-| `trackers.spec.ts` | The Trackers drawer from the customer form's Tracker section: a tracker added from Add customer comes back picked, the Demo tracker's Test connection and expiry date, Delete asking in the footer, the drawer at phone width; the token warning (the seed's Jira tracker warns, Update tracker opens its form, after Dismiss a reload shows nothing, across the screen on a phone) |
+| `customers.spec.ts` | The Add customer card (colour, first rate), names that exist (refused, or Enable for a disabled one), Add customer's list of disabled customers and its Enable, Update customer (colour, tracker project, more tracker projects), Change rate's preview and the re-priced totals, ✕ on a rate change, the drawer at phone width with its Disabled customers, nothing cut off, and no field focused at phone width |
+| `trackers.spec.ts` | The Trackers drawer from the customer form's Tracker section: a tracker added from Add customer comes back picked only when the form had no tracker picked (that an added tracker leaves a picked one alone is `CustomerForm.test.tsx`'s), the Demo tracker's Test connection and expiry date, Delete asking in the footer, the drawer at phone width, the tracker form at phone width (Add and Update, nothing cut off); the token warning (the seed's Jira tracker warns, Update tracker opens its form, after Dismiss a reload shows nothing, across the screen on a phone) |
 | `bonus.spec.ts` | The Bonus drawer from the toolbar's "10 %" button: Change bonus from a past day says what saving re-prices, asks first, and the cards' bonus follows; ✕ removes the change and the cards' bonus goes back; the drawer at phone width |
 | `disable.spec.ts` | Disable project and customer: the confirmation (where it comes back), Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width; "Enable a project (N)" in the card's ⋮, on a desktop and at phone width |
 | `entries.spec.ts` | Add time entry (the card's hours follow, Store to tracker on the Demo tracker, an end before the start refused), Start from past time (an hour ago, the rail's time, the 2-minute check), Manage entries (edit, delete, the entry across midnight with both days), the entry form and Manage entries at phone width |

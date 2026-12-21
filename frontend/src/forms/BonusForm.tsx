@@ -8,7 +8,9 @@
  * yet" when there are no periods; "No bonus today" when there are, but none
  * covers today (the last one ended, or the first starts later): a change from
  * a later day shows in the history, not as the current one. A line on what
- * the bonus is, then its history, newest first (From, To or "Now", Bonus).
+ * the bonus is, then its history under the heading HISTORY, styled as the
+ * other drawers' section headings (ticket 16), newest first (From, To or
+ * "Now", Bonus).
  *
  * "Change bonus" opens New bonus (%) and From (today in the user's zone, from
  * /api/me) with "Keep the bonus", which closes them again. Under them one
@@ -243,9 +245,13 @@ const useStyles = makeStyles({
     flexDirection: "column",
     gap: "6px",
   },
-  caption: {
+  // A section heading, as the other drawers' ("USED BY", "DISABLED CUSTOMERS").
+  heading: {
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
     color: tokens.colorNeutralForeground3,
   },
   frame: {
@@ -367,7 +373,7 @@ export interface BonusFormProps {
 export function BonusForm({ onClose }: BonusFormProps) {
   const styles = useStyles();
   const formId = useId();
-  const captionId = useId();
+  const headingId = useId();
   const queryClient = useQueryClient();
   const saveRequest = useRequestId();
   const removeRequest = useRequestId();
@@ -595,11 +601,11 @@ export function BonusForm({ onClose }: BonusFormProps) {
           )}
           {periods.length > 0 && (
             <div className={styles.history}>
-              <div id={captionId} className={styles.caption}>
+              <span id={headingId} className={styles.heading}>
                 {HISTORY}
-              </div>
+              </span>
               <div className={styles.frame}>
-                <table className={styles.table} aria-labelledby={captionId}>
+                <table className={styles.table} aria-labelledby={headingId}>
                   <thead>
                     <tr>
                       <th scope="col" className={mergeClasses(styles.head, styles.first)}>

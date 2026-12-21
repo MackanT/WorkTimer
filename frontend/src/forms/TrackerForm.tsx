@@ -55,6 +55,7 @@ import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
+import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { isPickedDay } from "../time/format";
 import { useRequestId } from "../timers/useTimers";
@@ -628,7 +629,11 @@ export function TrackerForm({
         </Field>
 
         <div className={styles.test}>
-          <Button disabled={frozen || test.isPending} onClick={runTest}>
+          <Button
+            icon={<Icon name="plug" size={18} />}
+            disabled={frozen || test.isPending}
+            onClick={runTest}
+          >
             {test.isPending ? TESTING : TEST_CONNECTION}
           </Button>
           <span

@@ -21,11 +21,12 @@
  *
  * Adding lists the customer's disabled projects under the form, "Disabled
  * projects on <customer>" (spec next-ui-build-3, ticket 04; decision 43), each
- * with Enable (POST /api/projects/{id}/enable, as the card ⋮'s "Enable a
- * project" does it): the drawer closes, the project is back on its card, and a
- * notification says "<name> enabled again"; a failure keeps the form open with
- * its message. The list is left out when there are none, when updating, and
- * while the name typed is a disabled project's (Save enables it then).
+ * with Enable (POST /api/projects/{id}/enable, through useEnableProject, as
+ * the card ⋮'s "Enable a project" does it): the drawer closes, the project is
+ * back on its card, and a notification says "<name> enabled again"; a failure
+ * keeps the form open with its message. The list is left out when there are
+ * none, when updating, and while the name typed is a disabled project's (Save
+ * enables it then).
  * EnableList draws it, and Add customer's list of disabled customers too.
  */
 import {
@@ -43,9 +44,11 @@ import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
+import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { useRequestId } from "../timers/useTimers";
 import { FormDrawer } from "./FormDrawer";
+import { customerProjectsKey, useEnableProject } from "./useEnableProject";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
@@ -75,11 +78,6 @@ function disabledTakenText(customer: string, project: string): string {
 /** Adding: the name is a disabled project's, which saving enables again. */
 function enablesAgainText(project: string): string {
   return `${project} was disabled. Saving enables it again, with its time as it was.`;
-}
-
-/** The query key of a customer's projects (GET /api/projects). */
-function customerProjectsKey(customerId: number) {
-  return ["customer-projects", customerId] as const;
 }
 
 const useStyles = makeStyles({
@@ -181,7 +179,8 @@ export interface EnableListProps {
 /**
  * Add customer's and Add project's list of what is disabled (spec
  * next-ui-build-3, ticket 04; decision 43; the mockup's): a heading, each item
- * on a row with Enable ("Enable <name>"). A customer's row starts with its
+ * on a row with Enable ("Enable <name>", after the restore arrow the card ⋮'s
+ * "Enable a project" has too, ticket 16). A customer's row starts with its
  * colour dot (decision 49, Q22), round and 8 px as the mockup draws it, and
  * like a card's none without a colour.
  */
@@ -207,6 +206,7 @@ export function EnableList({ title, note, items, disabled, onEnable }: EnableLis
             </span>
             <Button
               size="small"
+              icon={<Icon name="restore" size={18} />}
               aria-label={`Enable ${item.name}`}
               disabled={disabled}
               onClick={() => onEnable(item.id)}
@@ -218,39 +218,6 @@ export function EnableList({ title, note, items, disabled, onEnable }: EnableLis
       </ul>
     </div>
   );
-}
-
-/**
- * Enables one of the customer's disabled projects again, `mutate(projectId)`
- * (POST /api/projects/{id}/enable), with a request id (C2): a retry of the
- * same project after a network error sends the lost request's. Afterwards the
- * cards and the customer's projects load again. (The card ⋮'s "Enable a
- * project" has a copy in src/time/menus.tsx: a component file exports only
- * components.)
- */
-function useEnableProject(
-  customerId: number,
-  onEnabled: (project: Project) => void,
-  onFailed: (failure: unknown) => void,
-) {
-  const queryClient = useQueryClient();
-  const requestId = useRequestId();
-  return useMutation({
-    mutationFn: (projectId: number) =>
-      api.post("/api/projects/{project_id}/enable", {
-        path: { project_id: projectId },
-        body: requestId.stamp(`POST /api/projects/${projectId}/enable`, {}),
-      }),
-    onSuccess: (project) => onEnabled(project),
-    onError: (failure) => onFailed(failure),
-    onSettled: (_, error) => {
-      requestId.settle(error);
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["time"] }),
-        queryClient.invalidateQueries({ queryKey: customerProjectsKey(customerId) }),
-      ]);
-    },
-  });
 }
 
 /** A work item field's value: none (empty), its id, or not a whole number above 0. */

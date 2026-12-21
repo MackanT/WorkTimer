@@ -20,9 +20,11 @@
  * "Enable a project (N)" after Add project when the customer has N disabled
  * projects (GET /api/time's `disabled_projects`). It unfolds them inside the
  * menu, on a phone too, without closing it; a click on one enables it at once
- * (POST /api/projects/{id}/enable, with a request id: C2), no question asked,
- * closes the menu and notifies "<name> enabled again", and the cards load
- * again with it. A failure says so in a notification.
+ * (POST /api/projects/{id}/enable, with a request id: C2; useEnableProject,
+ * Add project's too), no question asked, closes the menu and notifies "<name>
+ * enabled again", and the cards load again with it. A failure says so in a
+ * notification. The item has the mockup's restore arrow, as each Enable
+ * (ticket 16).
  */
 import {
   makeStyles,
@@ -37,16 +39,15 @@ import {
   mergeClasses,
   tokens,
 } from "@fluentui/react-components";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, errorMessage } from "../api/client";
+import { errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { DisableDialog } from "../forms/DisableDialog";
 import type { OpenForm } from "../forms/FormHost";
+import { useEnableProject } from "../forms/useEnableProject";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
-import { useRequestId } from "../timers/useTimers";
 import { NOT_WHILE_EDITING } from "./EditOrder";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
@@ -85,37 +86,6 @@ const useStyles = makeStyles({
   chevron: { transform: "rotate(90deg)" },
   chevronUp: { transform: "rotate(-90deg)" },
 });
-
-/**
- * Enables one of the customer's disabled projects again, `mutate(projectId)`,
- * with a request id (C2): a retry of the same project after a network error
- * sends the lost request's. The callbacks are the mutation's own, so they run
- * after the menu has closed; afterwards the cards and the customer's projects
- * load again. (Add project's list does the same in ProjectForm.tsx.)
- */
-function useEnableProject(customerId: number) {
-  const queryClient = useQueryClient();
-  const requestId = useRequestId();
-  return useMutation({
-    mutationFn: (projectId: number) =>
-      api.post("/api/projects/{project_id}/enable", {
-        path: { project_id: projectId },
-        body: requestId.stamp(`POST /api/projects/${projectId}/enable`, {}),
-      }),
-    onSuccess: (project) => notify(`${project.name} enabled again`, "success"),
-    onError: (failure) => {
-      // A signed-out tab says so in its banner.
-      if (!(failure instanceof SignedOutError)) notify(errorMessage(failure), "error");
-    },
-    onSettled: (_, error) => {
-      requestId.settle(error);
-      return Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["time"] }),
-        queryClient.invalidateQueries({ queryKey: ["customer-projects", customerId] }),
-      ]);
-    },
-  });
-}
 
 /**
  * The ⋮ that opens a menu, named "<name> menu": an element, not a component of
@@ -216,7 +186,15 @@ export function CustomerMenu({ customer, onOpenForm, disabled }: CustomerMenuPro
   const [disabling, setDisabling] = useState(false);
   // "Enable a project" unfolded; folded again whenever the menu closes.
   const [unfolded, setUnfolded] = useState(false);
-  const enable = useEnableProject(customer.id);
+  // The mutation's own callbacks: they run after the menu has closed.
+  const enable = useEnableProject(
+    customer.id,
+    (project) => notify(`${project.name} enabled again`, "success"),
+    (failure) => {
+      // A signed-out tab says so in its banner.
+      if (!(failure instanceof SignedOutError)) notify(errorMessage(failure), "error");
+    },
+  );
   const off = customer.disabled_projects ?? [];
   if (disabled) return moreButton(customer.name, 18, styles.button, true);
   return (
@@ -246,7 +224,7 @@ export function CustomerMenu({ customer, onOpenForm, disabled }: CustomerMenuPro
             </MenuItem>
             {off.length > 0 && (
               <MenuItem
-                icon={<Icon name="history" size={18} />}
+                icon={<Icon name="restore" size={18} />}
                 secondaryContent={
                   <Icon
                     name="chevron"

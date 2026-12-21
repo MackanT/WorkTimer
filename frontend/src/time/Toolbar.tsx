@@ -6,9 +6,9 @@
  * narrow window.
  *
  * Beside the Bonus switch a small button shows the current bonus, "10 %"
- * ("0 %" without one today), named "Bonus 10 %: change it": it opens the
- * Bonus drawer (spec next-ui-build-3, ticket 09; decision 42). The two wrap
- * together.
+ * ("0 %" without one today) after the mockup's percent sign (ticket 16),
+ * named "Bonus 10 %: change it": it opens the Bonus drawer (spec
+ * next-ui-build-3, ticket 09; decision 42). The two wrap together.
  *
  * Edit order (spec next-ui-build-2, ticket 09; decision 35) turns the page's
  * edit mode on: the button becomes "Save order" (amber), with "Cancel"
@@ -164,6 +164,7 @@ export function Toolbar({
         <Button
           size="small"
           className={styles.nowrap}
+          icon={<Icon name="percent" size={18} />}
           aria-label={
             bonus === undefined ? "Bonus: change it" : `Bonus ${bonusText(bonus)}: change it`
           }

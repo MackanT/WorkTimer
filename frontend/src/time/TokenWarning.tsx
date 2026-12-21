@@ -10,8 +10,8 @@
  * Renew it in <type>, then paste the new token into the tracker.", with
  * Dismiss and Update tracker (its form, `onUpdate`). Amber within 30 days,
  * red within 7 or once expired: the levels of NiceGUI's token_expiry_level
- * (src/helpers.py), which the Trackers list shows too. A tracker without an
- * expiry date is never warned about.
+ * (src/helpers.py), which the Trackers list shows too (both from
+ * tokenLevel.ts). A tracker without an expiry date is never warned about.
  *
  * Dismiss and Update tracker hide it for the day: the browser keeps the
  * user's date under `worktimer.trackers.warned.<user_key>`, as the timer
@@ -34,6 +34,7 @@ import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { amber, AMBER } from "../theme";
 import { todayIn } from "./clock";
+import { dayText, daysFrom, expiryLevel, type ExpiryLevel } from "./tokenLevel";
 
 type Tracker = components["schemas"]["Tracker"];
 type TrackerType = Tracker["type"];
@@ -44,45 +45,12 @@ export const TRACKERS_WARNED_KEY = "worktimer.trackers.warned";
 export const DISMISS = "Dismiss";
 export const UPDATE_TRACKER = "Update tracker";
 
-/** A token expiring within this many days is warned about, in amber. */
-export const WARN_DAYS = 30;
-/** Within this many days, or once expired, the warning is red. */
-export const CRITICAL_DAYS = 7;
-
 /** How the type reads in "Renew it in <type>". */
 const TYPE_NAMES: Record<TrackerType, string> = {
   devops: "Azure DevOps",
   jira: "Jira",
   demo: "Demo",
 };
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * How near a token's expiry is, as NiceGUI's token_expiry_level judges it:
- * expired (past), critical (7 days or fewer), warning (30 or fewer), ok.
- */
-type ExpiryLevel = "expired" | "critical" | "warning" | "ok";
-
-function expiryLevel(days: number): ExpiryLevel {
-  if (days < 0) return "expired";
-  if (days <= CRITICAL_DAYS) return "critical";
-  if (days <= WARN_DAYS) return "warning";
-  return "ok";
-}
-
-/** Whole days from `today` to `day`, both YYYY-MM-DD; negative once it has passed. */
-function daysFrom(today: string, day: string): number {
-  return Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
-}
-
-/** "2026-11-05" → "5 Nov 2026", as the Trackers list shows days. */
-function dayText(day: string): string {
-  const [year, month, date] = day.split("-").map(Number);
-  return `${date} ${MONTHS[month - 1]} ${year}`;
-}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;

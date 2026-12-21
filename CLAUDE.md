@@ -269,3 +269,5 @@ a page, an endpoint or front-end code.
   shell's other entries still lead to the NiceGUI pages.
 - **Build 2 (6.6.0), done:** the rest of the Time Tracker at `/next/time`: the ⋮ menus and their
   forms, the add buttons, each card's colour dot and Edit order.
+- **Build 3 (6.7.0), done:** Data Input moved into the Time Tracker: trackers (their drawer and
+  the token warning), the bonus and Enable again, and Data Input left the new rail.

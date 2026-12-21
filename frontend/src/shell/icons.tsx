@@ -32,6 +32,12 @@ const PATHS = {
   block: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M5.6 5.6l12.8 12.8",
   chevron: "M9 6l6 6l-6 6",
   check: "M5 12l4 4l10-10",
+  // Spec next-ui-build-3, ticket 16: the mockup's paths for Test connection,
+  // Manage trackers, each Enable and the toolbar's bonus button.
+  plug: "M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  restore: "M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4",
+  percent: "M19 5L5 19M7 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M17 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

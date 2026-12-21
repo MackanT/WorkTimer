@@ -7,10 +7,11 @@
  * type, address and how many of the user's customers use it; and when its
  * token expires, amber within 30 days and red within 7 days or once expired
  * (the levels of NiceGUI's token_expiry_level, counted on the user's
- * calendar, /api/me's zone), else grey, or "No expiry date". A row opens its
- * tracker form, and "Add tracker" in the footer an empty one; without
- * trackers the list says so. The Demo tracker (development and tests only,
- * C7) is listed with the type "Demo" and no address.
+ * calendar, /api/me's zone: src/time/tokenLevel.ts, the token warning's too),
+ * else grey, or "No expiry date". A row opens its tracker form, and "Add
+ * tracker" in the footer an empty one; without trackers the list says so.
+ * The Demo tracker (development and tests only, C7) is listed with the type
+ * "Demo" and no address.
  *
  * Closing it while the customer form behind it has unsaved edits asks first
  * (`closeAsks`, decision 30): "Discard your changes?" in the footer.
@@ -31,6 +32,7 @@ import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { todayIn } from "../time/clock";
+import { dayText, daysFrom, expiryLevel, type ExpiryLevel } from "../time/tokenLevel";
 import { AMBER } from "../theme";
 import {
   DISCARD,
@@ -65,34 +67,6 @@ const BADGES: Record<TrackerType, { text: string; color: string }> = {
   jira: { text: "JI", color: "#93c5fd" },
   demo: { text: "DE", color: "#a3e635" },
 };
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** "2026-11-05" → "5 Nov 2026". */
-function dayText(day: string): string {
-  const [year, month, date] = day.split("-").map(Number);
-  return `${date} ${MONTHS[month - 1]} ${year}`;
-}
-
-/** Whole days from `today` to `day`, both YYYY-MM-DD; negative once it has passed. */
-function daysFrom(today: string, day: string): number {
-  return Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS);
-}
-
-/**
- * How near a token's expiry is, as NiceGUI's token_expiry_level judges it:
- * expired (past), critical (7 days or fewer), warning (30 or fewer), ok.
- */
-type ExpiryLevel = "expired" | "critical" | "warning" | "ok";
-
-function expiryLevel(days: number): ExpiryLevel {
-  if (days < 0) return "expired";
-  if (days <= 7) return "critical";
-  if (days <= 30) return "warning";
-  return "ok";
-}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;

@@ -280,6 +280,19 @@ describe("the way to the Trackers drawer", () => {
     expect(onAddTracker).not.toHaveBeenCalled();
   });
 
+  it("draws Manage trackers after the mockup's link icon, with no chevron", async () => {
+    const user = userEvent.setup();
+    const section = renderSection(NONE, { onManage: vi.fn() });
+    await user.click(section.toggle());
+
+    const manage = screen.getByRole("button", { name: MANAGE_TRACKERS });
+    const icons = manage.querySelectorAll("svg");
+    expect([...icons].map((icon) => icon.getAttribute("data-icon"))).toEqual(["link"]);
+    // Leading: the icon comes before the text.
+    expect(manage.firstChild).toContainElement(icons[0]);
+    expect(icons[0]).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("with no trackers says so and offers Add a tracker in the choice's place", async () => {
     const user = userEvent.setup();
     const onManage = vi.fn();
