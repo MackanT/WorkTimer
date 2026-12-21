@@ -2,10 +2,12 @@
  * The Trackers drawer on /next/time (spec next-ui-build-3, ticket 06): the
  * customer form's Tracker section opens it with "Manage trackers", in the
  * customer form's place, with a back arrow to it. A tracker added from there
- * comes back picked for the customer, which is not saved until Add; a
- * tracker's form tests its connection and saves its expiry date (the Demo
- * tracker: its name and expiry only); Delete asks first, in the footer. At
- * phone width the drawer covers the screen.
+ * comes back picked for a customer with no tracker (decision 49, Q20), which
+ * is not saved until Add; a tracker's form tests its connection and saves its
+ * expiry date (the Demo tracker: its name and expiry only); Delete asks
+ * first, in the footer. At phone width the drawer covers the screen, and the
+ * tracker form fills it with nothing cut off or wider than the screen
+ * (ticket 15).
  *
  * The token warning (ticket 07): the seed's Company Jira, whose token expires
  * in 5 days, warns on load, at the bottom right (across the screen on a
@@ -114,7 +116,7 @@ async function manageTrackers(page: Page, form: Locator) {
   return list;
 }
 
-test("a tracker added from Add customer comes back picked, the customer not added yet", async ({
+test("a tracker added from Add customer with no tracker comes back picked, the customer not added yet", async ({
   page,
   request,
 }) => {
@@ -124,6 +126,7 @@ test("a tracker added from Add customer comes back picked, the customer not adde
   try {
     const form = await openAddCustomer(page);
     await form.getByRole("textbox", { name: "Name" }).fill(customer);
+    await expect(form.getByRole("combobox", { name: "Tracker", exact: true })).toHaveValue("");
     const list = await manageTrackers(page, form);
     await expect(list.getByRole("button", { name: "Back to Add customer" })).toBeVisible();
     await list.getByRole("button", { name: "Add tracker", exact: true }).click();
@@ -261,6 +264,59 @@ test("at phone width the Trackers drawer covers the screen", async ({ page }) =>
   const list = await manageTrackers(page, form);
   await expect.poll(async () => await list.boundingBox()).toMatchObject({ x: 0, width: 390 });
   await expect(list.getByRole("button", { name: "Add tracker", exact: true })).toBeInViewport();
+  await list.getByRole("button", { name: "Back to Add customer" }).click();
+  await form.getByRole("button", { name: "Cancel" }).click();
+  await expect(form).toBeHidden();
+});
+
+/**
+ * At 390 px by 844: the drawer fills the screen, and nothing in it is cut off
+ * or wider than the screen (no element past its left or right edge, nothing
+ * that scrolls sideways or clips its content).
+ */
+async function fillsThePhone(drawer: Locator) {
+  // Once it has slid in from the right.
+  await expect
+    .poll(async () => await drawer.boundingBox())
+    .toMatchObject({ x: 0, y: 0, width: 390, height: 844 });
+  const problems = await drawer.evaluate((root) => {
+    const screenWidth = root.ownerDocument.documentElement.clientWidth;
+    const found: string[] = [];
+    for (const element of [root, ...root.querySelectorAll("*")]) {
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) continue;
+      const name = `<${element.tagName.toLowerCase()}> "${(element.textContent ?? "").trim().slice(0, 40)}"`;
+      if (box.left < -0.5 || box.right > screenWidth + 0.5) found.push(`${name} past the screen`);
+      const clips = getComputedStyle(element).overflowX !== "visible";
+      if (clips && element.scrollWidth > element.clientWidth + 1) found.push(`${name} cut off`);
+    }
+    return found;
+  });
+  expect(problems).toEqual([]);
+}
+
+test("at phone width the tracker form fills the screen, nothing cut off", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openTimeTracker(page);
+  const form = await openAddCustomer(page);
+  const list = await manageTrackers(page, form);
+
+  // Add tracker, as Jira: the type with the most fields.
+  await list.getByRole("button", { name: "Add tracker", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add tracker" });
+  await add.getByRole("button", { name: "Jira", exact: true }).click();
+  await expect(add.getByLabel("API token")).toBeVisible();
+  await fillsThePhone(add);
+  await add.getByRole("button", { name: "Cancel" }).click(); // back to the list at once
+  await expect(add).toBeHidden();
+
+  // Update tracker: the seed's Company Jira, with who uses it.
+  await list.getByRole("button", { name: "Company Jira", exact: true }).click();
+  const update = page.getByRole("dialog", { name: "Update tracker" });
+  await expect(update.getByRole("textbox", { name: "Name" })).toHaveValue("Company Jira");
+  await expect(update.getByRole("group", { name: "Used by" })).toBeVisible();
+  await fillsThePhone(update);
+  await update.getByRole("button", { name: "Cancel" }).click();
   await list.getByRole("button", { name: "Back to Add customer" }).click();
   await form.getByRole("button", { name: "Cancel" }).click();
   await expect(form).toBeHidden();

@@ -285,6 +285,8 @@ describe("Add project: the disabled projects", () => {
     expect(within(rows[0]).getByRole("button", { hidden: true })).toHaveAccessibleName(
       "Enable Old",
     );
+    // A project has no colour of its own: no dot (Add customer's rows have their customer's).
+    expect(list!.querySelector("[data-dot]")).toBeNull();
   });
 
   it("enables one with a request id, notifies and closes", async () => {

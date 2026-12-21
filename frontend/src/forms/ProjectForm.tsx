@@ -146,6 +146,12 @@ const useListStyles = makeStyles({
       borderTop: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke1}`,
     },
   },
+  dot: {
+    flexShrink: 0,
+    width: "8px",
+    height: "8px",
+    borderRadius: "50%",
+  },
   rowName: {
     flex: 1,
     minWidth: 0,
@@ -165,8 +171,8 @@ export interface EnableListProps {
   title: string;
   /** A line under the heading. */
   note?: string;
-  /** The disabled items, in the user's order. */
-  items: readonly { id: number; name: string }[];
+  /** The disabled items, in the user's order; a customer's with its colour (#rrggbb, or none). */
+  items: readonly { id: number; name: string; color?: string | null }[];
   /** While the form saves: no Enable. */
   disabled: boolean;
   onEnable: (id: number) => void;
@@ -175,7 +181,9 @@ export interface EnableListProps {
 /**
  * Add customer's and Add project's list of what is disabled (spec
  * next-ui-build-3, ticket 04; decision 43; the mockup's): a heading, each item
- * on a row with Enable ("Enable <name>").
+ * on a row with Enable ("Enable <name>"). A customer's row starts with its
+ * colour dot (decision 49, Q22), round and 8 px as the mockup draws it, and
+ * like a card's none without a colour.
  */
 export function EnableList({ title, note, items, disabled, onEnable }: EnableListProps) {
   const styles = useListStyles();
@@ -186,6 +194,14 @@ export function EnableList({ title, note, items, disabled, onEnable }: EnableLis
       <ul className={styles.list}>
         {items.map((item) => (
           <li key={item.id} className={styles.row}>
+            {item.color && (
+              <span
+                className={styles.dot}
+                style={{ backgroundColor: item.color }}
+                aria-hidden="true"
+                data-dot=""
+              />
+            )}
             <span className={styles.rowName} title={item.name}>
               {item.name}
             </span>
@@ -423,7 +439,6 @@ export function ProjectForm({ customer, project, onClose, onBack }: ProjectFormP
           <Input
             value={name}
             placeholder={NAME_PLACEHOLDER}
-            autoFocus
             disabled={busy}
             onChange={(_, data) => setName(data.value)}
           />

@@ -19,20 +19,21 @@
  * only.
  *
  * Names count as the server counts them, spaces around them dropped and
- * letter case as typed: another tracker's is refused as you type. Save waits
- * for the user's trackers, a name, what the type needs (a token too on Add),
- * a whole expiry date or none, and on Update a change.
+ * letter case as typed: another tracker's is refused as you type, in the
+ * server's words ("A tracker named X exists already."). Save waits for the
+ * user's trackers, a name, what the type needs (a token too on Add), a whole
+ * expiry date or none, and on Update a change.
  *
  * Saving adds (POST /api/trackers) or updates (PUT /api/trackers/{name});
- * Delete (Update only) asks in the footer first, naming the customers that
- * lose their tracker, then deletes (POST /api/trackers/{name}/delete). Each
- * goes with a request id (C2) and restarts the user's tracker connection
- * (C5). The notification names what happened ("Company Jira added", "… added
- * and picked for this customer" from the customer form, "… updated", "…
- * deleted · Acme has no tracker now"); the trackers, the customer form's
- * choices and the cards load again, and the form goes back to the one it was
- * opened from, or closes (`onDone`). A refusal (409, 422) keeps it open with
- * its message.
+ * Delete (Update only) asks in the footer first, naming every customer that
+ * loses its tracker, the disabled ones marked "(disabled)" (decision 49, Q21),
+ * then deletes (POST /api/trackers/{name}/delete). Each goes with a request id
+ * (C2) and restarts the user's tracker connection (C5). The notification names
+ * what happened ("Company Jira added", "… added and picked for this customer"
+ * from a customer form with no tracker picked, "… updated", "… deleted · Acme
+ * has no tracker now"); the trackers, the customer form's choices and the
+ * cards load again, and the form goes back to the one it was opened from, or
+ * closes (`onDone`). A refusal (409, 422) keeps it open with its message.
  *
  * Cancel goes back when the form was opened from another, else closes, at
  * once (build 2's C15). ✕, Esc and a click beside it ask first with changes
@@ -138,7 +139,12 @@ function names(list: readonly string[]): string {
   return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
-/** Delete's question: who loses the tracker. */
+/** The customers on a tracker: the enabled ones, then the disabled ones marked "(disabled)". */
+function everyCustomer(tracker: Tracker): string[] {
+  return [...tracker.customers, ...tracker.disabled_customers.map((name) => `${name} (disabled)`)];
+}
+
+/** Delete's question: every customer that loses the tracker, enabled or not. */
 function losesText(customers: readonly string[]): string {
   if (!customers.length) return "No customer uses it.";
   return customers.length === 1
@@ -297,7 +303,10 @@ export interface TrackerFormProps {
   backLabel?: string;
   /** A form behind it has unsaved edits: closing asks "Discard your changes?" first. */
   closeAsks?: boolean;
-  /** Opened from the customer form, which picks a tracker added here: the notification says so. */
+  /**
+   * Opened from a customer form with no tracker picked, which picks a tracker
+   * added here: the notification says so.
+   */
   picksForCustomer?: boolean;
   /** Saved or deleted, and what changed; without it the form goes back, or closes. */
   onDone?: (change: TrackerChange) => void;
@@ -351,7 +360,7 @@ export function TrackerForm({
         (other) => other.name === trimmed && other.name !== tracker?.name,
       )
     : undefined;
-  const taken = clash ? `A tracker named ${trimmed} already exists.` : undefined;
+  const taken = clash ? `A tracker named ${trimmed} exists already.` : undefined;
   const expiresOk = values.expires === "" || isPickedDay(values.expires);
   // What the type needs, typed or (on Update) stored.
   const connectionOk =
@@ -423,7 +432,7 @@ export function TrackerForm({
     askingDelete && tracker
       ? {
           title: `Delete ${tracker.name}?`,
-          children: losesText(tracker.customers),
+          children: losesText(everyCustomer(tracker)),
           confirmLabel: "Delete",
           cancelLabel: KEEP_IT,
           danger: true,
@@ -523,7 +532,6 @@ export function TrackerForm({
           <Input
             value={values.name}
             placeholder={NAME_PLACEHOLDER}
-            autoFocus
             disabled={frozen}
             onChange={(_, data) => edit({ name: data.value })}
           />

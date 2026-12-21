@@ -14,10 +14,12 @@
  * the customer form hands itself over that way with what was typed into it
  * (`kept`), so its back arrow shows its unsaved edits again. A tracker saved
  * or deleted in a form opened from it changes what is kept: one added there
- * comes back picked for the customer (not saved), a renamed one stays picked
- * under its new name, and a deleted one is no longer picked. Closing a form
- * while the customer form behind it has unsaved edits asks first ("Discard
- * your changes?", decision 30), as closing the customer form would.
+ * comes back picked for the customer (not saved) only when the form had no
+ * tracker picked (decision 49, Q20; else the picked one, its projects and
+ * whether the form has unsaved edits stay as they were), a renamed one stays
+ * picked under its new name, and a deleted one is no longer picked. Closing a
+ * form while the customer form behind it has unsaved edits asks first
+ * ("Discard your changes?", decision 30), as closing the customer form would.
  *
  * Manage entries lists the entries in the page's span and range, which the
  * page hands FormHost: what the cards show. The page's toolbar opens forms
@@ -117,24 +119,38 @@ function behind(open: Open): Open[] {
   return forms;
 }
 
+/** The customer form, as kept, has a tracker picked (its own or one chosen). */
+function hasTracker(kept: CustomerDraft | undefined): boolean {
+  return (kept?.tracker ?? null) !== null;
+}
+
 /** What the customer form keeps after a tracker change made in a form opened from it. */
 function keptAfter(kept: CustomerDraft | undefined, change: TrackerChange): CustomerDraft {
-  const draft = kept ?? { edits: {}, dirty: false };
-  const picked = draft.edits.tracker;
+  const draft = kept ?? { edits: {}, dirty: false, tracker: null };
+  // The tracker chosen in the form; without one the customer's own is picked.
+  const chosen = draft.edits.tracker;
   const pick = (tracker: string | null): CustomerDraft => ({
     ...draft,
+    tracker,
     edits: { ...draft.edits, tracker: { tracker, project: "", extras: [] } },
   });
   switch (change.kind) {
     case "added":
-      // Added from the customer form: picked for it, not saved yet.
+      // Added from the customer form: picked for it, not saved yet, only when it
+      // had none (Q20); a picked one stays with its projects, the edits as they were.
+      if (hasTracker(draft)) return draft;
       return { ...pick(change.name), dirty: true };
-    case "updated":
+    case "updated": {
       // Renamed: still picked, its projects as they were.
-      if (!picked || picked.tracker !== change.from) return draft;
-      return { ...draft, edits: { ...draft.edits, tracker: { ...picked, tracker: change.name } } };
+      if (draft.tracker !== change.from) return draft;
+      const renamed = { ...draft, tracker: change.name };
+      if (!chosen) return renamed;
+      return { ...renamed, edits: { ...draft.edits, tracker: { ...chosen, tracker: change.name } } };
+    }
     case "deleted":
-      return picked?.tracker === change.name ? pick(null) : draft;
+      // Picked no more; the customer's own is taken off it by the server.
+      if (draft.tracker !== change.name) return draft;
+      return chosen ? pick(null) : { ...draft, tracker: null };
   }
 }
 
@@ -190,8 +206,11 @@ export function FormHost({ span, range, children }: FormHostProps) {
     const onBack = from && goBack;
     const backLabel = backLabelFor(from?.form);
     const forms = behind(open);
-    // A customer form behind this one: a tracker added here is picked for it.
-    const fromCustomer = forms.some((other) => other.form.kind === "customer");
+    // A customer form behind this one with no tracker picked: a tracker added here is
+    // picked for it (Q20).
+    const picksForCustomer = forms.some(
+      (other) => other.form.kind === "customer" && !hasTracker(other.form.kept),
+    );
     // Its unsaved edits: closing asks first.
     const closeAsks = forms.some(
       (other) => other.form.kind === "customer" && (other.form.kept?.dirty ?? false),
@@ -294,7 +313,7 @@ export function FormHost({ span, range, children }: FormHostProps) {
             onBack={onBack}
             backLabel={backLabel}
             closeAsks={closeAsks}
-            picksForCustomer={fromCustomer}
+            picksForCustomer={picksForCustomer}
             onDone={trackerDone}
           />
         );

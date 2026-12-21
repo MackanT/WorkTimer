@@ -32,6 +32,7 @@ type TimeCustomer = components["schemas"]["TimeCustomer"];
 type CustomerDetails = components["schemas"]["CustomerDetails"];
 type RatePlan = components["schemas"]["RatePlan"];
 type Tracker = components["schemas"]["Tracker"];
+type ListedCustomer = components["schemas"]["ListedCustomer"];
 
 /** The user's zone: 14 hours ahead of UTC, so its today is often not UTC's. */
 const ZONE = "Pacific/Kiritimati";
@@ -84,12 +85,12 @@ const DETAILS: Record<number, CustomerDetails> = {
   },
 };
 
-/** GET /api/customers: Old is disabled. */
-const LISTED = [
-  { id: 1, name: "Acme", enabled: true },
-  { id: 2, name: "Globex", enabled: true },
-  { id: 3, name: "Old", enabled: false },
-  { id: 4, name: "Umbrella", enabled: true },
+/** GET /api/customers: Old is disabled, and rose. */
+const LISTED: ListedCustomer[] = [
+  { id: 1, name: "Acme", enabled: true, color: "#38bdf8" },
+  { id: 2, name: "Globex", enabled: true, color: null },
+  { id: 3, name: "Old", enabled: false, color: "#fb7185" },
+  { id: 4, name: "Umbrella", enabled: true, color: null },
 ];
 
 /** What GET /api/trackers says beside the name and type, which is all the section reads. */
@@ -572,7 +573,7 @@ describe("Add customer", () => {
 describe("Add customer: the disabled customers", () => {
   it("lists them under the form, each with Enable", async () => {
     mockApi({
-      listed: [...LISTED, { id: 5, name: "Initech", enabled: false }],
+      listed: [...LISTED, { id: 5, name: "Initech", enabled: false, color: null }],
     });
     const form = await renderForm();
 
@@ -585,6 +586,20 @@ describe("Add customer: the disabled customers", () => {
     expect(within(rows[1]).getByRole("button", { hidden: true })).toHaveAccessibleName(
       "Enable Initech",
     );
+  });
+
+  it("starts each row with the customer's colour dot, none without a colour", async () => {
+    mockApi({
+      listed: [...LISTED, { id: 5, name: "Initech", enabled: false, color: null }],
+    });
+    const form = await renderForm();
+
+    const rows = within(form.disabledList()!).getAllByRole("listitem", { hidden: true });
+    const dot = rows[0].querySelector("[data-dot]");
+    expect(rows[0].firstElementChild).toBe(dot); // first in the row, before the name
+    expect(dot).toHaveStyle({ backgroundColor: "#fb7185" });
+    expect(dot).toHaveAttribute("aria-hidden", "true");
+    expect(rows[1].querySelector("[data-dot]")).toBeNull();
   });
 
   it("enables one with a request id, notifies and closes", async () => {
@@ -1089,7 +1104,14 @@ async function openedCustomerForm(customer?: TimeCustomer) {
     from: () => q.getByLabelText("From") as HTMLInputElement,
     tracker: () => q.getByRole("combobox", { name: "Tracker", hidden: true }) as HTMLSelectElement,
     trackerToggle: () => q.getByRole("button", { name: /^Tracker/, hidden: true }),
+    project: () => q.getByRole("combobox", { name: "Tracker project", hidden: true }),
+    /** The more tracker projects' chips, as their text. */
+    chips: () =>
+      within(q.getByRole("group", { name: "More tracker projects", hidden: true }))
+        .getAllByRole("listitem", { hidden: true })
+        .map((chip) => chip.textContent),
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
+    question: () => q.queryByRole("alertdialog", { hidden: true }),
     /** The footer's Add or Save (a picked tracker's projects have an Add of their own). */
     submit: () => drawer.querySelector<HTMLButtonElement>('button[type="submit"]')!,
   };
@@ -1175,7 +1197,7 @@ describe("the customer form's Trackers drawer", () => {
     });
   });
 
-  it("a tracker added from its list is picked too, back through the list", async () => {
+  it("a tracker added from its list is picked for a customer without one, back through the list", async () => {
     const user = userEvent.setup();
     mockApi();
     const form = await renderHosted();
@@ -1193,6 +1215,60 @@ describe("the customer form's Trackers drawer", () => {
     const again = await openedCustomerForm();
     expect(again.name()).toHaveValue("Hooli");
     await waitFor(() => expect(again.tracker()).toHaveValue("Hooli DevOps"));
+  });
+
+  it("a tracker added for a customer with one leaves its tracker, projects and edits as they were", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted(ACME);
+    await waitFor(() => expect(form.project()).toHaveValue("Web"));
+
+    await user.click(form.button(MANAGE_TRACKERS));
+    await user.click((await opened(LIST_TITLE)).button(ADD_TRACKER));
+    await addDevOps(user, "Hooli DevOps");
+    const list = await opened(LIST_TITLE);
+    expect(await list.row("Hooli DevOps")).toBeInTheDocument();
+    // Not picked, so the notification does not say so.
+    expect(notifications.map((n) => n.text)).toEqual([
+      "Hooli DevOps added · your tracker connection restarts",
+    ]);
+    await user.click(list.button(BACK_TO_UPDATE_CUSTOMER));
+
+    const again = await openedCustomerForm(ACME);
+    await waitFor(() => expect(again.tracker()).toHaveValue("Board"));
+    expect(again.project()).toHaveValue("Web");
+    expect(again.chips()).toEqual(["Shared"]);
+    // Still unchanged: Save waits, and ✕ closes at once without asking.
+    expect(again.submit()).toBeDisabled();
+    await user.click(again.button("Close"));
+    expect(again.question()).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+    expect(writes().map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/trackers"]);
+  });
+
+  it("a tracker added while one is chosen in the form leaves it chosen, the form still changed", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderHosted();
+    await user.type(form.name(), "Hooli");
+    await user.click(form.trackerToggle());
+    await user.selectOptions(form.tracker(), "Jira");
+
+    await user.click(form.button(MANAGE_TRACKERS));
+    await user.click((await opened(LIST_TITLE)).button(ADD_TRACKER));
+    await addDevOps(user, "Hooli DevOps");
+    const list = await opened(LIST_TITLE);
+    expect(await list.row("Hooli DevOps")).toBeInTheDocument();
+    await user.click(list.button(BACK_TO_ADD_CUSTOMER));
+
+    const again = await openedCustomerForm();
+    expect(again.name()).toHaveValue("Hooli");
+    await waitFor(() => expect(again.tracker()).toHaveValue("Jira"));
+    expect(again.trackerToggle()).toHaveTextContent("Jira · Jira");
+    // Changed as before: closing asks first.
+    await user.click(again.button("Close"));
+    expect(again.question()).toHaveAccessibleName("Discard your changes?");
+    expect(writes().map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/trackers"]);
   });
 
   it("a renamed tracker stays picked under its new name; a deleted one is picked no more", async () => {

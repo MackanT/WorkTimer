@@ -12,10 +12,14 @@
  *
  * It opens with the cursor in the body's first field (decision 44), so a name
  * can be typed at once: Fluent's dialog puts it on the drawer's first control
- * (the back arrow or ✕) after the form's own `autoFocus` has run, and the
- * drawer moves it on from there. A first field that is not there yet or still
- * disabled (a form loading its item) gets it once it can take it, unless the
- * cursor has moved on meanwhile. A drawer without a field keeps Fluent's.
+ * (the back arrow or ✕), and the drawer moves it on from there. A first field
+ * that is not there yet or still disabled (a form loading its item) gets it
+ * once it can take it, unless the cursor has moved on meanwhile. A drawer
+ * without a field keeps Fluent's. At phone width (decision 49, Q19) the focus
+ * stays on the drawer's own back arrow or ✕, in no field, so a phone's
+ * keyboard stays down until a field is tapped; the forms therefore leave
+ * `autoFocus` to the drawer. (Not on the drawer's surface itself: focused
+ * there, Fluent's focus manager marks the whole drawer aria-hidden.)
  *
  * ✕, Esc and a click beside the drawer close it at once while nothing
  * changed. With changes they ask "Discard your changes?" in the footer (Keep
@@ -194,11 +198,15 @@ const FIELD = 'input:not([type="hidden"]), textarea, select';
  * Fluent's dialog that focuses the drawer's first control. A first field not
  * there yet, or disabled, gets the cursor once it can take it, for as long as
  * the cursor stays where the dialog put it.
+ *
+ * Opened at phone width (`phone`, as it was on opening), it leaves the focus
+ * on the drawer's own first control, where the dialog put it: no field, so a
+ * phone's keyboard stays down (decision 49, Q19).
  */
-function useFirstFieldFocus(body: RefObject<HTMLElement | null>) {
+function useFirstFieldFocus(body: RefObject<HTMLElement | null>, phone: boolean) {
   useEffect(() => {
     const root = body.current;
-    if (!root) return;
+    if (!root || phone) return;
     const doc = root.ownerDocument;
     const focusField = () => {
       const field = root.querySelector<HTMLElement>(FIELD);
@@ -220,7 +228,7 @@ function useFirstFieldFocus(body: RefObject<HTMLElement | null>) {
       attributeFilter: ["disabled"],
     });
     return () => observer.disconnect();
-  }, [body]);
+  }, [body, phone]);
 }
 
 export function FormDrawer({
@@ -239,8 +247,10 @@ export function FormDrawer({
 }: FormDrawerProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
+  // The layout on opening decides where the focus goes; a later resize moves nothing.
+  const [openedOnPhone] = useState(phone);
   const body = useRef<HTMLDivElement>(null);
-  useFirstFieldFocus(body);
+  useFirstFieldFocus(body, openedOnPhone);
   // Leaving with changes: the discard question waits for an answer.
   const [leaving, setLeaving] = useState<Leaving | null>(null);
 

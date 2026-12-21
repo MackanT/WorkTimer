@@ -7,7 +7,10 @@
  * ("Enable <name>"), and updates a customer's colour, its tracker project and
  * its more tracker projects (chips), saying the tracker connection restarts.
  * Expected work goes up to 999.99 %, as the column holds (ticket 11). At
- * phone width the drawer covers the screen.
+ * phone width the drawer fills the screen, its Disabled customers list too,
+ * with nothing cut off or wider than the screen, and opens with the focus on
+ * the drawer's own ✕, in no field, so a phone's keyboard stays down (spec
+ * next-ui-build-3, ticket 15; decision 49, Q19).
  *
  * Its rates (ticket 05): Change rate says what saving re-prices as you type,
  * Save asks first and re-prices the logged time, and the Time Tracker's
@@ -23,7 +26,7 @@
  * Time Tracker as seeded (its five cards, one without a colour). The customer
  * enabled from Add customer's list is this spec's own too, disabled first.
  */
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
 import { noUpdateBadge, startTimer, timeView } from "./global-setup";
 
@@ -147,6 +150,32 @@ async function customerWithEntry(
 async function bonusOn(request: APIRequestContext, customer: string, day: string) {
   const view = await timeView(request, { start: day, end: day });
   return view.customers.find((c) => c.name === customer)?.projects[0]?.bonus;
+}
+
+/**
+ * At 390 px by 844: the drawer fills the screen, and nothing in it is cut off
+ * or wider than the screen (no element past its left or right edge, nothing
+ * that scrolls sideways or clips its content).
+ */
+async function fillsThePhone(drawer: Locator) {
+  // Once it has slid in from the right.
+  await expect
+    .poll(async () => await drawer.boundingBox())
+    .toMatchObject({ x: 0, y: 0, width: 390, height: 844 });
+  const problems = await drawer.evaluate((root) => {
+    const screenWidth = root.ownerDocument.documentElement.clientWidth;
+    const found: string[] = [];
+    for (const element of [root, ...root.querySelectorAll("*")]) {
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) continue;
+      const name = `<${element.tagName.toLowerCase()}> "${(element.textContent ?? "").trim().slice(0, 40)}"`;
+      if (box.left < -0.5 || box.right > screenWidth + 0.5) found.push(`${name} past the screen`);
+      const clips = getComputedStyle(element).overflowX !== "visible";
+      if (clips && element.scrollWidth > element.clientWidth + 1) found.push(`${name} cut off`);
+    }
+    return found;
+  });
+  expect(problems).toEqual([]);
 }
 
 async function openUpdate(page: Page, customer: string) {
@@ -482,7 +511,9 @@ test("✕ removes a rate change after asking, and the form stays open", async ({
   }
 });
 
-test("the drawer covers the screen at phone width", async ({ page }) => {
+test("at phone width Add customer fills the screen with its Disabled customers, keyboard down", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openTimeTracker(page);
 
@@ -490,8 +521,16 @@ test("the drawer covers the screen at phone width", async ({ page }) => {
   const drawer = page.getByRole("dialog", { name: "Add customer" });
   await expect(drawer).toBeVisible();
 
-  // Once it has slid in from the right: the whole width.
-  await expect.poll(async () => await drawer.boundingBox()).toMatchObject({ x: 0, width: 390 });
+  // The drawer's own ✕ has the focus, no field: a phone's keyboard stays down.
+  await expect(drawer.getByRole("button", { name: "Close" })).toBeFocused();
+  await expect(page.locator("input:focus, textarea:focus, select:focus")).toHaveCount(0);
+
+  // The seed's disabled customers, listed in full; the drawer fills the screen.
+  const list = drawer.getByRole("group", { name: "Disabled customers" });
+  const kvarnby = list.getByRole("listitem").filter({ hasText: "Kvarnby Tryck" });
+  await kvarnby.scrollIntoViewIfNeeded();
+  await expect(kvarnby.getByRole("button", { name: "Enable Kvarnby Tryck" })).toBeInViewport();
+  await fillsThePhone(drawer);
   await expect(drawer.getByRole("button", { name: "Cancel" })).toBeInViewport();
   await drawer.getByRole("button", { name: "Cancel" }).click();
   await expect(drawer).toBeHidden();

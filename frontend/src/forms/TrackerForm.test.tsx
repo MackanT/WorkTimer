@@ -77,6 +77,8 @@ interface Answers {
   add?: (body: Record<string, unknown>) => Response;
   /** POST /api/trackers/test's answer. */
   test?: (body: Record<string, unknown>) => Response;
+  /** The customers a delete answers it was taken off (the tracker's enabled ones unless said). */
+  deleted?: string[];
 }
 
 let calls: Call[] = [];
@@ -98,7 +100,7 @@ function answered(body: Record<string, unknown>, old?: Tracker): Tracker {
   };
 }
 
-function mockApi({ add, test }: Answers = {}) {
+function mockApi({ add, test, deleted: takenOff }: Answers = {}) {
   calls = [];
   const listed = [BOARD, DEMO, JIRA, SPARE];
   vi.stubGlobal(
@@ -118,7 +120,9 @@ function mockApi({ add, test }: Answers = {}) {
       }
       const deleted = path.match(/^\/api\/trackers\/(.+)\/delete$/);
       const old = listed.find((tracker) => tracker.name === deleted?.[1]);
-      if (method === "POST" && old) return json({ name: old.name, customers: old.customers });
+      if (method === "POST" && old) {
+        return json({ name: old.name, customers: takenOff ?? old.customers });
+      }
       const updated = listed.find((tracker) => path === `/api/trackers/${tracker.name}`);
       if (method === "PUT" && updated) return json(answered(body, updated));
       return json({ detail: "Not found" }, 404);
@@ -307,18 +311,18 @@ describe("Add tracker", () => {
     await user.type(form.field("Personal access token"), "secret-pat");
 
     await user.type(form.name(), " Board ");
-    expect(form.drawer).toHaveTextContent("A tracker named Board already exists.");
+    expect(form.drawer).toHaveTextContent("A tracker named Board exists already.");
     expect(form.button("Add")).toBeDisabled();
 
     await user.clear(form.name());
     await user.type(form.name(), "board"); // letter case as typed: another name
-    expect(form.drawer).not.toHaveTextContent("already exists");
+    expect(form.drawer).not.toHaveTextContent("exists already");
     expect(form.button("Add")).toBeEnabled();
   });
 
   it("keeps the form open with the server's refusal", async () => {
     const user = userEvent.setup();
-    mockApi({ add: () => json({ detail: "A tracker named Taken already exists." }, 409) });
+    mockApi({ add: () => json({ detail: "A tracker named Taken exists already." }, 409) });
     const form = await renderForm();
 
     await user.type(form.name(), "Taken");
@@ -327,7 +331,7 @@ describe("Add tracker", () => {
     await user.click(form.button("Add"));
 
     await waitFor(() =>
-      expect(form.drawer).toHaveTextContent("A tracker named Taken already exists."),
+      expect(form.drawer).toHaveTextContent("A tracker named Taken exists already."),
     );
     expect(form.onDone).not.toHaveBeenCalled();
     expect(notifications).toEqual([]);
@@ -573,6 +577,45 @@ describe("Delete", () => {
         intent: "success",
         sticky: false,
       },
+    ]);
+  });
+
+  it("names the disabled customers too, each marked (disabled)", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm({ ...BOARD, disabled_customers: ["Initech"] });
+
+    await user.click(form.button("Delete"));
+
+    expect(form.question()).toHaveTextContent(
+      "Acme, Globex and Initech (disabled) lose their tracker. " +
+        "Their time entries stay as they are.",
+    );
+  });
+
+  it("names a disabled customer alone, marked (disabled)", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderForm({ ...SPARE, disabled_customers: ["Initech"] });
+
+    await user.click(form.button("Delete"));
+
+    expect(form.question()).toHaveTextContent(
+      "Initech (disabled) loses its tracker. Its time entries stay as they are.",
+    );
+  });
+
+  it("notifies who has no tracker now as before, disabled customers unmarked", async () => {
+    const user = userEvent.setup();
+    mockApi({ deleted: ["Acme", "Globex", "Initech"] });
+    const form = await renderForm({ ...BOARD, disabled_customers: ["Initech"] });
+
+    await user.click(form.button("Delete"));
+    await user.click(within(form.question()).getByRole("button", { name: "Delete", hidden: true }));
+
+    await waitFor(() => expect(form.onDone).toHaveBeenCalledOnce());
+    expect(notifications.map((n) => n.text)).toEqual([
+      `Board deleted · Acme, Globex and Initech have no tracker now${RESTARTS}`,
     ]);
   });
 

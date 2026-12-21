@@ -96,6 +96,25 @@ const FROM_LATER: BonusPlan = {
   amounts: [],
 };
 
+/** 12 % from today, on which nothing is tracked yet: nothing re-priced. */
+const FROM_TODAY: BonusPlan = {
+  percent: 12,
+  valid_from: TODAY,
+  before: PERIODS,
+  after: [
+    { valid_from: TODAY, valid_to: null, percent: 12 },
+    { valid_from: RAISED, valid_to: addDays(TODAY, -1), percent: 10 },
+    PERIODS[1],
+  ],
+  entries: 0,
+  first_day: null,
+  last_day: null,
+  amounts: [],
+};
+
+/** The line under the fields for a change from LATER: when it starts, and what before keeps. */
+const STARTS_LATER = `Starts on ${dayText(LATER)}. Time tracked before then keeps 10 %.`;
+
 /** The change on the 60th day removed: 8 % takes its days, 30 entries cheaper. */
 const REMOVED: BonusPlan = {
   percent: 8,
@@ -134,13 +153,14 @@ interface Answers {
   save?: () => Response;
 }
 
-/** The plan the preview mock answers for `body`: RAISE, FROM_LATER, or a refusal. */
+/** The plan the preview mock answers for `body`: RAISE, FROM_LATER, FROM_TODAY or a refusal. */
 function previewOf(body: { percent: number; valid_from: string }): Response {
   if (body.valid_from <= RAISED) {
     return json({ detail: `Pick a date after ${dayText(RAISED)}, when 10 % started.` }, 409);
   }
   if (body.percent === 10) return json({ detail: "Your bonus is 10 % already." }, 409);
   if (body.valid_from === LATER) return json({ ...FROM_LATER, percent: body.percent });
+  if (body.valid_from === TODAY) return json({ ...FROM_TODAY, percent: body.percent });
   return json({ ...RAISE, percent: body.percent, valid_from: body.valid_from });
 }
 
@@ -339,6 +359,62 @@ describe("Change bonus", () => {
     expect(sent("POST", "/api/bonus")).toEqual([]);
   });
 
+  it("says when a change from a later day starts, and the bonus time before then keeps", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const drawer = await renderDrawer();
+    await drawer.rows();
+    await waitFor(() => expect(drawer.button(CHANGE_BONUS)).toBeEnabled());
+    await user.click(drawer.button(CHANGE_BONUS));
+
+    await user.type(drawer.percent(), "12");
+    fireEvent.change(drawer.from(), { target: { value: LATER } });
+
+    await waitFor(async () => expect((await drawer.status()).textContent).toBe(STARTS_LATER));
+    expect(drawer.drawer).not.toHaveTextContent(NOTHING_CHANGES);
+    expect(drawer.button("Save")).toBeEnabled();
+  });
+
+  it("says nothing tracked since then changes for a day up to today with no time on it", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const drawer = await renderDrawer();
+    await drawer.rows();
+    await waitFor(() => expect(drawer.button(CHANGE_BONUS)).toBeEnabled());
+    await user.click(drawer.button(CHANGE_BONUS));
+
+    await user.type(drawer.percent(), "12"); // From is today
+
+    await waitFor(async () => expect((await drawer.status()).textContent).toBe(NOTHING_CHANGES));
+    expect(drawer.drawer).not.toHaveTextContent("Starts on");
+  });
+
+  it("says time before a later first bonus has none", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      bonus: { current: null, periods: [] },
+      preview: (body) =>
+        json({
+          ...FROM_LATER,
+          percent: body.percent,
+          before: [],
+          after: [{ valid_from: LATER, valid_to: null, percent: body.percent }],
+        }),
+    });
+    const drawer = await renderDrawer();
+    await waitFor(() => expect(drawer.button(CHANGE_BONUS)).toBeEnabled());
+    await user.click(drawer.button(CHANGE_BONUS));
+
+    await user.type(drawer.percent(), "12");
+    fireEvent.change(drawer.from(), { target: { value: LATER } });
+
+    await waitFor(async () =>
+      expect((await drawer.status()).textContent).toBe(
+        `Starts on ${dayText(LATER)}. Time tracked before then has no bonus.`,
+      ),
+    );
+  });
+
   it("says the refusal's message, and Save stays off", async () => {
     const user = userEvent.setup();
     mockApi();
@@ -391,7 +467,7 @@ describe("Change bonus", () => {
     await user.click(drawer.button(CHANGE_BONUS));
     await user.type(drawer.percent(), "12");
     fireEvent.change(drawer.from(), { target: { value: LATER } });
-    await waitFor(async () => expect(await drawer.status()).toHaveTextContent(NOTHING_CHANGES));
+    await waitFor(async () => expect(await drawer.status()).toHaveTextContent(STARTS_LATER));
 
     await user.click(drawer.button("Save"));
 
@@ -490,7 +566,7 @@ describe("Change bonus", () => {
     await user.click(drawer.button(CHANGE_BONUS));
     await user.type(drawer.percent(), "12");
     fireEvent.change(drawer.from(), { target: { value: LATER } });
-    await waitFor(async () => expect(await drawer.status()).toHaveTextContent(NOTHING_CHANGES));
+    await waitFor(async () => expect(await drawer.status()).toHaveTextContent(STARTS_LATER));
 
     await user.click(drawer.button("Save"));
 

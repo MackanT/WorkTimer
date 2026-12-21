@@ -17,14 +17,17 @@
  * form's rate is): "Saving re-prices 26 entries (5 Nov 2026 – 18 Dec 2026):
  * +3 050 SEK bonus." with the difference per currency (money is never
  * totalled across currencies), the server's refusal ("Pick a date after
- * 1 Oct 2026, when 10 % started.", "Your bonus is 10 % already.") or "Nothing
- * tracked since then changes.". Save waits for the preview of what is typed
- * and is off while it is refused; a save that re-prices entries asks first in
- * the footer, with today's note about invoiced time. Saving (POST /api/bonus,
- * with a request id) closes New bonus and From, marks the history NEW and
- * CHANGED where the save changed it, says so in a notification ("· N entries
- * re-priced") and loads the cards and the toolbar's button again; the drawer
- * stays open.
+ * 1 Oct 2026, when 10 % started.", "Your bonus is 10 % already."), or, when
+ * nothing is re-priced, "Nothing tracked since then changes.": for a From
+ * after today on the user's calendar the mockup's "Starts on 5 Jan 2027. Time
+ * tracked before then keeps 10 %." in its place, with the bonus of the day
+ * before From (decision 49's fidelity review). Save waits for the preview of
+ * what is typed and is off while it is refused; a save that re-prices entries
+ * asks first in the footer, with today's note about invoiced time. Saving
+ * (POST /api/bonus, with a request id) closes New bonus and From, marks the
+ * history NEW and CHANGED where the save changed it, says so in a
+ * notification ("· N entries re-priced") and loads the cards and the
+ * toolbar's button again; the drawer stays open.
  *
  * Each change after the first has ✕ while no change is being typed: it asks
  * in the footer and then removes the change at once (POST /api/bonus/remove,
@@ -150,9 +153,28 @@ function amountsText(plan: BonusPlan): string {
   );
 }
 
-/** The line under New bonus and From: what saving re-prices. */
-function effectLine(plan: BonusPlan): string {
-  if (!plan.entries) return NOTHING_CHANGES;
+/** "2027-01-05" → "2027-01-04". */
+function dayBefore(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date - 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * A change from a day after today: "Starts on 5 Jan 2027. Time tracked before
+ * then keeps 10 %.", the bonus of the day before it (none without one).
+ */
+function startsText(plan: BonusPlan): string {
+  const before = dayBefore(plan.valid_from);
+  const covering = plan.before.find(
+    (p) => p.valid_from <= before && (p.valid_to === null || before <= p.valid_to),
+  );
+  const kept = covering ? `keeps ${percentText(covering.percent)} %` : "has no bonus";
+  return `Starts on ${dayText(plan.valid_from)}. Time tracked before then ${kept}.`;
+}
+
+/** The line under New bonus and From: what saving re-prices, or when a later change starts. */
+function effectLine(plan: BonusPlan, today: string): string {
+  if (!plan.entries) return today && plan.valid_from > today ? startsText(plan) : NOTHING_CHANGES;
   return `Saving re-prices ${entriesText(plan.entries)} (${spanText(plan)}): ${amountsText(plan)} bonus.`;
 }
 
@@ -705,7 +727,7 @@ export function BonusForm({ onClose }: BonusFormProps) {
                     role="status"
                     className={mergeClasses(styles.line, shown.entries > 0 && styles.repricing)}
                   >
-                    {effectLine(shown)}
+                    {effectLine(shown, today)}
                   </div>
                 )
               )}

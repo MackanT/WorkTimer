@@ -315,13 +315,52 @@ describe("the form drawer", () => {
       return within(drawer).getByRole("textbox", { name, hidden: true });
     }
 
+    /**
+     * The focus is where Fluent's dialog put it, in no field: its first control in
+     * a browser (e2e checks ✕), the drawer itself in jsdom, which has no layout.
+     */
+    function expectOffTheFields(drawer: HTMLElement) {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active).not.toBeNull();
+      expect(drawer.contains(active)).toBe(true);
+      expect(active!.matches("input, textarea, select")).toBe(false);
+    }
+
+    /** A moment for anything that would move the focus (an effect, the observer). */
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
     it("is in the first field when the drawer opens, not on its back arrow or ✕", async () => {
+      stubPhone(false);
       renderFields(false);
       const drawer = await findOverlay("Add project");
 
       await waitFor(() => expect(field(drawer, "Name")).toHaveFocus());
       expect(inside(drawer).button("Back")).not.toHaveFocus();
       expect(inside(drawer).button("Close")).not.toHaveFocus();
+    });
+
+    it("stays in the drawer at phone width, in no field, so the keyboard stays down", async () => {
+      stubPhone(true);
+      renderFields(false);
+      const drawer = await findOverlay("Add project");
+
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+      await settle();
+      expectOffTheFields(drawer);
+      expect(field(drawer, "Name")).not.toHaveFocus();
+    });
+
+    it("stays off the fields at phone width when a first field still disabled is enabled", async () => {
+      stubPhone(true);
+      const { reload } = renderFields(true);
+      const drawer = await findOverlay("Add project");
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
+
+      reload(false);
+
+      expect(field(drawer, "Name")).toBeEnabled();
+      await settle();
+      expectOffTheFields(drawer);
     });
 
     it("goes to a first field still disabled once it is enabled", async () => {
@@ -448,6 +487,28 @@ describe("the form drawer", () => {
         const drawer = await findOverlay("Add customer");
 
         await waitFor(() => expect(name(drawer)).toHaveFocus());
+      });
+
+      it("opening Add customer at phone width focuses no field", async () => {
+        stubPhone(true);
+        stubApi();
+        renderForm(<CustomerForm onClose={() => {}} />);
+        const drawer = await findOverlay("Add customer");
+
+        await waitFor(() => expect(name(drawer)).toBeEnabled());
+        await settle();
+        expectOffTheFields(drawer);
+      });
+
+      it("opening Update customer at phone width focuses no field once the customer has loaded", async () => {
+        stubPhone(true);
+        stubApi();
+        renderForm(<CustomerForm customer={ACME} onClose={() => {}} />);
+        const drawer = await findOverlay("Update customer");
+
+        await waitFor(() => expect(name(drawer)).toHaveValue("Acme"));
+        await settle();
+        expectOffTheFields(drawer);
       });
 
       it("opening Update customer focuses Name once the customer has loaded", async () => {

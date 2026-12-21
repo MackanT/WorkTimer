@@ -45,7 +45,8 @@
  *
  * Adding lists the disabled customers under the form, "Disabled customers"
  * (spec next-ui-build-3, ticket 04; decision 43; from GET /api/customers),
- * each with Enable, which enables it as "Enable X" does: the drawer closes,
+ * each with its colour dot (decision 49, Q22; none without a colour) and
+ * Enable, which enables it as "Enable X" does: the drawer closes,
  * the card is back, and a notification says "<name> enabled again". The list
  * is left out when there are none, when updating, and while the name typed is
  * a disabled customer's (the form offers "Enable X" then).
@@ -53,9 +54,11 @@
  * The TRACKER section opens the Trackers drawer (spec next-ui-build-3,
  * ticket 06; decision 39; C11): "Manage trackers" its list, "Add a tracker"
  * (with no trackers yet) Add tracker. The form hands over what was typed
- * into it (`onOpenTrackers`) and starts from it again when the drawer's back
- * arrow returns (`kept`), with the section open; a tracker added there comes
- * back picked, not yet saved.
+ * into it (`onOpenTrackers`), with the tracker picked in it then, and starts
+ * from it again when the drawer's back arrow returns (`kept`), with the
+ * section open. A tracker added there comes back picked, not yet saved, only
+ * when the form had no tracker picked (decision 49, Q20): otherwise the picked
+ * one stays, with its projects (FormHost).
  */
 import {
   Button,
@@ -177,6 +180,12 @@ export interface CustomerDraft {
   rate?: RateDraft;
   /** Something is changed: closing the form opened from it asks first. */
   dirty: boolean;
+  /**
+   * The tracker picked in the form when it opened another, its own or one
+   * chosen; null for none. A tracker added there is picked only for none
+   * (decision 49, Q20).
+   */
+  tracker: string | null;
 }
 
 /** Which Trackers form the TRACKER section opens: the list, or Add tracker. */
@@ -593,7 +602,8 @@ export function CustomerForm({
   // The TRACKER section's way to the Trackers drawer: what is typed goes with it.
   const openTrackers =
     onOpenTrackers &&
-    ((opening: TrackersOpening) => onOpenTrackers({ edits, rate: draft, dirty }, opening));
+    ((opening: TrackersOpening) =>
+      onOpenTrackers({ edits, rate: draft, dirty, tracker: values.tracker.tracker }, opening));
 
   const done = (saved: SavedCustomer, text: string) => {
     notify(text + (saved.tracker_restarts ? RESTARTS : ""), "success");
@@ -655,7 +665,7 @@ export function CustomerForm({
   const enable = () => {
     if (offer) enableAgain(offer.id);
   };
-  // Adding: the disabled customers, to enable one again.
+  // Adding: the disabled customers, each with its colour, to enable one again.
   const disabled = adding ? (customers.data?.customers ?? []).filter((c) => !c.enabled) : [];
 
   const loadFailure = [me, customers, details, trackers].find(
@@ -712,7 +722,6 @@ export function CustomerForm({
           <Input
             value={values.name}
             placeholder={NAME_PLACEHOLDER}
-            autoFocus
             disabled={frozen || (!adding && own === undefined)}
             onChange={(_, data) => edit({ name: data.value })}
           />
