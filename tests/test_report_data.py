@@ -1,7 +1,8 @@
 """src/report_data.py, the new front end's Reports (spec next-ui-build-4
 D2–D5): the ranges and their comparison ranges on fixed dates, the columns
-by span, and the report worked out from the data layer's typed rows. No
-database: the rows are made here.
+by span, and the report worked out from the data layer's typed rows, the
+tiles adding up to the breakdown (ticket 09). No database: the rows are made
+here.
 """
 
 from datetime import date
@@ -15,6 +16,7 @@ from src.pg_database import (
     ReportCustomerRow,
     ReportDayRow,
     ReportProjectRow,
+    ReportRows,
     ReportWorkItemRow,
 )
 from src.report_data import RangeRefused, bucket_spans, resolve_range, step_for
@@ -256,7 +258,7 @@ PROJECTS = [
     _project(ACME, 11, "Support", 1.5, 1500, 150),
     _project(GLOBEX, 20, "Ops", 2.5, 300, 30),
     _project(HOOLI, 30, "Gone", 5.0, 4000, 400),
-    _project(ACME, 12, "Idle", 0.0, 0, 0),  # an entry without hours: no time
+    _project(ACME, 12, "Idle", 0.0, 0, 0),  # an entry without hours
 ]
 DAYS = [
     ReportDayRow(date(2026, 3, 2), ACME, 1.5),
@@ -270,8 +272,9 @@ def _report(rng=None, projects=PROJECTS, prev=(), counts=ReportCounts(6, 3),
             prev_counts=ReportCounts(0, 0), days=DAYS, items=(), selected=None,
             hours_per_day=8.0, percent=100.0):
     rng = rng or resolve_range("month", WEDNESDAY)
-    return report_data.build_report(rng, CUSTOMERS, list(projects), list(prev), counts,
-                                    prev_counts, days, items, selected, hours_per_day, percent)
+    rows = ReportRows(CUSTOMERS, list(projects), list(prev), counts, prev_counts, list(days),
+                      list(items))
+    return report_data.build_report(rng, rows, selected, hours_per_day, percent)
 
 
 def test_the_customers_are_the_enabled_ones_and_the_disabled_ones_with_time():
@@ -356,7 +359,7 @@ def test_running_timers_amounts_are_rounded_per_project_and_add_up():
     assert report.totals.bonus.values[0].amount == Decimal("200.00")
 
 
-def test_the_breakdown_lists_customers_and_projects_with_time_by_hours():
+def test_the_breakdown_lists_customers_and_projects_with_entries_by_hours():
     report = _report()
 
     assert [(c.name, c.currency, c.hours, c.amount, [(p.name, p.hours, p.amount)
@@ -364,9 +367,57 @@ def test_the_breakdown_lists_customers_and_projects_with_time_by_hours():
             for c in report.breakdown] == [
         ("Hooli", "SEK", 5.0, Decimal("4000.00"), [("Gone", 5.0, Decimal("4000.00"))]),
         ("Acme", "SEK", 4.5, Decimal("4500.00"), [("Build", 3.0, Decimal("3000.00")),
-                                                  ("Support", 1.5, Decimal("1500.00"))]),
+                                                  ("Support", 1.5, Decimal("1500.00")),
+                                                  ("Idle", 0.0, Decimal("0.00"))]),
         ("Globex", "EUR", 2.5, Decimal("300.00"), [("Ops", 2.5, Decimal("300.00"))]),
     ]
+
+
+def _breakdown_sums(report) -> tuple[float, dict[str, Decimal]]:
+    """The breakdown's hours, and its amounts per currency."""
+    amounts: dict[str, Decimal] = {}
+    for customer in report.breakdown:
+        amounts[customer.currency] = amounts.get(customer.currency, Decimal(0)) + customer.amount
+    return sum(c.hours for c in report.breakdown), amounts
+
+
+def _tiles(report) -> tuple[float, dict[str, Decimal]]:
+    """The Hours tile, and the Amount tile per currency."""
+    return (report.totals.hours.value,
+            {a.currency: a.amount for a in report.totals.amounts.values})
+
+
+@pytest.mark.parametrize("row", [
+    _project(ACME, 12, "Idle", 0.0, "125.50", "12.55"),          # a zero-hour row with a cost
+    _project(GLOBEX, 21, "Ahead", -0.0125, "-1.50", "-0.15"),    # a timer started 45 s ahead
+], ids=["zero hours with a cost", "a timer started ahead"])
+def test_a_row_with_hours_at_or_below_zero_counts_in_the_tiles_and_the_breakdown(row):
+    """Every project row counts in both (the rule totals and breakdown
+    share): the Amount tile is the breakdown's sum per currency, and the
+    Hours tile its hours."""
+    report = _report(projects=PROJECTS[:4] + [row])
+
+    hours, amounts = _breakdown_sums(report)
+    tile_hours, tile_amounts = _tiles(report)
+    assert tile_amounts == amounts
+    assert tile_hours == pytest.approx(hours)
+    [listed] = [p for c in report.breakdown for p in c.projects if p.id == row.project_id]
+    assert (listed.hours, listed.amount) == (row.hours, row.amount)
+    assert tile_amounts[row.currency] == sum(
+        (p.amount for p in PROJECTS[:4] + [row] if p.currency == row.currency), Decimal(0))
+    bonus = {a.currency: a.amount for a in report.totals.bonus.values}
+    assert bonus[row.currency] == sum(
+        (p.bonus for p in PROJECTS[:4] + [row] if p.currency == row.currency), Decimal(0))
+
+
+def test_a_customer_whose_only_row_has_no_hours_is_listed_and_counted():
+    report = _report(projects=[_project(GLOBEX, 21, "Ahead", -0.01, "-1.20", "-0.12"),
+                               _project(ACME, 10, "Build", 3.0, 3000, 300)])
+
+    assert [(c.name, c.hours, c.amount) for c in report.breakdown] == [
+        ("Acme", 3.0, Decimal("3000.00")), ("Globex", -0.01, Decimal("-1.20"))]
+    assert _tiles(report) == (pytest.approx(2.99), {"EUR": Decimal("-1.20"),
+                                                    "SEK": Decimal("3000.00")})
 
 
 def test_breakdown_ties_go_by_name_then_id():

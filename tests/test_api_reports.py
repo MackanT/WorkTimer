@@ -4,6 +4,8 @@ the figures counted as NiceGUI's Reports counts them (report_totals and
 report_amounts agree while no timer runs), a customer filter by key (none =
 all), a disabled customer's time counted, a running timer priced at its own
 rate, the target from the time settings, and each user's own data only.
+Ticket 09: one report read at one moment (one transaction), the tiles adding
+up to the breakdown, and a customer id outside 1 to 2^31 - 1 refused.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, a
@@ -28,8 +30,10 @@ from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth, clock, report_data
 from src import globals as wt_globals
 from src.api import deps
+from src.api.models import MAX_CUSTOMER_KEY
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
+from src.pg_database import PgDatabase
 
 INSTANT = datetime(2026, 3, 11, 11, 30, tzinfo=timezone.utc)  # a Wednesday
 
@@ -428,6 +432,139 @@ def test_a_running_timer_counts_its_hours_amount_at_its_rate_and_bonus(monkeypat
     assert started["hours"][str(acme)] == pytest.approx(1.0, abs=0.05)
 
 
+# ── One moment, and tiles that add up to the breakdown (ticket 09) ─────────
+
+
+def _breakdown_amounts(report) -> dict:
+    """The breakdown's amounts summed per currency."""
+    sums: dict[str, float] = {}
+    for customer in report["breakdown"]:
+        sums[customer["currency"]] = sums.get(customer["currency"], 0.0) + customer["amount"]
+    return sums
+
+
+def _day_hours(report) -> float:
+    return sum(sum(day["hours"].values()) for day in report["days"])
+
+
+def _running_and_finished(db) -> tuple[int, int, str, str]:
+    """Acme's Build running for an hour, beside a finished hour of Beta's
+    Ops the day before; (acme, build, the day before, today) on the user's
+    calendar."""
+    db.insert_bonus("2025-01-01", 10)
+    db.insert_customer("Acme", "2025-01-01", 1000)
+    db.insert_project("Acme", "Build")
+    db.insert_customer("Beta", "2025-01-01", 500, currency="EUR")
+    db.insert_project("Beta", "Ops")
+    acme, build = _ids(db, "Acme", "Build")
+    beta, ops = _ids(db, "Beta", "Ops")
+    an_hour_ago = clock.now_local(ZoneInfo(clock.DEFAULT_ZONE)) - timedelta(hours=1)
+    day_before = (an_hour_ago - timedelta(days=1)).date()
+    db.insert_manual_time_row(beta, ops, f"{day_before} 09:00", f"{day_before} 10:00")
+    db.insert_timer_start_row(acme, build, an_hour_ago.strftime("%Y-%m-%d %H:%M:%S"))
+    today = clock.today_local(ZoneInfo(clock.DEFAULT_ZONE))
+    return acme, build, day_before.isoformat(), today.isoformat()
+
+
+@pytest.mark.postgres
+def test_a_running_timer_counts_the_same_hours_in_the_tiles_the_days_and_the_breakdown(
+        monkeypatch, app_db, tmp_path):
+    """Every part is read in one transaction, so Postgres' now() is one
+    moment: the running timer's hours so far are the same in the Hours
+    tile, the days, the columns and the breakdown, to far below a
+    millisecond (separate reads would differ by the time between them)."""
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    acme, _, day_before, today = _running_and_finished(db)
+
+    report = _get(client, period="custom", start=day_before, end=today).json()
+
+    tile = report["totals"]["hours"]["value"]
+    assert tile == pytest.approx(2.0, abs=0.05)                         # the timer runs
+    assert _day_hours(report) == pytest.approx(tile, abs=1e-9)
+    assert sum(sum(b["hours"].values()) for b in report["over_time"]["buckets"]) == (
+        pytest.approx(tile, abs=1e-9))
+    assert sum(c["hours"] for c in report["breakdown"]) == pytest.approx(tile, abs=1e-9)
+    running = next(c for c in report["breakdown"] if c["id"] == acme)
+    started = [d["hours"][str(acme)] for d in report["days"] if str(acme) in d["hours"]]
+    assert sum(started) == pytest.approx(running["hours"], abs=1e-9)
+
+
+@pytest.mark.postgres
+def test_an_entry_stopped_while_the_report_reads_counts_one_way_everywhere(
+        monkeypatch, app_db, tmp_path):
+    """A stop committed between the report's reads changes none of them: the
+    transaction reads one snapshot, so the timer runs in every part (read
+    committed would show the days the stopped entry and the projects the
+    running one)."""
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    acme, build, day_before, today = _running_and_finished(db)
+    read_projects = PgDatabase._report_projects
+    stops = []
+
+    def projects_then_a_stop(self, conn, keys):
+        rows = read_projects(self, conn, keys)
+        if not stops:  # after the range's projects, before its days
+            stops.append(db.stop_timer(build))  # its own transaction, committed
+        return rows
+
+    monkeypatch.setattr(PgDatabase, "_report_projects", projects_then_a_stop)
+
+    report = _get(client, period="custom", start=day_before, end=today).json()
+
+    assert stops and db.get_running_timer_rows() == []              # stopped mid-request
+    running = next(c for c in report["breakdown"] if c["id"] == acme)
+    started = [d["hours"][str(acme)] for d in report["days"] if str(acme) in d["hours"]]
+    assert sum(started) == pytest.approx(running["hours"], abs=1e-9)
+    assert _day_hours(report) == pytest.approx(report["totals"]["hours"]["value"], abs=1e-9)
+    assert report["totals"]["entries"]["value"] == 2
+
+
+@pytest.mark.postgres
+def test_a_zero_hour_row_with_a_cost_and_a_timer_started_ahead_add_up(monkeypatch, app_db,
+                                                                       tmp_path):
+    """Every project row counts in the tiles and the breakdown alike: a
+    finished entry of zero hours that carries a cost, and a timer started
+    ahead of now (within the 2-minute limit), whose hours and amount so far
+    are below zero. The Amount tile is the breakdown's sum per currency."""
+    import psycopg
+
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    db.insert_customer("Acme", "2025-01-01", 1000)
+    db.insert_project("Acme", "Build")
+    db.insert_project("Acme", "Instant")
+    db.insert_customer("Beta", "2025-01-01", 600, currency="EUR")
+    db.insert_project("Beta", "Ahead")
+    acme, build = _ids(db, "Acme", "Build")
+    _, instant = _ids(db, "Acme", "Instant")
+    beta, ahead = _ids(db, "Beta", "Ahead")
+    now = clock.now_local(ZoneInfo(clock.DEFAULT_ZONE))
+    yesterday = (now - timedelta(days=1)).date()
+    db.insert_manual_time_row(acme, build, f"{yesterday} 09:00", f"{yesterday} 11:00")
+    db.insert_manual_time_row(acme, instant, f"{yesterday} 12:00", f"{yesterday} 12:01")
+    with psycopg.connect(app_db) as admin:  # its hours round to none, its cost stays
+        admin.execute("update time_entries set duration_hours = 0, cost = 12.50 "
+                      "where fk_project = %s", (instant,))
+    start = min(now + timedelta(seconds=60), now.replace(hour=23, minute=59, second=59))
+    db.insert_timer_start_row(beta, ahead, start.strftime("%Y-%m-%d %H:%M:%S"))
+
+    report = _get(client, period="custom", start=yesterday.isoformat(),
+                  end=now.date().isoformat()).json()
+
+    amounts = _money(report["totals"]["amounts"]["values"])
+    assert amounts == pytest.approx(_breakdown_amounts(report))
+    assert amounts["SEK"] == pytest.approx(2000 + 12.5)
+    assert amounts["EUR"] < 0                                            # not started yet
+    assert report["totals"]["hours"]["value"] == pytest.approx(
+        sum(c["hours"] for c in report["breakdown"]), abs=1e-9)
+    projects = {p["id"]: p for c in report["breakdown"] for p in c["projects"]}
+    assert (projects[instant]["hours"], projects[instant]["amount"]) == (0.0, 12.5)
+    assert -0.04 < projects[ahead]["hours"] < 0
+    assert _day_hours(report) == pytest.approx(report["totals"]["hours"]["value"], abs=1e-9)
+
+
 # ── Each user's own data ────────────────────────────────────────────────────
 
 
@@ -499,6 +636,25 @@ def test_a_range_it_cannot_make_is_refused(monkeypatch, app_db, frozen, params, 
 
     assert response.status_code == 422
     assert response.json() == {"detail": detail}
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("customer_id, status", [
+    (0, 422), (-1, 422), (1, 200), (MAX_CUSTOMER_KEY, 200),   # 2^31 - 1: Postgres' largest
+    (MAX_CUSTOMER_KEY + 1, 422), (2**63, 422),                 # past it: refused, never a 500
+])
+def test_a_customer_id_is_from_1_to_the_largest_postgres_integer(monkeypatch, app_db, frozen,
+                                                                 customer_id, status):
+    client = _client(monkeypatch)
+
+    response = _get(client, customer_id=[1, customer_id])
+
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["breakdown"] == []  # no such customer: nothing counts
+    else:
+        [error] = response.json()["detail"]
+        assert error["loc"] == ["query", "customer_id", 1]
 
 
 @pytest.mark.postgres

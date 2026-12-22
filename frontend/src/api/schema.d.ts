@@ -2020,7 +2020,9 @@ export interface components {
         };
         /**
          * ReportBreakdownCustomer
-         * @description A customer with time in the range, and its projects with time.
+         * @description A customer with entries in the range, and its projects with entries:
+         *     every one the tiles count, hours of 0 or below too (a timer started
+         *     ahead of now), so the tiles add up to the breakdown.
          */
         ReportBreakdownCustomer: {
             /**
@@ -4442,7 +4444,7 @@ export interface operations {
                 start?: string | null;
                 /** @description Custom: the range's last day, YYYY-MM-DD; not after today */
                 end?: string | null;
-                /** @description A customer to show, repeated for more; none means all */
+                /** @description A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all */
                 customer_id?: number[] | null;
             };
             header?: never;
@@ -4469,7 +4471,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description An offset above 0, a custom range without both dates, a start after its end, or an end after today */
+            /** @description An offset above 0, a custom range without both dates, a start after its end, an end after today, or a customer id outside 1 to 2^31 - 1 */
             422: {
                 headers: {
                     [name: string]: unknown;

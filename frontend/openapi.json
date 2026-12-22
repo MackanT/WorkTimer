@@ -1834,7 +1834,7 @@
         "type": "object"
       },
       "ReportBreakdownCustomer": {
-        "description": "A customer with time in the range, and its projects with time.",
+        "description": "A customer with entries in the range, and its projects with entries:\nevery one the tiles count, hours of 0 or below too (a timer started\nahead of now), so the tiles add up to the breakdown.",
         "properties": {
           "amount": {
             "description": "Its projects' amounts summed, to 2 decimals",
@@ -5466,7 +5466,7 @@
             }
           },
           {
-            "description": "A customer to show, repeated for more; none means all",
+            "description": "A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all",
             "in": "query",
             "name": "customer_id",
             "required": false,
@@ -5474,6 +5474,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
                     "type": "integer"
                   },
                   "type": "array"
@@ -5482,7 +5484,7 @@
                   "type": "null"
                 }
               ],
-              "description": "A customer to show, repeated for more; none means all",
+              "description": "A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all",
               "title": "Customer Id"
             }
           }
@@ -5509,7 +5511,7 @@
             "description": "Not signed in"
           },
           "422": {
-            "description": "An offset above 0, a custom range without both dates, a start after its end, or an end after today"
+            "description": "An offset above 0, a custom range without both dates, a start after its end, an end after today, or a customer id outside 1 to 2^31 - 1"
           }
         },
         "summary": "Reports",

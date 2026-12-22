@@ -453,6 +453,27 @@ class ReportWorkItemRow:
     hours: float
 
 
+@dataclass(frozen=True)
+class ReportRows:
+    """Everything one report reads (spec next-ui-build-4 D2, D3), all of it
+    in one transaction (PgDatabase.report_rows): Postgres' now() is that
+    transaction's start, so a running timer counts the same hours in every
+    part."""
+
+    customers: list[ReportCustomerRow]
+    """Every customer, enabled or not, by name."""
+    projects: list[ReportProjectRow]
+    """The range's project rows."""
+    prev_projects: list[ReportProjectRow]
+    """The comparison range's."""
+    counts: ReportCounts
+    prev_counts: ReportCounts
+    days: list[ReportDayRow]
+    """The range's hours per day and customer."""
+    work_items: list[ReportWorkItemRow]
+    """The range's top 10 work items."""
+
+
 class TimerConflict(ValueError):
     """start_timer or stop_timer refused: start_timer when the project has a
     running timer or it (or its customer) is disabled, stop_timer when no
@@ -3355,6 +3376,13 @@ class PgDatabase:
     # own rate (wage_snapshot); the bonus the completed entries' user_bonus
     # plus those hours × the rate × its bonus_pct_snapshot, the way a stop
     # prices it. NiceGUI's report_* methods above stay as they are.
+    #
+    # report_rows reads a report's every part in one transaction: now() is
+    # the transaction's start, so a running timer counts the same hours in
+    # the project rows, the days and the work items. The transaction is
+    # repeatable read, so its statements share one snapshot too: an entry
+    # stopped meanwhile is counted one way in all of them (read committed
+    # would show each statement the stops committed before it).
 
     _REPORT_ENTRIES = """
         from time_entries te
@@ -3377,86 +3405,103 @@ class PgDatabase:
         return {"first": _date_key(start), "last": _date_key(end),
                 "customers": sorted({int(c) for c in customer_ids}) if customer_ids else None}
 
-    def report_customers(self) -> list[ReportCustomerRow]:
+    def report_rows(self, start: date, end: date, prev_start: date, prev_end: date,
+                    customer_ids=None) -> ReportRows:
+        """Everything the report for `start` to `end`, compared with
+        `prev_start` to `prev_end`, reads for the customers `customer_ids`
+        (none: all), in one transaction: every customer, each range's project
+        rows and counts, and the range's hours per day and top work items.
+        Repeatable read and read only: every statement sees the same moment
+        (now()) and the same rows, and none can fail on a concurrent write."""
+        keys = self._report_keys(start, end, customer_ids)
+        prev_keys = self._report_keys(prev_start, prev_end, customer_ids)
+        with self._tx() as conn:
+            # Before the first query (Pools.transaction has only run SETs).
+            conn.execute("set transaction isolation level repeatable read, read only")
+            return ReportRows(
+                customers=self._report_customers(conn),
+                projects=self._report_projects(conn, keys),
+                prev_projects=self._report_projects(conn, prev_keys),
+                counts=self._report_counts(conn, keys),
+                prev_counts=self._report_counts(conn, prev_keys),
+                days=self._report_day_hours(conn, keys),
+                work_items=self._report_work_items(conn, keys),
+            )
+
+    @staticmethod
+    def _report_customers(conn) -> list[ReportCustomerRow]:
         """Every customer, enabled or not, by name: Reports offers the
         enabled ones and counts a disabled one's time."""
-        with self._tx() as conn:
-            rows = conn.execute(
-                "select c.key_customer, c.customer_name, c.color, c.currency, "
-                "c.expected_work_pct, c.is_enabled from customers c "
-                'order by c.customer_name collate "C", c.key_customer').fetchall()
+        rows = conn.execute(
+            "select c.key_customer, c.customer_name, c.color, c.currency, "
+            "c.expected_work_pct, c.is_enabled from customers c "
+            'order by c.customer_name collate "C", c.key_customer').fetchall()
         return [ReportCustomerRow(int(key), name, color, currency,
                                   None if pct is None else float(pct), bool(enabled))
                 for key, name, color, currency, pct, enabled in rows]
 
-    def report_projects(self, start: date, end: date,
-                        customer_ids=None) -> list[ReportProjectRow]:
-        """Each project with entries from `start` to `end` (the local days
-        they start on) of the customers `customer_ids` (none: all): its
-        hours, amount and bonus. Disabled customers and projects count."""
-        with self._tx() as conn:
-            rows = conn.execute(
-                f"""
-                select c.key_customer, c.customer_name, c.currency,
-                       p.key_project, p.project_name,
-                       coalesce(sum({self._REPORT_HOURS}), 0),
-                       coalesce(sum({self._REPORT_AMOUNT}), 0),
-                       coalesce(sum({self._REPORT_BONUS}), 0)
-                {self._REPORT_ENTRIES}
-                group by c.key_customer, p.key_project
-                order by c.key_customer, p.key_project
-                """,
-                self._report_keys(start, end, customer_ids)).fetchall()
+    def _report_projects(self, conn, keys: dict) -> list[ReportProjectRow]:
+        """Each project with entries in the range of `keys` (the local days
+        they start on) of its customers: its hours, amount and bonus.
+        Disabled customers and projects count."""
+        rows = conn.execute(
+            f"""
+            select c.key_customer, c.customer_name, c.currency,
+                   p.key_project, p.project_name,
+                   coalesce(sum({self._REPORT_HOURS}), 0),
+                   coalesce(sum({self._REPORT_AMOUNT}), 0),
+                   coalesce(sum({self._REPORT_BONUS}), 0)
+            {self._REPORT_ENTRIES}
+            group by c.key_customer, p.key_project
+            order by c.key_customer, p.key_project
+            """,
+            keys).fetchall()
         return [ReportProjectRow(int(customer), name, currency, int(project), project_name,
                                  float(hours), Decimal(amount), Decimal(bonus))
                 for customer, name, currency, project, project_name, hours, amount, bonus
                 in rows]
 
-    def report_day_hours(self, start: date, end: date, customer_ids=None) -> list[ReportDayRow]:
-        """Hours per day and customer from `start` to `end`, oldest first:
+    def _report_day_hours(self, conn, keys: dict) -> list[ReportDayRow]:
+        """Hours per day and customer in the range of `keys`, oldest first:
         only the days and customers with entries."""
-        with self._tx() as conn:
-            rows = conn.execute(
-                f"""
-                select te.fk_date, c.key_customer, sum({self._REPORT_HOURS})
-                {self._REPORT_ENTRIES}
-                group by te.fk_date, c.key_customer
-                order by te.fk_date, c.key_customer
-                """,
-                self._report_keys(start, end, customer_ids)).fetchall()
+        rows = conn.execute(
+            f"""
+            select te.fk_date, c.key_customer, sum({self._REPORT_HOURS})
+            {self._REPORT_ENTRIES}
+            group by te.fk_date, c.key_customer
+            order by te.fk_date, c.key_customer
+            """,
+            keys).fetchall()
         return [ReportDayRow(_day(key), int(customer), float(hours))
                 for key, customer, hours in rows]
 
-    def report_counts(self, start: date, end: date, customer_ids=None) -> ReportCounts:
-        """The entries from `start` to `end`, and the days they start on."""
-        with self._tx() as conn:
-            entries, days = conn.execute(
-                f"select count(*), count(distinct te.fk_date) {self._REPORT_ENTRIES}",
-                self._report_keys(start, end, customer_ids)).fetchone()
+    def _report_counts(self, conn, keys: dict) -> ReportCounts:
+        """The entries in the range of `keys`, and the days they start on."""
+        entries, days = conn.execute(
+            f"select count(*), count(distinct te.fk_date) {self._REPORT_ENTRIES}",
+            keys).fetchone()
         return ReportCounts(int(entries), int(days))
 
-    def report_work_items(self, start: date, end: date,
-                          customer_ids=None) -> list[ReportWorkItemRow]:
-        """The top 10 work items by hours from `start` to `end`, one per
+    def _report_work_items(self, conn, keys: dict) -> list[ReportWorkItemRow]:
+        """The top 10 work items by hours in the range of `keys`, one per
         work item and customer, labelled from the work_items cache. Untagged
         time is left out, and so is a work item without hours."""
-        with self._tx() as conn:
-            rows = conn.execute(
-                f"""
-                select t.bk_work_item, t.key_customer, {_work_item_label("t.bk_work_item")}, t.h
-                from (
-                    select te.bk_work_item, c.key_customer, sum({self._REPORT_HOURS}) as h
-                    {self._REPORT_ENTRIES} and te.bk_work_item is not null
-                    group by te.bk_work_item, c.key_customer
-                    having sum({self._REPORT_HOURS}) > 0
-                    order by h desc, te.bk_work_item, c.key_customer
-                    limit 10
-                ) t
-                left join work_items w on w.fk_customer = t.key_customer
-                                      and w.bk_work_item = t.bk_work_item
-                order by t.h desc, t.bk_work_item, t.key_customer
-                """,
-                self._report_keys(start, end, customer_ids)).fetchall()
+        rows = conn.execute(
+            f"""
+            select t.bk_work_item, t.key_customer, {_work_item_label("t.bk_work_item")}, t.h
+            from (
+                select te.bk_work_item, c.key_customer, sum({self._REPORT_HOURS}) as h
+                {self._REPORT_ENTRIES} and te.bk_work_item is not null
+                group by te.bk_work_item, c.key_customer
+                having sum({self._REPORT_HOURS}) > 0
+                order by h desc, te.bk_work_item, c.key_customer
+                limit 10
+            ) t
+            left join work_items w on w.fk_customer = t.key_customer
+                                  and w.bk_work_item = t.bk_work_item
+            order by t.h desc, t.bk_work_item, t.key_customer
+            """,
+            keys).fetchall()
         return [ReportWorkItemRow(int(item), int(customer), label, float(hours))
                 for item, customer, label, hours in rows]
 

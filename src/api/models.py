@@ -994,6 +994,13 @@ ReportPeriod = Literal["day", "week", "month", "year", "custom"]
 ReportStep = Literal["day", "week", "month"]
 """What one column of Hours over time spans (D5)."""
 
+MAX_CUSTOMER_KEY = 2**31 - 1
+"""A customer's key is a Postgres integer."""
+
+CustomerKey = Annotated[int, Field(gt=0, le=MAX_CUSTOMER_KEY)]
+"""A customer's key, as ProjectKey: 1 to 2^31 - 1, so a key past Postgres'
+integer range is a 422, never the database's error."""
+
 
 class ReportLabel(BaseModel):
     """What the page names the range by."""
@@ -1121,7 +1128,9 @@ class ReportProject(BaseModel):
 
 
 class ReportBreakdownCustomer(BaseModel):
-    """A customer with time in the range, and its projects with time."""
+    """A customer with entries in the range, and its projects with entries:
+    every one the tiles count, hours of 0 or below too (a timer started
+    ahead of now), so the tiles add up to the breakdown."""
 
     id: int = Field(description="The customer's key")
     name: str

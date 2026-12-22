@@ -3,11 +3,11 @@ for one range and choice of customers.
 
 There is no UI and no FastAPI here, as in src/exports.py: GET /api/reports
 (src/api/routes_reports.py) turns the request into a range with
-``resolve_range``, asks the data layer for its typed rows (PgDatabase's
-report_customers, report_projects, report_counts, report_day_hours and
-report_work_items) and hands them to ``build_report``, whose answer it maps
-to its models. Calendar time is the caller's: it passes today on the user's
-calendar (clock.today_local in their zone).
+``resolve_range``, asks the data layer for its typed rows in one call
+(PgDatabase.report_rows, one transaction, so every part counts a running
+timer at the same moment) and hands them to ``build_report``, whose answer
+it maps to its models. Calendar time is the caller's: it passes today on the
+user's calendar (clock.today_local in their zone).
 
 The range (D2). Day, Week, Month and Year are the user's calendar's, Week
 Monday to Sunday; ``offset`` 0 is the current one, -1 the one before. The
@@ -22,9 +22,11 @@ The figures (D3) are the data layer's: an entry counts on the local day it
 starts, a running timer up to now, soft-deleted entries never, disabled
 customers' and projects' time does. Money is per currency, never summed
 across currencies, each project's rounded once to öre, so the projects add up
-to their customer and the customers to the tiles. A delta is the percent
-change against the comparison range, null without a baseline; an amount's or
-the bonus's is null too unless both ranges together have one currency.
+to their customer and the customers to the tiles. The tiles and the
+breakdown count the same project rows: every one, hours ≤ 0 too (see
+``breakdown``). A delta is the percent change against the comparison range,
+null without a baseline; an amount's or the bonus's is null too unless both
+ranges together have one currency.
 
 The target (D4) is hours per day × the range's workdays (Monday to Friday) ×
 a percent: the selected customers' expected work % summed, all enabled
@@ -51,7 +53,7 @@ if TYPE_CHECKING:
         ReportCustomerRow,
         ReportDayRow,
         ReportProjectRow,
-        ReportWorkItemRow,
+        ReportRows,
     )
 
 Period = Literal["day", "week", "month", "year", "custom"]
@@ -376,7 +378,8 @@ def cents(value) -> Decimal:
 
 
 def _per_currency(rows: list[ReportProjectRow], part: str) -> dict[str, Decimal]:
-    """{currency: the rows' `part` (amount or bonus)}, each row rounded first."""
+    """{currency: the rows' `part` (amount or bonus)}, each row rounded first,
+    as the breakdown rounds each project: every row, hours ≤ 0 too."""
     sums: dict[str, Decimal] = {}
     for row in rows:
         sums[row.currency] = sums.get(row.currency, Decimal(0)) + cents(getattr(row, part))
@@ -396,7 +399,9 @@ def _money(rows: list[ReportProjectRow], prev_rows: list[ReportProjectRow], part
 
 def totals(rows: list[ReportProjectRow], prev_rows: list[ReportProjectRow],
            counts: ReportCounts, prev_counts: ReportCounts) -> Totals:
-    """The tiles' figures, each with its delta against the comparison range."""
+    """The tiles' figures, each with its delta against the comparison range.
+    Hours, amounts and bonus count every project row, the ones with hours
+    ≤ 0 too, as ``breakdown`` lists them: the tiles add up to the breakdown."""
     hours = sum(row.hours for row in rows)
     prev_hours = sum(row.hours for row in prev_rows)
     return Totals(
@@ -458,13 +463,19 @@ def _by_hours(item) -> tuple:
 
 
 def breakdown(rows: Iterable[ReportProjectRow]) -> tuple[BreakdownCustomer, ...]:
-    """Every customer with time and its projects with time, most hours
-    first: hours and amount (in the customer's currency, each project's
-    rounded to öre, the customer's their sum)."""
+    """Every customer with entries in the range and its projects with
+    entries, most hours first: hours and amount (in the customer's currency,
+    each project's rounded to öre, the customer's their sum)."""
+    # The rule the tiles share (totals): every project row counts, here and
+    # there alike, the ones with hours ≤ 0 too. A zero-hour row can carry a
+    # cost, and a running timer started ahead of now (up to clock.AHEAD_LIMIT)
+    # has negative hours and amount until its start. Left out of one and
+    # counted in the other, the tiles would not add up to the table; counted
+    # in both, the tiles stay NiceGUI's (report_totals and report_amounts sum
+    # every entry) and equal to the days' hours.
     grouped: dict[int, list[ReportProjectRow]] = defaultdict(list)
     for row in rows:
-        if row.hours > 0:
-            grouped[row.customer_id].append(row)
+        grouped[row.customer_id].append(row)
     customers = []
     for customer_id, projects in grouped.items():
         listed = sorted((Project(p.project_id, p.project_name, p.hours, cents(p.amount))
@@ -496,27 +507,22 @@ def report_customers(rows: Iterable[ReportCustomerRow],
     return tuple(customers)
 
 
-def build_report(rng: Range, customer_rows: Iterable[ReportCustomerRow],
-                 projects: list[ReportProjectRow], prev_projects: list[ReportProjectRow],
-                 counts: ReportCounts, prev_counts: ReportCounts,
-                 day_rows: Iterable[ReportDayRow], work_items: Iterable[ReportWorkItemRow],
-                 selected: Iterable[int] | None, hours_per_day: float,
-                 target_percent: float) -> Report:
-    """The report (D2) for `rng` from the data layer's rows of the range
-    (`projects`, `counts`, `day_rows`, `work_items`) and of its comparison
-    range (`prev_projects`, `prev_counts`), all for the customers
-    `selected` (None or empty: all). `hours_per_day` and `target_percent`
-    are the user's time settings."""
-    customers = report_customers(customer_rows, projects)
-    day_list = days(rng, day_rows)
+def build_report(rng: Range, rows: ReportRows, selected: Iterable[int] | None,
+                 hours_per_day: float, target_percent: float) -> Report:
+    """The report (D2) for `rng` from the data layer's rows (report_rows: the
+    range's and its comparison range's, read at one moment), all for the
+    customers `selected` (None or empty: all). `hours_per_day` and
+    `target_percent` are the user's time settings."""
+    customers = report_customers(rows.customers, rows.projects)
+    day_list = days(rng, rows.days)
     return Report(
         range=rng,
         customers=customers,
-        totals=totals(projects, prev_projects, counts, prev_counts),
+        totals=totals(rows.projects, rows.prev_projects, rows.counts, rows.prev_counts),
         target=target(rng, customers, selected, hours_per_day, target_percent),
         days=day_list,
         over_time=over_time(rng, day_list),
-        breakdown=breakdown(projects),
+        breakdown=breakdown(rows.projects),
         work_items=tuple(WorkItem(w.work_item_id, w.label, w.customer_id, w.hours)
-                         for w in work_items),
+                         for w in rows.work_items),
     )
