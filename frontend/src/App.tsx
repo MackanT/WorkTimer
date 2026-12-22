@@ -23,6 +23,9 @@ const BASENAME = "/next";
 // Each page is its own chunk, loaded when it is first shown: the shell comes
 // up at once, and no chunk of the build grows past Vite's warning size.
 const TimePage = lazy(() => import("./pages/TimePage").then((m) => ({ default: m.TimePage })));
+const ReportsPage = lazy(() =>
+  import("./pages/ReportsPage").then((m) => ({ default: m.ReportsPage })),
+);
 
 const useStyles = makeStyles({
   // The window's height: the shell scrolls its page, not the window. On a div
@@ -57,6 +60,7 @@ export default function App() {
                 <Routes>
                   <Route index element={<Navigate to="/time" replace />} />
                   <Route path="time" element={<TimePage />} />
+                  <Route path="reports" element={<ReportsPage />} />
                   <Route path="*" element={<Text>This page does not exist.</Text>} />
                 </Routes>
               </Suspense>

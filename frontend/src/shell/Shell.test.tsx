@@ -195,7 +195,7 @@ describe("the rail", () => {
     expect(within(rail()).getByText("Settings")).toBeInTheDocument();
   });
 
-  it("goes to /next/time in place, and to every other page with a page load", async () => {
+  it("goes to the new pages in place, and to every other page with a page load", async () => {
     renderAt("/next/nowhere");
     const time = within(rail()).getByRole("link", { name: "Time Tracker" });
     expect(time).not.toHaveAttribute("aria-current");
@@ -208,9 +208,17 @@ describe("the rail", () => {
     expect(window.location.pathname).toBe("/next/time");
     expect(time).toHaveAttribute("aria-current", "page"); // the amber bar
 
+    // Reports is the new page too (spec next-ui-build-4, D10).
+    const reports = within(rail()).getByRole("link", { name: "Reports" });
+    expect(reports).toHaveAttribute("href", "/next/reports");
+    expect(clickLoadsPage(reports)).toBe(false);
+    expect(await screen.findByRole("heading", { level: 1, name: "Reports" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/next/reports");
+    expect(reports).toHaveAttribute("aria-current", "page");
+    expect(time).not.toHaveAttribute("aria-current");
+
     const pages = [
       ["Board", "/board"],
-      ["Reports", "/reports"],
       ["Query Editor", "/query_editor"],
       ["Notepad", "/notepad"],
       ["Log", "/log"],
@@ -223,7 +231,7 @@ describe("the rail", () => {
       expect(link).not.toHaveAttribute("aria-current");
       expect(clickLoadsPage(link)).toBe(true);
     }
-    expect(window.location.pathname).toBe("/next/time");
+    expect(window.location.pathname).toBe("/next/reports");
   });
 });
 

@@ -285,7 +285,12 @@ def test_the_new_shells_nav_has_config_uis_entries_but_data_input_in_its_order()
 
     assert entries == [(key, row["label"]) for key, row in navigation.items()
                        if key != "data_input"]
-    # Every page but the Time Tracker (/next/time) is NiceGUI's, at its path.
+    # The pages that have moved are the new app's routes, at their NiceGUI
+    # path under /next (spec next-ui-build-4 D10); every other page is
+    # NiceGUI's, at its path.
+    moved = ("home", "reports")
+    routes = re.findall(r'route\("([^"]+)"\)', _nav_ts())
+    assert routes == ["/time", "/reports"] == [navigation[key]["path"] for key in moved]
     pages = re.findall(r'page\("([^"]+)"\)', _nav_ts())
     assert pages == [row["path"] for key, row in navigation.items()
-                     if key not in ("home", "data_input")]
+                     if key not in ("data_input", *moved)]
