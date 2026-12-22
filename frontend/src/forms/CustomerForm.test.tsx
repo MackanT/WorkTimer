@@ -23,6 +23,7 @@ import {
   BACK_TO_TRACKERS,
   BACK_TO_UPDATE_CUSTOMER,
   FormHost,
+  FormOpener,
 } from "./FormHost";
 import { HISTORY_AFTER, INVOICED_NOTE, NO_CHANGE, NOTHING_REPRICED } from "./RateSection";
 import { ADD_A_TRACKER, MANAGE_TRACKERS, NO_TRACKERS } from "./TrackerFields";
@@ -1072,19 +1073,21 @@ describe("Update customer: the rate", () => {
 });
 
 /**
- * The customer form in the page's FormHost, opened as its card's menu would,
+ * The customer form in the shell's FormHost, opened as its card's menu would,
  * so the TRACKER section's Trackers drawer opens in its place and comes back.
  */
 async function renderHosted(customer?: TimeCustomer) {
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={createQueryClient()}>
-        <FormHost span="Week" range={{ start: "2026-03-02", end: "2026-03-08" }}>
-          {(openForm) => (
-            <button type="button" onClick={() => openForm({ kind: "customer", customer })}>
-              Open the customer form
-            </button>
-          )}
+        <FormHost>
+          <FormOpener span="Week" range={{ start: "2026-03-02", end: "2026-03-08" }}>
+            {(openForm) => (
+              <button type="button" onClick={() => openForm({ kind: "customer", customer })}>
+                Open the customer form
+              </button>
+            )}
+          </FormOpener>
         </FormHost>
       </QueryClientProvider>
     </FluentProvider>,

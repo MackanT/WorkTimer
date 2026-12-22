@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
 import type { components } from "../api/schema";
+import { markSignedOut } from "../api/session";
 import { theme } from "../theme";
 import { DISMISS, TokenWarning, TRACKERS_WARNED_KEY, UPDATE_TRACKER } from "./TokenWarning";
 
@@ -179,6 +180,18 @@ describe("the token warning", () => {
     renderWarning();
 
     expect(await findWarning("Board: the token expires today")).toBeInTheDocument();
+  });
+
+  it("is gone once the tab is signed out, and remembers nothing", async () => {
+    mockApi([tracker("Board", 5)]);
+    renderWarning();
+    const card = await findWarning("Board: the token expires in 5 days");
+
+    act(() => markSignedOut());
+
+    expect(card).not.toBeInTheDocument();
+    // Not hidden for the day: the next load, signed in again, warns.
+    expect(window.localStorage.getItem(KEY)).toBeNull();
   });
 });
 
