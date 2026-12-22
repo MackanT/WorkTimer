@@ -14,11 +14,12 @@
  * dark slate (theme.ts): text, axes, grid lines and the tooltip in the
  * theme's inks, never a series' colour; the series bring their own colours.
  * The legend is HTML above the chart, so it wraps on a phone like the text it
- * sits with.
+ * sits with. A chart given `onClick` hears a click on a data item (a bar) or
+ * on a category's label, and is told its index.
  */
 import { makeStyles, tokens } from "@fluentui/react-components";
-import { CustomChart, LineChart } from "echarts/charts";
-import type { CustomSeriesOption, LineSeriesOption } from "echarts/charts";
+import { BarChart, CustomChart, LineChart } from "echarts/charts";
+import type { BarSeriesOption, CustomSeriesOption, LineSeriesOption } from "echarts/charts";
 import { GridComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import type {
   GridComponentOption,
@@ -26,16 +27,31 @@ import type {
   TooltipComponentOption,
 } from "echarts/components";
 // ECharts' `use` registers parts; renamed, as React's hooks rule would take it for a hook.
-import { init, use as install, type ComposeOption, type ECharts } from "echarts/core";
+import {
+  init,
+  use as install,
+  type ComposeOption,
+  type ECElementEvent,
+  type ECharts,
+} from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 import { slate, theme } from "../../theme";
 import type { SeriesGroup } from "./series";
 
-install([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
+install([
+  BarChart,
+  CustomChart,
+  LineChart,
+  GridComponent,
+  MarkLineComponent,
+  TooltipComponent,
+  SVGRenderer,
+]);
 
 /** What a chart on the page may be given: the charts and components registered above. */
 export type ChartOption = ComposeOption<
+  | BarSeriesOption
   | CustomSeriesOption
   | LineSeriesOption
   | GridComponentOption
@@ -119,10 +135,12 @@ export interface EChartProps {
   height: number;
   /** What it shows, for a screen reader. */
   label: string;
+  /** A click on a data item, or on a category's label (an axis with `triggerEvent`): its index. */
+  onClick?: (index: number) => void;
 }
 
 /** One chart: made when it mounts, given each new option, disposed when it goes. */
-export function EChart({ option, height, label }: EChartProps) {
+export function EChart({ option, height, label, onClick }: EChartProps) {
   const styles = useStyles();
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<ECharts | null>(null);
@@ -144,6 +162,19 @@ export function EChart({ option, height, label }: EChartProps) {
   useEffect(() => {
     chart.current?.setOption(option, { notMerge: true });
   }, [option]);
+
+  useEffect(() => {
+    const made = chart.current;
+    if (!made || !onClick) return;
+    const clicked = (params: ECElementEvent) => {
+      if (typeof params.dataIndex === "number") onClick(params.dataIndex);
+    };
+    made.on("click", clicked);
+    return () => {
+      // Leaving the page disposes the chart first, and its handlers with it.
+      if (!made.isDisposed()) made.off("click", clicked);
+    };
+  }, [onClick]);
 
   return (
     <div
@@ -175,8 +206,8 @@ export function ChartLegend({ groups }: { groups: SeriesGroup[] }) {
   );
 }
 
-/** A chart without time to draw. */
-export function ChartEmpty() {
+/** A chart with nothing to draw: by default, no time in the range. */
+export function ChartEmpty({ text = NO_TIME }: { text?: string }) {
   const styles = useStyles();
-  return <div className={styles.empty}>{NO_TIME}</div>;
+  return <div className={styles.empty}>{text}</div>;
 }

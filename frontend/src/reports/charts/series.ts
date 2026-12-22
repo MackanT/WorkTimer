@@ -1,8 +1,8 @@
 /**
- * What the time charts draw (spec next-ui-build-4 D4, D5 and D9; decision
- * 52; the mockup's `view()`), worked out from the report alone: pure
- * functions, tested with Vitest. HoursOverTime.tsx and CumulativeChart.tsx
- * turn them into ECharts' options.
+ * What the Reports page's charts draw (spec next-ui-build-4 D4, D5, D7 and
+ * D9; decision 52; the mockup's `view()`), worked out from the report alone:
+ * pure functions, tested with Vitest. HoursOverTime.tsx, CumulativeChart.tsx
+ * and BarChart.tsx turn them into ECharts' options.
  *
  * - The customers: the biggest at the bottom of a stack and first in the
  *   legend, each in its own colour (light grey without one). More than
@@ -17,11 +17,16 @@
  * - Cumulative vs target: each customer's hours so far on each day with
  *   time, and the pace line: the target counted from the range's start to
  *   that day, rising on each workday (D4).
+ * - The bar charts (D7): Hours by project, the top 12 projects of the
+ *   breakdown; Hours by customer, its top 12 customers; Top work items, the
+ *   top 10 of `work_items`. Each bar is in its customer's colour, and with
+ *   more than one customer shown a project's or a work item's label reads
+ *   "<name> · <customer>" (51 k). Their tooltips name the customer.
  *
  * Days are the API's `YYYY-MM-DD` days on the user's calendar, never a Date
  * in the browser's zone (format.ts).
  *
- * The end of the file holds what both charts share: their fill and grid, the
+ * The end of the file holds what the charts share: their fill and grid, the
  * dashed lines' labels, and the tooltips' HTML (every text escaped).
  */
 import type { components } from "../../api/schema";
@@ -86,6 +91,17 @@ export function customerColor(color: string | null | undefined): string {
   return color && HEX_COLOR.test(color) ? color.toLowerCase() : NO_COLOR;
 }
 
+/** Each customer's name, colour and whether the toolbar offers it, by id. */
+function customerLookup(report: Report) {
+  const customers = new Map(report.customers.map((customer) => [customer.id, customer]));
+  const names = new Map(report.breakdown.map((customer) => [customer.id, customer.name]));
+  return {
+    name: (id: number) => customers.get(id)?.name ?? names.get(id) ?? `Customer ${id}`,
+    color: (id: number) => customerColor(customers.get(id)?.color),
+    offered: (id: number) => customers.get(id)?.enabled ?? false,
+  };
+}
+
 /** The range's hours per customer id, from its days. */
 function customerHours(report: Report): Map<number, number> {
   const totals = new Map<number, number>();
@@ -103,16 +119,17 @@ function customerHours(report: Report): Map<number, number> {
  * biggest and "Other (N customers)" in OTHER_COLOR; eight or fewer, all.
  */
 export function customerGroups(report: Report): SeriesGroup[] {
-  const customers = new Map(report.customers.map((customer) => [customer.id, customer]));
-  const names = new Map(report.breakdown.map((customer) => [customer.id, customer.name]));
-  const nameOf = (id: number) => customers.get(id)?.name ?? names.get(id) ?? `Customer ${id}`;
+  const customer = customerLookup(report);
   const ordered = [...customerHours(report)]
     .filter(([, hours]) => hours > 0)
-    .sort(([a, aHours], [b, bHours]) => bHours - aHours || nameOf(a).localeCompare(nameOf(b)))
+    .sort(
+      ([a, aHours], [b, bHours]) =>
+        bHours - aHours || customer.name(a).localeCompare(customer.name(b)),
+    )
     .map(([id]): SeriesGroup => ({
       key: `customer-${id}`,
-      name: nameOf(id),
-      color: customerColor(customers.get(id)?.color),
+      name: customer.name(id),
+      color: customer.color(id),
       ids: [id],
     }));
   if (ordered.length <= MAX_SERIES) return ordered;
@@ -409,6 +426,123 @@ export function cumulative(report: Report): CumulativeSeries {
       percent,
     )} %)`,
   };
+}
+
+// ── The bar charts ──────────────────────────────────────────────────────────
+
+/** How many bars Hours by project, Hours by customer and Top work items draw (D7). */
+export const TOP_PROJECTS = 12;
+export const TOP_CUSTOMERS = 12;
+export const TOP_WORK_ITEMS = 10;
+
+/** The bars' label column in pixels (the mockup's): projects' and customers', work items'. */
+export const BAR_LABEL_WIDTH = { desktop: 220, phone: 118 } as const;
+export const ITEM_LABEL_WIDTH = { desktop: 320, phone: 150 } as const;
+
+/** What each bar chart says without bars: the mockup's words. */
+export const NO_PROJECTS = "No projects.";
+export const NO_CUSTOMERS = "No data.";
+export const NO_WORK_ITEMS = "No linked work items.";
+
+/** One bar: a project, a customer or a work item, in its customer's colour. */
+export interface Bar {
+  /** "project-<id>", "customer-<id>" or "item-<customer id>-<id>". */
+  key: string;
+  /**
+   * The axis's label, cut to its column when long: a project's or a work
+   * item's reads "<name> · <customer>" with more than one customer shown.
+   */
+  label: string;
+  hours: number;
+  customerId: number;
+  /** The customer's colour, #rrggbb. */
+  color: string;
+  /** The tooltip: its title (the bar's own name, never cut), then a line naming the customer and the hours. */
+  tooltip: { title: string; lines: TooltipLine[] };
+  /** Hours by customer's: the toolbar offers this customer, so a click can show only theirs. */
+  pickable: boolean;
+}
+
+/** More than one customer shown: the project and work item bars name theirs (51 k). */
+function severalCustomers(report: Report): boolean {
+  return report.breakdown.length > 1;
+}
+
+/** The `count` with the most hours, most first; a tie keeps the report's order. */
+function top<T extends { hours: number }>(items: T[], count: number): T[] {
+  return items
+    .filter((item) => item.hours > 0)
+    .sort((a, b) => b.hours - a.hours)
+    .slice(0, count);
+}
+
+/** Hours by project: the TOP_PROJECTS projects of the breakdown with the most hours (D7). */
+export function projectBars(report: Report): Bar[] {
+  const customer = customerLookup(report);
+  const several = severalCustomers(report);
+  const projects = report.breakdown.flatMap((owner) =>
+    owner.projects.map((project) => ({ owner, project, hours: project.hours })),
+  );
+  return top(projects, TOP_PROJECTS).map(({ owner, project, hours }): Bar => {
+    const color = customer.color(owner.id);
+    return {
+      key: `project-${project.id}`,
+      label: several ? `${project.name} · ${owner.name}` : project.name,
+      hours,
+      customerId: owner.id,
+      color,
+      tooltip: { title: project.name, lines: [{ name: owner.name, value: hoursLabel(hours), color }] },
+      pickable: false,
+    };
+  });
+}
+
+/**
+ * Hours by customer: the TOP_CUSTOMERS customers with the most hours (D7). A
+ * disabled customer with time in the range is counted but not offered by the
+ * toolbar, so a click cannot show it alone.
+ */
+export function customerBars(report: Report): Bar[] {
+  const customer = customerLookup(report);
+  return top(report.breakdown, TOP_CUSTOMERS).map((owner): Bar => {
+    const color = customer.color(owner.id);
+    return {
+      key: `customer-${owner.id}`,
+      label: owner.name,
+      hours: owner.hours,
+      customerId: owner.id,
+      color,
+      tooltip: { title: owner.name, lines: [{ name: "Hours", value: hoursLabel(owner.hours), color }] },
+      pickable: customer.offered(owner.id),
+    };
+  });
+}
+
+/**
+ * Top work items: the TOP_WORK_ITEMS of `work_items`, each by the API's
+ * label (its ref and title from the tracker cache, or its id alone; D7).
+ */
+export function workItemBars(report: Report): Bar[] {
+  const customer = customerLookup(report);
+  const several = severalCustomers(report);
+  return top(report.work_items, TOP_WORK_ITEMS).map((item): Bar => {
+    const name = customer.name(item.customer_id);
+    const color = customer.color(item.customer_id);
+    return {
+      key: `item-${item.customer_id}-${item.id}`,
+      label: several ? `${item.label} · ${name}` : item.label,
+      hours: item.hours,
+      customerId: item.customer_id,
+      color,
+      tooltip: { title: item.label, lines: [{ name, value: hoursLabel(item.hours), color }] },
+      pickable: false,
+    };
+  });
+}
+
+/** What a bar chart shows, for a screen reader: "Route planning 40.0 h, Support 12.5 h". */
+export function barsSummary(bars: Bar[]): string {
+  return bars.map((bar) => `${bar.label} ${hoursLabel(bar.hours)}`).join(", ");
 }
 
 // ── The look both charts share ──────────────────────────────────────────────

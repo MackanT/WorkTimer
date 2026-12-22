@@ -1,10 +1,13 @@
 /**
- * The time charts on /next/reports (spec next-ui-build-4, ticket 05):
+ * The charts on /next/reports (spec next-ui-build-4, tickets 05 and 06):
  * ECharts loads with the Reports page alone, never with the Time Tracker;
  * Hours over time and Cumulative vs target draw the seeded time in the
  * customers' colours, for this month (a column per day with time) and for a
  * custom range of 100 days (a column per week); hovering a column shows its
  * tooltip with each customer's hours; at a phone's width both fit the screen.
+ * Hours by project, Hours by customer and Top work items draw their top bars
+ * in the customers' colours, side by side on a desktop and one under the
+ * other on a phone; a click on a customer's bar shows only that customer.
  *
  * The seed's entries go back about three months on weekdays, and other specs
  * rename customers and change their colours: what the charts should show is
@@ -107,6 +110,21 @@ function escape(text: string): string {
 async function settled(page: Page): Promise<void> {
   await expect(page.getByRole("group", { name: "Total hours", exact: true })).toBeVisible();
   await expect(page.locator("[aria-busy='true']")).toHaveCount(0);
+}
+
+function tile(page: Page, name: string): Locator {
+  return page.getByRole("group", { name, exact: true });
+}
+
+/** Opens the month before this one, a whole month of the seed's time, and waits for its report. */
+async function openLastMonth(page: Page): Promise<void> {
+  await page.goto("/next/reports");
+  await settled(page);
+  await page.getByRole("button", { name: "Previous month" }).click();
+  await expect(page.getByRole("main").locator("span[aria-live='polite']")).not.toContainText(
+    "to date",
+  );
+  await settled(page);
 }
 
 /**
@@ -290,5 +308,283 @@ test.describe("at a phone's width", () => {
     }));
     expect(widths.page).toBeLessThanOrEqual(390);
     expect(widths.body).toBeLessThanOrEqual(390);
+  });
+});
+
+// ── The bar charts (ticket 06) ──────────────────────────────────────────────
+
+/** A bar as the page should draw it, worked out from the API's answer. */
+interface ExpectedBar {
+  label: string;
+  hours: number;
+  color: string;
+  customer: string;
+  customerId: number;
+  /** The tooltip's title. */
+  title: string;
+}
+
+/** "40.0 h": a bar's hours, at its end and in its tooltip. */
+function hoursLabel(hours: number): string {
+  return `${formatNumber(hours, 1)} h`;
+}
+
+function colorOf(answer: Report, id: number): string {
+  return answer.customers.find((customer) => customer.id === id)?.color ?? NO_COLOR;
+}
+
+function nameOf(answer: Report, id: number): string {
+  return (
+    answer.customers.find((customer) => customer.id === id)?.name ??
+    answer.breakdown.find((customer) => customer.id === id)?.name ??
+    `Customer ${id}`
+  );
+}
+
+/** The `count` with the most hours, most first. */
+function topOf<T extends { hours: number }>(items: T[], count: number): T[] {
+  return items
+    .filter((item) => item.hours > 0)
+    .sort((a, b) => b.hours - a.hours)
+    .slice(0, count);
+}
+
+/** Hours by project: the top 12, "Project · Customer" with more than one customer shown. */
+function projectBarsOf(answer: Report): ExpectedBar[] {
+  const several = answer.breakdown.length > 1;
+  const projects = answer.breakdown.flatMap((owner) =>
+    owner.projects.map((project) => ({ owner, project, hours: project.hours })),
+  );
+  return topOf(projects, 12).map(({ owner, project, hours }) => ({
+    label: several ? `${project.name} · ${owner.name}` : project.name,
+    hours,
+    color: colorOf(answer, owner.id),
+    customer: owner.name,
+    customerId: owner.id,
+    title: project.name,
+  }));
+}
+
+/** Hours by customer: the top 12. */
+function customerBarsOf(answer: Report): ExpectedBar[] {
+  return topOf(answer.breakdown, 12).map((owner) => ({
+    label: owner.name,
+    hours: owner.hours,
+    color: colorOf(answer, owner.id),
+    customer: owner.name,
+    customerId: owner.id,
+    title: owner.name,
+  }));
+}
+
+/** Top work items: the top 10, "· Customer" with more than one customer shown. */
+function workItemBarsOf(answer: Report): ExpectedBar[] {
+  const several = answer.breakdown.length > 1;
+  return topOf(answer.work_items, 10).map((item) => {
+    const customer = nameOf(answer, item.customer_id);
+    return {
+      label: several ? `${item.label} · ${customer}` : item.label,
+      hours: item.hours,
+      color: colorOf(answer, item.customer_id),
+      customer,
+      customerId: item.customer_id,
+      title: item.label,
+    };
+  });
+}
+
+/** A text or a shape of a chart's SVG, where it is on the page. */
+interface Drawn {
+  text: string;
+  fill: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A chart's texts and shapes. */
+async function drawnIn(region: Locator): Promise<{ texts: Drawn[]; paths: Drawn[] }> {
+  return chart(region)
+    .locator("svg")
+    .evaluate((svg) => {
+      const drawn = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return {
+          text: element.textContent ?? "",
+          fill: element.getAttribute("fill"),
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+        };
+      };
+      return {
+        texts: [...svg.querySelectorAll("text")].map(drawn),
+        paths: [...svg.querySelectorAll("path")].map(drawn),
+      };
+    });
+}
+
+/** A label as drawn: whole, or cut with "…" past its column. */
+function shows(text: string, label: string): boolean {
+  return text === label || (text.endsWith("…") && label.startsWith(text.slice(0, -1)));
+}
+
+const middle = (shape: Drawn) => shape.y + shape.height / 2;
+
+/** The bar on `bar`'s row: its label, then a shape in its colour on the same row. */
+function barShape(drawn: { texts: Drawn[]; paths: Drawn[] }, bar: ExpectedBar): Drawn | undefined {
+  const label = drawn.texts.find((text) => shows(text.text, bar.label));
+  if (!label) return undefined;
+  return drawn.paths.find(
+    (path) =>
+      path.fill === bar.color && path.height <= 20 && Math.abs(middle(path) - middle(label)) < 6,
+  );
+}
+
+/** `bar`'s shape, scrolled into the window so the pointer can reach it. */
+async function barOnScreen(region: Locator, bar: ExpectedBar): Promise<Drawn> {
+  await region.scrollIntoViewIfNeeded();
+  const shape = barShape(await drawnIn(region), bar);
+  if (!shape) throw new Error(`${bar.label} is not drawn`);
+  return shape;
+}
+
+/** Where `locator` is on the page, scrolled or not. */
+async function pageBox(locator: Locator) {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.x, y: box.y + window.scrollY, width: box.width, height: box.height };
+  });
+}
+
+/**
+ * What of `bars` the chart in `region` does not draw: each bar's label, a
+ * bar in its customer's colour on its row and its hours at the end of it.
+ */
+async function missingBars(region: Locator, bars: ExpectedBar[]): Promise<string[]> {
+  const drawn = await drawnIn(region);
+  return bars.flatMap((bar) => {
+    const shape = barShape(drawn, bar);
+    if (!shape) return [`${bar.label}: no bar in ${bar.color}`];
+    const value = drawn.texts.find(
+      (text) => text.text === hoursLabel(bar.hours) && Math.abs(middle(text) - middle(shape)) < 6,
+    );
+    return value ? [] : [`${bar.label}: no ${hoursLabel(bar.hours)}`];
+  });
+}
+
+/** Expects the bar chart in `region` to draw `bars`, or to say `empty` without any. */
+async function expectBars(region: Locator, bars: ExpectedBar[], empty: string): Promise<void> {
+  if (bars.length === 0) {
+    await expect(region).toContainText(empty);
+    return;
+  }
+  await expect(chart(region).locator("svg")).toBeVisible();
+  await expect.poll(() => missingBars(region, bars)).toEqual([]);
+}
+
+test("the three bar charts draw the seeded time in the customers' colours", async ({
+  page,
+  request,
+}) => {
+  const answer = await report(request, { period: "month", offset: -1 });
+  await openLastMonth(page);
+
+  const byProject = card(page, "Hours by project");
+  const byCustomer = card(page, "Hours by customer");
+  const workItems = card(page, "Top work items");
+  const projects = projectBarsOf(answer);
+  expect(answer.breakdown.length).toBeGreaterThan(1);
+  expect(projects.length).toBeGreaterThan(0);
+  expect(projects.every((bar) => bar.label.includes(" · "))).toBe(true);
+
+  await expectBars(byProject, projects, "No projects.");
+  await expectBars(byCustomer, customerBarsOf(answer), "No data.");
+  await expectBars(workItems, workItemBarsOf(answer), "No linked work items.");
+  await expect(byCustomer).toContainText("Click a customer to show only theirs");
+
+  // Side by side on a desktop, Top work items under them.
+  const left = await pageBox(byProject);
+  const right = await pageBox(byCustomer);
+  const below = await pageBox(workItems);
+  expect(Math.abs(left.y - right.y)).toBeLessThan(2);
+  expect(right.x).toBeGreaterThan(left.x + left.width);
+  expect(below.y).toBeGreaterThan(Math.max(left.y + left.height, right.y + right.height));
+
+  // The top project's tooltip names it, its customer and its hours.
+  const [first] = projects;
+  const shape = await barOnScreen(byProject, first);
+  await page.mouse.move(shape.x + shape.width / 2, middle(shape));
+  const tooltip = byProject.locator(TOOLTIP);
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(
+    new RegExp(
+      `^${escape(first.title)}${escape(first.customer)}\\s*${escape(hoursLabel(first.hours))}$`,
+    ),
+  );
+});
+
+test("a click on a customer's bar shows only that customer", async ({ page, request }) => {
+  const answer = await report(request, { period: "month", offset: -1 });
+  const offered = new Set(answer.customers.filter((c) => c.enabled).map((c) => c.id));
+  const target = customerBarsOf(answer).find((bar) => offered.has(bar.customerId));
+  if (!target) throw new Error("no customer the toolbar offers has time last month");
+  const narrowed = await report(request, {
+    period: "month",
+    offset: -1,
+    customer_id: target.customerId,
+  });
+  expect(narrowed.totals.hours.value).toBeLessThan(answer.totals.hours.value);
+  await openLastMonth(page);
+  const hours = tile(page, "Total hours");
+  await expect(hours).toContainText(formatNumber(answer.totals.hours.value, 1));
+
+  const byCustomer = card(page, "Hours by customer");
+  await expectBars(byCustomer, customerBarsOf(answer), "No data.");
+  const shape = await barOnScreen(byCustomer, target);
+  await page.mouse.click(shape.x + shape.width / 2, middle(shape));
+
+  await expect(page.getByRole("button", { name: `Customers: ${target.customer}` })).toBeVisible();
+  await settled(page);
+  await expect(hours).toContainText(formatNumber(narrowed.totals.hours.value, 1));
+  await expect(byCustomer).toHaveCount(0);
+  // One customer shown: the projects are named without it, and take the row alone.
+  await expectBars(card(page, "Hours by project"), projectBarsOf(narrowed), "No projects.");
+  const alone = await pageBox(card(page, "Hours by project"));
+  const workItems = await pageBox(card(page, "Top work items"));
+  expect(Math.abs(alone.width - workItems.width)).toBeLessThan(2);
+});
+
+test.describe("the bar charts at a phone's width", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("stack in one column, each inside the screen", async ({ page, request }) => {
+    const answer = await report(request, { period: "month", offset: -1 });
+    await openLastMonth(page);
+
+    const titles = ["Hours by project", "Hours by customer", "Top work items"];
+    const boxes = [];
+    for (const title of titles) {
+      const box = await pageBox(card(page, title));
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      boxes.push(box);
+    }
+    // One under the other, as wide as each other.
+    for (let i = 1; i < boxes.length; i++) {
+      expect(Math.abs(boxes[i].x - boxes[0].x)).toBeLessThan(2);
+      expect(Math.abs(boxes[i].width - boxes[0].width)).toBeLessThan(2);
+      expect(boxes[i].y).toBeGreaterThanOrEqual(boxes[i - 1].y + boxes[i - 1].height);
+    }
+
+    const byProject = card(page, "Hours by project");
+    await expectBars(byProject, projectBarsOf(answer), "No projects.");
+    const svg = await pageBox(chart(byProject).locator("svg"));
+    expect(svg.width).toBeGreaterThan(250);
+    expect(svg.x + svg.width).toBeLessThanOrEqual(390);
+    const widths = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(widths).toBeLessThanOrEqual(390);
   });
 });

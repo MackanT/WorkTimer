@@ -4,6 +4,8 @@ import { AMBER } from "../../theme";
 import { addDays, dayNumber } from "../format";
 import {
   averageAt,
+  barsSummary,
+  customerBars,
   customerColor,
   customerGroups,
   cumulative,
@@ -13,9 +15,14 @@ import {
   NO_COLOR,
   OTHER_COLOR,
   overTime,
+  projectBars,
   singleColor,
   tickIndices,
   tooltipHtml,
+  TOP_CUSTOMERS,
+  TOP_PROJECTS,
+  TOP_WORK_ITEMS,
+  workItemBars,
 } from "./series";
 
 type Report = components["schemas"]["Report"];
@@ -467,5 +474,195 @@ describe("the charts' parts", () => {
     expect(lines[1].style.color).toBe("rgb(241, 245, 249)"); // slate-100
     expect(lines[0].style.color).toBe("rgb(203, 213, 225)"); // slate-300
     expect((lines[2].firstElementChild as HTMLElement).style.background).toBe("transparent");
+  });
+});
+
+// ── The bar charts ──────────────────────────────────────────────────────────
+
+type Breakdown = Report["breakdown"][number];
+
+/** A breakdown customer with its projects, as [id, name, hours]; its hours their sum. */
+function owner(id: number, name: string, projects: [number, string, number][]): Breakdown {
+  return {
+    id,
+    name,
+    hours: projects.reduce((sum, [, , hours]) => sum + hours, 0),
+    amount: 0,
+    currency: "SEK",
+    projects: projects.map(([projectId, projectName, hours]) => ({
+      id: projectId,
+      name: projectName,
+      hours,
+      amount: 0,
+    })),
+  };
+}
+
+const BAR_CUSTOMERS = [
+  customer(1, "Granvik Logistik", "#38bdf8"),
+  customer(2, "Acme Analytics", "#f97316"),
+  customer(3, "Tallbacka Bygg"),
+  { ...customer(4, "Norrby Media", "#e879f9"), enabled: false },
+];
+
+/** A report with this breakdown and these work items, most hours first as the API lists them. */
+function barReport(breakdown: Breakdown[], workItems: Report["work_items"] = []): Report {
+  return report(
+    days("2026-12-01", "2026-12-01"),
+    { breakdown, work_items: workItems },
+    BAR_CUSTOMERS,
+  );
+}
+
+describe("Hours by project", () => {
+  const breakdown = [
+    owner(1, "Granvik Logistik", [
+      [11, "Route planning", 20],
+      [12, "Support", 4.5],
+    ]),
+    owner(2, "Acme Analytics", [[21, "Data pipeline", 12.25]]),
+    owner(3, "Tallbacka Bygg", [[31, "Website", 6]]),
+  ];
+
+  it("lists the projects by hours, each named with its customer, in the customer's colour", () => {
+    const bars = projectBars(barReport(breakdown));
+
+    expect(bars.map((bar) => [bar.label, bar.hours, bar.color, bar.customerId])).toEqual([
+      ["Route planning · Granvik Logistik", 20, "#38bdf8", 1],
+      ["Data pipeline · Acme Analytics", 12.25, "#f97316", 2],
+      ["Website · Tallbacka Bygg", 6, NO_COLOR, 3],
+      ["Support · Granvik Logistik", 4.5, "#38bdf8", 1],
+    ]);
+    expect(bars.map((bar) => bar.key)).toEqual([
+      "project-11",
+      "project-21",
+      "project-31",
+      "project-12",
+    ]);
+    expect(bars.every((bar) => !bar.pickable)).toBe(true);
+  });
+
+  it("names the customer and the hours in the tooltip", () => {
+    const [first] = projectBars(barReport(breakdown));
+
+    expect(first.tooltip).toEqual({
+      title: "Route planning",
+      lines: [{ name: "Granvik Logistik", value: "20.0 h", color: "#38bdf8" }],
+    });
+  });
+
+  it("leaves the customer out of the label with one customer shown, not out of the tooltip", () => {
+    const bars = projectBars(barReport(breakdown.slice(0, 1)));
+
+    expect(bars.map((bar) => bar.label)).toEqual(["Route planning", "Support"]);
+    expect(bars[1].tooltip.lines[0].name).toBe("Granvik Logistik");
+  });
+
+  it(`draws the top ${TOP_PROJECTS}, and no project without time`, () => {
+    const many = Array.from({ length: 15 }, (_, i): [number, string, number] => [
+      100 + i,
+      `Project ${i + 1}`,
+      i + 1,
+    ]);
+    const bars = projectBars(
+      barReport([
+        owner(1, "Granvik Logistik", many.slice(0, 8)),
+        owner(2, "Acme Analytics", [...many.slice(8), [200, "Idle", 0]]),
+      ]),
+    );
+
+    expect(bars).toHaveLength(12);
+    expect(bars.map((bar) => bar.hours)).toEqual([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4]);
+    expect(bars[0].label).toBe("Project 15 · Acme Analytics");
+  });
+
+  it("has no bars without time", () => {
+    expect(projectBars(barReport([]))).toEqual([]);
+  });
+});
+
+describe("Hours by customer", () => {
+  it("lists the customers by hours, each in its colour, the offered ones pickable", () => {
+    const bars = customerBars(
+      barReport([
+        owner(2, "Acme Analytics", [[21, "Data pipeline", 30]]),
+        owner(1, "Granvik Logistik", [[11, "Route planning", 12]]),
+        owner(4, "Norrby Media", [[41, "Campaign site", 5]]),
+        owner(3, "Tallbacka Bygg", [[31, "Website", 2.5]]),
+      ]),
+    );
+
+    expect(bars.map((bar) => [bar.key, bar.label, bar.hours, bar.color, bar.pickable])).toEqual([
+      ["customer-2", "Acme Analytics", 30, "#f97316", true],
+      ["customer-1", "Granvik Logistik", 12, "#38bdf8", true],
+      // Disabled: counted, but the toolbar does not offer it.
+      ["customer-4", "Norrby Media", 5, "#e879f9", false],
+      ["customer-3", "Tallbacka Bygg", 2.5, NO_COLOR, true],
+    ]);
+    expect(bars[0].tooltip).toEqual({
+      title: "Acme Analytics",
+      lines: [{ name: "Hours", value: "30.0 h", color: "#f97316" }],
+    });
+  });
+
+  it(`draws the top ${TOP_CUSTOMERS}`, () => {
+    const breakdown = Array.from({ length: 14 }, (_, i) =>
+      owner(10 + i, `Customer ${i + 1}`, [[100 + i, "Work", 14 - i]]),
+    );
+    const bars = customerBars(barReport(breakdown));
+
+    expect(bars).toHaveLength(12);
+    expect(bars.at(-1)).toMatchObject({ label: "Customer 12", hours: 3, color: NO_COLOR });
+    // A customer the report does not list by colour is still named, never offered.
+    expect(bars[0]).toMatchObject({ label: "Customer 1", pickable: false });
+  });
+});
+
+describe("Top work items", () => {
+  const breakdown = [
+    owner(3, "Tallbacka Bygg", [[31, "Website", 20]]),
+    owner(1, "Granvik Logistik", [[11, "Route planning", 8]]),
+  ];
+  const items: Report["work_items"] = [
+    { id: 103, label: "#103 - Checkout flow", customer_id: 3, hours: 9.5 },
+    { id: 7, label: "7", customer_id: 1, hours: 3 },
+  ];
+
+  it("labels each by the API's label and its customer, in the customer's colour", () => {
+    const bars = workItemBars(barReport(breakdown, items));
+
+    expect(bars.map((bar) => [bar.key, bar.label, bar.hours, bar.color])).toEqual([
+      ["item-3-103", "#103 - Checkout flow · Tallbacka Bygg", 9.5, NO_COLOR],
+      // Not in the tracker cache: the id alone.
+      ["item-1-7", "7 · Granvik Logistik", 3, "#38bdf8"],
+    ]);
+    expect(bars[0].tooltip).toEqual({
+      title: "#103 - Checkout flow",
+      lines: [{ name: "Tallbacka Bygg", value: "9.5 h", color: NO_COLOR }],
+    });
+  });
+
+  it("leaves the customer out of the label with one customer shown", () => {
+    const bars = workItemBars(barReport(breakdown.slice(0, 1), items.slice(0, 1)));
+
+    expect(bars.map((bar) => bar.label)).toEqual(["#103 - Checkout flow"]);
+  });
+
+  it(`draws the top ${TOP_WORK_ITEMS}, and none without linked time`, () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: i + 1,
+      label: `#${i + 1} - Item`,
+      customer_id: 1,
+      hours: 12 - i,
+    }));
+
+    expect(workItemBars(barReport(breakdown, many))).toHaveLength(10);
+    expect(workItemBars(barReport(breakdown))).toEqual([]);
+  });
+
+  it("sums up each chart's bars for a screen reader", () => {
+    expect(barsSummary(workItemBars(barReport(breakdown, items)))).toBe(
+      "#103 - Checkout flow · Tallbacka Bygg 9.5 h, 7 · Granvik Logistik 3.0 h",
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { render, screen } from "@testing-library/react";
-import { CustomChart, LineChart } from "echarts/charts";
+import { BarChart, CustomChart, LineChart } from "echarts/charts";
 import { GridComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,14 @@ import { ChartEmpty, ChartLegend, EChart, NO_TIME, type ChartOption } from "./EC
 const echarts = vi.hoisted(() => {
   const registered: unknown[] = [];
   return {
-    chart: { setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() },
+    chart: {
+      setOption: vi.fn(),
+      resize: vi.fn(),
+      dispose: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      isDisposed: vi.fn(),
+    },
     init: vi.fn(),
     registered,
     use: (parts: unknown) => {
@@ -32,6 +39,9 @@ beforeEach(() => {
   echarts.chart.setOption.mockReset();
   echarts.chart.resize.mockReset();
   echarts.chart.dispose.mockReset();
+  echarts.chart.on.mockReset();
+  echarts.chart.off.mockReset();
+  echarts.chart.isDisposed.mockReset().mockReturnValue(false);
   observers = [];
   vi.stubGlobal(
     "ResizeObserver",
@@ -54,12 +64,18 @@ beforeEach(() => {
 
 const OPTION: ChartOption = { xAxis: { type: "category", data: ["1 Dec"] }, series: [] };
 
-function renderChart(option: ChartOption = OPTION) {
+function renderChart(option: ChartOption = OPTION, onClick?: (index: number) => void) {
   return render(
     <FluentProvider theme={theme}>
-      <EChart option={option} height={224} label="Hours per day" />
+      <EChart option={option} height={224} label="Hours per day" onClick={onClick} />
     </FluentProvider>,
   );
+}
+
+/** The click handler the chart was given, if any. */
+function clickHandler(): ((params: unknown) => void) | undefined {
+  const call = echarts.chart.on.mock.calls.find(([event]) => event === "click");
+  return call?.[1] as ((params: unknown) => void) | undefined;
 }
 
 /** Every colour in an ECharts theme, by the keys that hold one. */
@@ -77,7 +93,15 @@ function colours(value: unknown, out: string[] = []): string[] {
 describe("a chart", () => {
   it("registers only the parts of ECharts the charts draw with", () => {
     expect(echarts.registered).toEqual([
-      [CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer],
+      [
+        BarChart,
+        CustomChart,
+        LineChart,
+        GridComponent,
+        MarkLineComponent,
+        TooltipComponent,
+        SVGRenderer,
+      ],
     ]);
   });
 
@@ -125,6 +149,39 @@ describe("a chart", () => {
 
     expect(echarts.chart.dispose).toHaveBeenCalledTimes(1);
     expect(observers[0].disconnected).toBe(true);
+  });
+
+  it("tells a click on a data item or a category's label by its index", () => {
+    const onClick = vi.fn();
+    renderChart(OPTION, onClick);
+
+    const clicked = clickHandler();
+    expect(clicked).toBeDefined();
+    clicked?.({ componentType: "series", dataIndex: 2 });
+    clicked?.({ componentType: "yAxis", targetType: "axisLabel", dataIndex: 0 });
+    clicked?.({ componentType: "yAxis", targetType: "axisName" });
+
+    expect(onClick.mock.calls).toEqual([[2], [0]]);
+  });
+
+  it("listens to no click without onClick, and lets go of it when it goes", () => {
+    const { rerender } = renderChart();
+    expect(clickHandler()).toBeUndefined();
+
+    rerender(
+      <FluentProvider theme={theme}>
+        <EChart option={OPTION} height={224} label="Hours per day" onClick={vi.fn()} />
+      </FluentProvider>,
+    );
+    const clicked = clickHandler();
+    expect(clicked).toBeDefined();
+
+    rerender(
+      <FluentProvider theme={theme}>
+        <EChart option={OPTION} height={224} label="Hours per day" />
+      </FluentProvider>,
+    );
+    expect(echarts.chart.off).toHaveBeenCalledWith("click", clicked);
   });
 
   it("draws in the theme's inks: text, axes, grid lines and tooltip never in a series' colour", () => {
@@ -179,5 +236,16 @@ describe("a chart's legend and empty state", () => {
 
     expect(screen.getByText(NO_TIME)).toBeInTheDocument();
     expect(NO_TIME).toBe("No time in this range.");
+  });
+
+  it("says what a chart has none of, in its own words", () => {
+    render(
+      <FluentProvider theme={theme}>
+        <ChartEmpty text="No projects." />
+      </FluentProvider>,
+    );
+
+    expect(screen.getByText("No projects.")).toBeInTheDocument();
+    expect(screen.queryByText(NO_TIME)).not.toBeInTheDocument();
   });
 });
