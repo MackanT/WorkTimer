@@ -140,11 +140,8 @@ test("the rail opens Reports in place, on this month, in a chunk of its own", as
     page.getByRole("button", { name: "No later month: this one runs to today" }),
   ).toBeDisabled();
 
-  // Export comes with ticket 07: there, disabled, saying so.
-  const exportButton = page.getByRole("button", { name: "Export" });
-  await expect(exportButton).toBeDisabled();
-  await exportButton.hover();
-  await expect(page.getByRole("tooltip")).toHaveText("Coming in this build");
+  // Export opens its drawer (exports.spec.ts).
+  await expect(page.getByRole("button", { name: "Export" })).toBeEnabled();
 });
 
 test("the customers chosen stay after a reload", async ({ page, request }) => {

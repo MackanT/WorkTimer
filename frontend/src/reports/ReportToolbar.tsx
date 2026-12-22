@@ -15,9 +15,10 @@
  *   today"); Custom shows its two dates instead, From and To, never past
  *   today. Choosing Custom keeps the range shown; picking a date past the
  *   other end moves that end along, and a day after today is not taken;
- * - CSV, which downloads the breakdown as the table shows it;
- * - Export, which ticket 07 wires to its drawer: until then it is there but
- *   disabled, "Coming in this build".
+ * - CSV, which downloads the breakdown as the table shows it, with the
+ *   mockup's download arrow;
+ * - Export, with its export arrow, which opens the Export drawer (ticket 07:
+ *   the page's `onExport`); disabled without it.
  */
 import {
   Button,
@@ -47,8 +48,6 @@ import {
   type Selection,
 } from "./useReport";
 
-/** Export's tooltip until its drawer comes (ticket 07). */
-export const EXPORT_SOON = "Coming in this build";
 export const ALL_CUSTOMERS = "All customers";
 
 const PERIODS: readonly { value: PeriodKind; label: string }[] = [
@@ -154,7 +153,7 @@ export interface ReportToolbarProps {
   onSelection: (selection: Selection) => void;
   /** Downloads the breakdown as CSV; disabled without it. */
   onCsv?: () => void;
-  /** Opens the Export drawer; disabled without it, "Coming in this build". */
+  /** Opens the Export drawer; disabled without it. */
   onExport?: () => void;
   /** A narrow window: the customers and the stepper take a line each. */
   phone?: boolean;
@@ -243,20 +242,17 @@ export function ReportToolbar({
       </div>
       <span className={styles.spacer} />
       <div className={styles.actions}>
-        <Button disabled={!onCsv} onClick={onCsv}>
+        <Button icon={<Icon name="download" size={16} />} disabled={!onCsv} onClick={onCsv}>
           CSV
         </Button>
-        {onExport ? (
-          <Button appearance="primary" onClick={onExport}>
-            Export
-          </Button>
-        ) : (
-          <Tooltip content={EXPORT_SOON} relationship="description">
-            <Button appearance="primary" disabledFocusable>
-              Export
-            </Button>
-          </Tooltip>
-        )}
+        <Button
+          appearance="primary"
+          icon={<Icon name="export" size={16} strokeWidth={2} />}
+          disabled={!onExport}
+          onClick={onExport}
+        >
+          Export
+        </Button>
       </div>
     </div>
   );

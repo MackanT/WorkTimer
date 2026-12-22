@@ -31,6 +31,10 @@
  * (spec next-ui-build-3, ticket 09; decision 42; C11), opened by the "10 %"
  * button beside the Bonus switch.
  *
+ * The Reports page opens the Export drawer there (spec next-ui-build-4 D11,
+ * ticket 07): its toolbar's Export, with the range the page shows and its
+ * customers, which the drawer starts from.
+ *
  * The open form goes, as it went with the page that held the host before:
  * when the tab is signed out (the banner says why), and when another page is
  * shown (the shell's `page`, e.g. the browser's Back). A form can open again
@@ -51,11 +55,13 @@ import {
 } from "react";
 import type { components } from "../api/schema";
 import { useSignedOut } from "../api/session";
+import type { ReportRange } from "../reports/format";
 import type { DayRange } from "../time/format";
 import { BonusForm } from "./BonusForm";
 import { CustomerForm, type CustomerDraft } from "./CustomerForm";
 import { EntriesList } from "./EntriesList";
 import { EntryForm } from "./EntryForm";
+import { ExportForm } from "./ExportForm";
 import { PastStartForm } from "./PastStartForm";
 import { ProjectForm } from "./ProjectForm";
 import { TrackerForm, type TrackerChange } from "./TrackerForm";
@@ -95,7 +101,12 @@ export type FormRequest =
   /** Add tracker (no tracker) or Update tracker. */
   | { kind: "tracker"; tracker?: Tracker }
   /** The Bonus drawer: the current bonus, its history and Change bonus. */
-  | { kind: "bonus" };
+  | { kind: "bonus" }
+  /**
+   * The Export drawer, from the Reports page: the range it shows (none before
+   * its first report) and its customers (none: all), which the drawer starts from.
+   */
+  | { kind: "export"; range?: ReportRange; customers?: number[] };
 
 export interface OpenFormOptions {
   /**
@@ -360,6 +371,16 @@ export function FormHost({ page, children }: FormHostProps) {
         break;
       case "bonus":
         shown = <BonusForm key={open.key} onClose={close} />;
+        break;
+      case "export":
+        shown = (
+          <ExportForm
+            key={open.key}
+            range={form.range}
+            customers={form.customers}
+            onClose={close}
+          />
+        );
         break;
     }
   }

@@ -17,8 +17,12 @@
  *
  * The sort of the breakdown is the page's: CSV downloads the table as it is
  * sorted (csv.ts). The charts are ChartsSection.tsx's, which gets the report,
- * the customers and a way to choose others; Export is ReportToolbar.tsx's,
- * disabled until its drawer comes (ticket 07).
+ * the customers and a way to choose others.
+ *
+ * Export opens the Export drawer in the shell's FormHost (D11, ticket 07),
+ * through the page's FormOpener, with the range the page shows and its
+ * customers: the drawer starts on that month with those customers' projects
+ * ticked when the page shows a month, else on last month (ExportForm.tsx).
  */
 import {
   makeStyles,
@@ -30,6 +34,7 @@ import {
 import { useState } from "react";
 import { errorMessage } from "../api/client";
 import { SignedOutError } from "../api/session";
+import { FormOpener } from "../forms/FormHost";
 import { Breakdown } from "../reports/Breakdown";
 import { ChartsSection } from "../reports/ChartsSection";
 import {
@@ -111,19 +116,25 @@ export function ReportsPage() {
         <Icon name="reports" size={24} className={styles.icon} />
         <h1 className={styles.heading}>Reports</h1>
       </div>
-      <ReportToolbar
-        selection={selection}
-        range={report?.range}
-        customers={report && offeredCustomers(report)}
-        selected={customers}
-        onCustomers={setCustomers}
-        onSelection={setSelection}
-        onCsv={
-          report &&
-          (() => downloadCsv(csvFileName(report, customers), csvText(breakdownRows(report, sort))))
-        }
-        phone={phone}
-      />
+      <FormOpener>
+        {(openForm) => (
+          <ReportToolbar
+            selection={selection}
+            range={report?.range}
+            customers={report && offeredCustomers(report)}
+            selected={customers}
+            onCustomers={setCustomers}
+            onSelection={setSelection}
+            onCsv={
+              report &&
+              (() =>
+                downloadCsv(csvFileName(report, customers), csvText(breakdownRows(report, sort))))
+            }
+            onExport={() => openForm({ kind: "export", range: report?.range, customers })}
+            phone={phone}
+          />
+        )}
+      </FormOpener>
       {body()}
     </div>
   );

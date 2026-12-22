@@ -38,6 +38,13 @@ const PATHS = {
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   restore: "M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4",
   percent: "M19 5L5 19M7 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4M17 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4",
+  // Spec next-ui-build-4, ticket 07: the mockup's paths for the Reports
+  // toolbar's CSV (a download arrow) and Export (an export arrow), and the
+  // Export drawer's Excel (a sheet) and PDF (a page).
+  download: "M12 4v11M7 10l5 5l5-5M5 20h14",
+  export: "M12 15V4M7 9l5-5l5 5M5 14v6h14v-6",
+  sheet: "M5 4h14v16H5zM5 9h14M5 14h14M10 4v16",
+  pdf: "M6 3h9l4 4v14H6zM15 3v4h4M9 13h6M9 17h4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

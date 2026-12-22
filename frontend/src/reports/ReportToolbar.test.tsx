@@ -4,12 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { theme } from "../theme";
 import type { ReportRange } from "./format";
-import {
-  ALL_CUSTOMERS,
-  EXPORT_SOON,
-  ReportToolbar,
-  type ReportToolbarProps,
-} from "./ReportToolbar";
+import { ALL_CUSTOMERS, ReportToolbar, type ReportToolbarProps } from "./ReportToolbar";
 import type { ReportCustomer, Selection } from "./useReport";
 
 const TODAY = "2026-12-21"; // a Monday
@@ -342,18 +337,12 @@ describe("CSV and Export", () => {
     expect(screen.getByRole("button", { name: "CSV" })).toBeDisabled();
   });
 
-  it("has Export, disabled until its drawer comes", async () => {
-    const user = userEvent.setup();
+  it("has no Export without its drawer", () => {
     renderToolbar();
-
-    const exportButton = screen.getByRole("button", { name: "Export" });
-    expect(exportButton).toHaveAttribute("aria-disabled", "true");
-    expect(exportButton).toHaveAccessibleDescription(EXPORT_SOON);
-    await user.hover(exportButton);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(EXPORT_SOON);
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
   });
 
-  it("opens Export once it is wired", async () => {
+  it("opens the Export drawer", async () => {
     const user = userEvent.setup();
     const onExport = vi.fn();
     renderToolbar({ onExport });
@@ -361,5 +350,14 @@ describe("CSV and Export", () => {
     await user.click(screen.getByRole("button", { name: "Export" }));
 
     expect(onExport).toHaveBeenCalledTimes(1);
+  });
+
+  it("show the mockup's icons: a download arrow and an export arrow", () => {
+    renderToolbar({ onExport: vi.fn() });
+
+    const icon = (name: string) =>
+      screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("data-icon");
+    expect(icon("CSV")).toBe("download");
+    expect(icon("Export")).toBe("export");
   });
 });
