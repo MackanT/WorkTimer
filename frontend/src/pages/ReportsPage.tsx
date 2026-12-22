@@ -17,7 +17,10 @@
  *
  * The sort of the breakdown is the page's: CSV downloads the table as it is
  * sorted (csv.ts). The charts are ChartsSection.tsx's, which gets the report,
- * the customers and a way to choose others.
+ * the customers and a way to choose others. While the page shows the report
+ * before and loads a new one (`stale`), CSV and Export are disabled: the CSV
+ * is always one answer's rows under that answer's name, and Export never
+ * opens on the range before.
  *
  * Export opens the Export drawer in the shell's FormHost (D11, ticket 07),
  * through the page's FormOpener, with the range the page shows and its
@@ -131,6 +134,7 @@ export function ReportsPage() {
                 downloadCsv(csvFileName(report, customers), csvText(breakdownRows(report, sort))))
             }
             onExport={() => openForm({ kind: "export", range: report?.range, customers })}
+            loading={stale}
             phone={phone}
           />
         )}

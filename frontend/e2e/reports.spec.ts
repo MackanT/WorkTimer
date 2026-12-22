@@ -308,11 +308,8 @@ test.describe("at a phone's width", () => {
   test("the tiles sit two by two, and nothing is wider than the screen", async ({ page }) => {
     await page.goto("/next/reports");
     await expect(tile(page, "Total hours")).toBeVisible();
-    // The breakdown's empty state: the time charts say the same (ticket 05).
-    const noTime = page
-      .getByRole("region", { name: "Breakdown" })
-      .getByText("No time in this range.");
-    await expect(table(page).or(noTime)).toBeVisible();
+    // The table shows with or without time: without, "No time in this range." under it.
+    await expect(table(page)).toBeVisible();
 
     const names = ["Total hours", "Amount", "Bonus", "Entries", "Active days", "Of target"];
     const boxes = await Promise.all(names.map((name) => tile(page, name).boundingBox()));

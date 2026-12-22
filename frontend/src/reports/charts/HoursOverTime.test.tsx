@@ -317,4 +317,38 @@ describe("Hours over time", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(drawn.charts).toEqual([]);
   });
+
+  it("says so without time by week or by month too: no empty columns, no 0 h average", () => {
+    const weeks: Bucket[] = [
+      { start: "2026-12-01", end: "2026-12-06", whole: false, hours: {} },
+      { start: "2026-12-07", end: "2026-12-13", whole: true, hours: {} },
+      { start: "2026-12-14", end: "2026-12-20", whole: true, hours: {} },
+      { start: "2026-12-21", end: TODAY, whole: false, hours: {} },
+    ];
+    const months: Bucket[] = [
+      { start: "2026-10-01", end: "2026-10-31", whole: true, hours: {} },
+      { start: "2026-11-01", end: "2026-11-30", whole: true, hours: {} },
+      { start: "2026-12-01", end: TODAY, whole: false, hours: {} },
+    ];
+    for (const [step, buckets] of [
+      ["week", weeks],
+      ["month", months],
+    ] as const) {
+      const { unmount } = render(
+        <FluentProvider theme={theme}>
+          <HoursOverTime
+            series={overTime(report({}, { over_time: { step, buckets } }))}
+            color="#fbbf24"
+            phone={false}
+          />
+        </FluentProvider>,
+      );
+
+      expect(screen.getByText("No time in this range.")).toBeInTheDocument();
+      expect(screen.queryByRole("img")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Average/)).not.toBeInTheDocument();
+      expect(drawn.charts).toEqual([]);
+      unmount();
+    }
+  });
 });

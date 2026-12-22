@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addDays,
   dayCount,
+  dayNumber,
   deltaText,
   formatNumber,
   hoursText,
@@ -11,6 +12,7 @@ import {
   periodName,
   rangeLabel,
   targetPercent,
+  weekday,
   type ReportRange,
 } from "./format";
 
@@ -109,6 +111,60 @@ describe("days", () => {
     expect(isoWeek("2027-01-04")).toBe(1);
     expect(isoWeek("2025-12-29")).toBe(1); // Monday of week 1 of 2026
     expect(isoWeek("2021-01-03")).toBe(53); // a Sunday in week 53 of 2020
+  });
+});
+
+describe("days before 1970", () => {
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const name = (day: string) => DAYS[weekday(dayNumber(day))];
+
+  it("have their weekday, Monday 0 to Sunday 6, never a negative one", () => {
+    expect(name("1970-01-01")).toBe("Thu");
+    expect(name("1969-12-31")).toBe("Wed");
+    expect(name("1969-12-29")).toBe("Mon");
+    expect(name("1969-12-28")).toBe("Sun");
+    expect(name("1969-03-04")).toBe("Tue");
+    expect(name("1900-01-01")).toBe("Mon");
+    expect(name("1900-12-30")).toBe("Sun");
+    for (let day = "1969-12-01"; day <= "1970-01-10"; day = addDays(day, 1)) {
+      const n = weekday(dayNumber(day));
+      expect(n).toBeGreaterThanOrEqual(0);
+      expect(n).toBeLessThan(7);
+    }
+  });
+
+  it("have ISO week numbers across a year's end", () => {
+    expect(isoWeek("1969-03-04")).toBe(10);
+    expect(isoWeek("1969-12-22")).toBe(52);
+    expect(isoWeek("1969-12-28")).toBe(52); // the Sunday of week 52 of 1969
+    expect(isoWeek("1969-12-29")).toBe(1); // the Monday of week 1 of 1970
+    expect(isoWeek("1969-12-31")).toBe(1);
+    expect(isoWeek("1968-12-29")).toBe(52); // a Sunday in week 52 of 1968
+    expect(isoWeek("1968-12-30")).toBe(1); // the Monday of week 1 of 1969
+    expect(isoWeek("1964-12-31")).toBe(53); // 1964 has 53 weeks
+    expect(isoWeek("1965-01-03")).toBe(53);
+    expect(isoWeek("1900-01-01")).toBe(1);
+    expect(isoWeek("1900-12-30")).toBe(52);
+    expect(isoWeek("1900-12-31")).toBe(1); // the Monday of week 1 of 1901
+    expect(isoWeek("1905-01-01")).toBe(52); // a Sunday in week 52 of 1904
+  });
+
+  it("name a day, a week and a month in 1969 and 1900", () => {
+    expect(rangeLabel(range("day", "1969-03-04", "1969-03-04", false))).toBe("Tue 4 Mar 1969");
+    expect(rangeLabel(range("day", "1900-01-01", "1900-01-01", false))).toBe("Mon 1 Jan 1900");
+    expect(rangeLabel(range("week", "1969-12-29", "1970-01-04", false))).toBe(
+      "Week 1 · 29 Dec – 4 Jan 1970",
+    );
+    expect(rangeLabel(range("week", "1969-12-22", "1969-12-28", false))).toBe(
+      "Week 52 · 22 Dec – 28 Dec 1969",
+    );
+    expect(rangeLabel(range("week", "1900-12-31", "1901-01-06", false))).toBe(
+      "Week 1 · 31 Dec – 6 Jan 1901",
+    );
+    expect(rangeLabel(range("month", "1969-03-01", "1969-03-31", false))).toBe("March 1969");
+    expect(rangeLabel(range("custom", "1900-01-01", "1969-03-04", false))).toBe(
+      "1 Jan 1900 – 4 Mar 1969",
+    );
   });
 });
 

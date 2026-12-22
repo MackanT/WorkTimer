@@ -214,10 +214,36 @@ describe("the breakdown", () => {
     expect(within(amount).queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("says so when the range has no time", () => {
-    renderTable({ ...report(), breakdown: [] });
+  it("keeps its header and Total row without time, and says so under them, as the mockup", () => {
+    const empty = report();
+    renderTable({
+      ...empty,
+      totals: {
+        ...empty.totals,
+        hours: { value: 0, delta: null },
+        amounts: { values: [], delta: null },
+      },
+      breakdown: [],
+    });
 
-    expect(screen.getByText(NO_TIME_TEXT)).toBeInTheDocument();
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(
+      within(table())
+        .getAllByRole("columnheader")
+        .map((cell) => cell.textContent),
+    ).toEqual(["Customer / Project", "Hours↓", "Amount", "Share"]);
+    const [, body, foot] = within(table()).getAllByRole("rowgroup");
+    expect(within(body).queryAllByRole("row")).toEqual([]);
+    expect(cells(foot)).toEqual(["Total", "0.00", "0", ""]);
+    const note = screen.getByText(NO_TIME_TEXT);
+    // Under the table, inside the card.
+    expect(table().compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(table().contains(note)).toBe(false);
+    expect(screen.getByRole("region", { name: "Breakdown" })).toContainElement(note);
+  });
+
+  it("says nothing of an empty range while it has time", () => {
+    renderTable();
+
+    expect(screen.queryByText(NO_TIME_TEXT)).not.toBeInTheDocument();
   });
 });

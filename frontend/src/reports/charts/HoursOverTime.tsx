@@ -16,6 +16,9 @@
  *   customer's hours, the total and the average.
  * - Past 62 columns (a custom range of more than about five years) one area
  *   in one colour, the selected customer's or amber.
+ * - Without time in the range, by day, week or month alike, the empty state
+ *   "No time in this range.", as Cumulative vs target shows it: no empty
+ *   columns and no average of 0 h (series.ts gives no columns then).
  *
  * What it draws comes from series.ts's `overTime`; this only makes the
  * ECharts option of it.

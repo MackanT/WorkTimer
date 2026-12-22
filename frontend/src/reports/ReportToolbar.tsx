@@ -19,6 +19,10 @@
  *   mockup's download arrow;
  * - Export, with its export arrow, which opens the Export drawer (ticket 07:
  *   the page's `onExport`); disabled without it.
+ *
+ * CSV and Export are disabled while the page still shows the report before
+ * and loads the new one (`loading`): the CSV's rows and name then always come
+ * from one answer, and Export never opens on the range before.
  */
 import {
   Button,
@@ -155,6 +159,8 @@ export interface ReportToolbarProps {
   onCsv?: () => void;
   /** Opens the Export drawer; disabled without it. */
   onExport?: () => void;
+  /** The report shown is the one before, and the new one is loading: no CSV or Export yet. */
+  loading?: boolean;
   /** A narrow window: the customers and the stepper take a line each. */
   phone?: boolean;
 }
@@ -168,6 +174,7 @@ export function ReportToolbar({
   onSelection,
   onCsv,
   onExport,
+  loading = false,
   phone = false,
 }: ReportToolbarProps) {
   const styles = useStyles();
@@ -242,13 +249,17 @@ export function ReportToolbar({
       </div>
       <span className={styles.spacer} />
       <div className={styles.actions}>
-        <Button icon={<Icon name="download" size={16} />} disabled={!onCsv} onClick={onCsv}>
+        <Button
+          icon={<Icon name="download" size={16} />}
+          disabled={!onCsv || loading}
+          onClick={onCsv}
+        >
           CSV
         </Button>
         <Button
           appearance="primary"
           icon={<Icon name="export" size={16} strokeWidth={2} />}
-          disabled={!onExport}
+          disabled={!onExport || loading}
           onClick={onExport}
         >
           Export

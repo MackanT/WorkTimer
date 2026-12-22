@@ -184,7 +184,9 @@ describe("the Reports page", () => {
       expect(within(card).getByText(NO_TIME_TEXT)).toBeInTheDocument();
     }
     expect(totalHours()).toContain("0.0");
-    expect(screen.queryByRole("table", { name: "Breakdown" })).not.toBeInTheDocument();
+    // The table keeps its header and Total row, the note under them (the mockup's).
+    const table = within(breakdown).getByRole("table", { name: "Breakdown" });
+    expect(within(table).getByRole("rowheader", { name: "Total" })).toBeInTheDocument();
   });
 
   it("keeps the report while the previous month loads, then shows it", async () => {
@@ -204,6 +206,9 @@ describe("the Reports page", () => {
     const busy = screen.getByRole("group", { name: "Total hours" }).closest("[aria-busy]");
     expect(busy).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    // No CSV or Export of December meanwhile.
+    expect(screen.getByRole("button", { name: "CSV" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
 
     november.resolve(json(report(-1)));
 
@@ -211,6 +216,8 @@ describe("the Reports page", () => {
     expect(totalHours()).toContain("40.0");
     expect(screen.getByRole("group", { name: "Total hours" }).closest("[aria-busy]")).toBeNull();
     expect(screen.getByRole("button", { name: "Next month" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "CSV" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Export" })).toBeEnabled();
   });
 
   it("shows a failed step's error instead of a report, and the toolbar steps back", async () => {
@@ -285,10 +292,9 @@ describe("the customers", () => {
 });
 
 describe("CSV", () => {
-  it("downloads the breakdown as the table is sorted", async () => {
-    const user = userEvent.setup();
+  /** The files CSV downloads: their names and contents (jsdom has no object URLs). */
+  function catchDownloads() {
     const blobs: Blob[] = [];
-    // jsdom has no object URLs.
     vi.stubGlobal(
       "URL",
       class extends URL {
@@ -305,6 +311,12 @@ describe("CSV", () => {
     ) {
       names.push(this.download);
     });
+    return { blobs, names };
+  }
+
+  it("downloads the breakdown as the table is sorted", async () => {
+    const user = userEvent.setup();
+    const { blobs, names } = catchDownloads();
     renderReports();
     const table = await screen.findByRole("table", { name: "Breakdown" });
 
@@ -320,6 +332,45 @@ describe("CSV", () => {
       "Acme Analytics,Workshops,10.00,950,EUR,20",
       "Granvik Logistik,,40.00,30000,SEK,80",
       "Granvik Logistik,Route planning,40.00,30000,SEK,80",
+      "",
+    ]);
+  });
+
+  it("waits for the new customers' report, then downloads that one under its name", async () => {
+    const user = userEvent.setup();
+    const { blobs, names } = catchDownloads();
+    const acme = deferred<Response>();
+    renderReports((url) =>
+      url.searchParams.get("customer_id") === "1" ? acme.promise : monthAnswer(url),
+    );
+    await screen.findByRole("table", { name: "Breakdown" });
+
+    await user.click(screen.getByRole("button", { name: "Customers: All customers" }));
+    const list = await screen.findByRole("group", { name: "Customers", hidden: true });
+    await user.click(within(list).getByRole("checkbox", { name: "Acme Analytics", hidden: true }));
+
+    // All customers' rows stay on screen meanwhile, and CSV waits.
+    const csv = screen.getByRole("button", { name: "CSV", hidden: true });
+    await waitFor(() => expect(csv).toBeDisabled());
+    const all = report(0);
+    acme.resolve(
+      json({
+        ...all,
+        totals: { ...all.totals, hours: { value: 10, delta: null } },
+        breakdown: all.breakdown.filter((c) => c.id === 1),
+      }),
+    );
+    await waitFor(() => expect(csv).toBeEnabled());
+    // Done closes the list; the page is back in the accessibility tree once its focus trap lets go.
+    await user.click(within(list).getByRole("button", { name: "Done", hidden: true }));
+    await user.click(await screen.findByRole("button", { name: "CSV" }));
+
+    expect(names).toEqual(["report_Acme Analytics_2026-12-01_2026-12-21.csv"]);
+    const text = new TextDecoder().decode((await blobs[0].arrayBuffer()).slice(3));
+    expect(text.split("\r\n")).toEqual([
+      "Customer,Project,Hours,Amount,Currency,Share",
+      "Acme Analytics,,10.00,950,EUR,100",
+      "Acme Analytics,Workshops,10.00,950,EUR,100",
       "",
     ]);
   });

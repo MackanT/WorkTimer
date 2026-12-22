@@ -9,8 +9,10 @@
  * breakdownRows, which the CSV writes in the same order); Amount does not, as
  * it mixes currencies. The sorted header carries `aria-sort` and an arrow; a
  * click turns it around. The sort is the page's, so the CSV downloads the
- * table as shown. Without time in the range the table gives way to "No time
- * in this range.". On a narrow window the table scrolls sideways in its card.
+ * table as shown. Without time in the range the table keeps its header and
+ * Total row (0.00 hours, an amount of 0, no share) with "No time in this
+ * range." under them, as the mockup shows it. On a narrow window the table
+ * scrolls sideways in its card.
  */
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useId } from "react";
@@ -133,6 +135,11 @@ export function Breakdown({ report, sort, onSort }: BreakdownProps) {
   const headingId = useId();
   const rows = breakdownRows(report, sort);
   const { totals } = report;
+  const empty = rows.length === 0;
+  // The totals row's amounts per currency, "0" without any (the tiles' way).
+  const amounts = totals.amounts.values.length
+    ? totals.amounts.values.map(({ amount, currency }) => moneyText(amount, currency)).join(" · ")
+    : "0";
   const head = (...classes: string[]) => mergeClasses(styles.cell, styles.head, ...classes);
   const foot = (align: string) => mergeClasses(styles.cell, styles.footCell, align);
 
@@ -156,76 +163,66 @@ export function Breakdown({ report, sort, onSort }: BreakdownProps) {
       <h2 id={headingId} className={styles.heading}>
         Breakdown
       </h2>
-      {rows.length === 0 ? (
-        <div className={styles.empty}>{NO_TIME_TEXT}</div>
-      ) : (
-        <div className={styles.scroll}>
-          <table aria-labelledby={headingId} className={styles.table}>
-            <thead>
-              <tr>
-                {sortable("name", "Customer / Project", head(styles.left, styles.nameCol))}
-                {sortable("hours", "Hours", head(styles.right, styles.hoursCol))}
-                <th scope="col" className={head(styles.right, styles.amountCol)}>
-                  Amount
-                </th>
-                {sortable("share", "Share", head(styles.right, styles.shareCol))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, index) => {
-                const cell = mergeClasses(
-                  styles.cell,
-                  index === rows.length - 1 && styles.lastRow,
-                  row.kind === "customer" ? styles.customer : styles.project,
-                );
-                return (
-                  <tr key={`${row.kind}:${row.id}`} data-kind={row.kind}>
-                    <th scope="row" className={mergeClasses(cell, styles.left)}>
-                      <div
-                        className={mergeClasses(
-                          styles.name,
-                          row.kind === "project" && styles.indent,
-                        )}
-                      >
-                        {row.kind === "customer" && (
-                          <span
-                            className={styles.dot}
-                            style={{ backgroundColor: row.color ?? "transparent" }}
-                            aria-hidden="true"
-                            data-dot=""
-                          />
-                        )}
-                        <span>{row.name}</span>
-                      </div>
-                    </th>
-                    <td className={mergeClasses(cell, styles.right)}>{hoursText(row.hours)}</td>
-                    <td className={mergeClasses(cell, styles.right)}>
-                      {moneyText(row.amount, row.currency)}
-                    </td>
-                    <td className={mergeClasses(cell, styles.right)}>
-                      {row.share === null ? "" : `${formatNumber(row.share, 0)} %`}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-            <tfoot>
-              <tr>
-                <th scope="row" className={foot(styles.left)}>
-                  Total
-                </th>
-                <td className={foot(styles.right)}>{hoursText(totals.hours.value)}</td>
-                <td className={foot(styles.right)}>
-                  {totals.amounts.values
-                    .map(({ amount, currency }) => moneyText(amount, currency))
-                    .join(" · ")}
-                </td>
-                <td className={foot(styles.right)}>100 %</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      )}
+      <div className={styles.scroll}>
+        <table aria-labelledby={headingId} className={styles.table}>
+          <thead>
+            <tr>
+              {sortable("name", "Customer / Project", head(styles.left, styles.nameCol))}
+              {sortable("hours", "Hours", head(styles.right, styles.hoursCol))}
+              <th scope="col" className={head(styles.right, styles.amountCol)}>
+                Amount
+              </th>
+              {sortable("share", "Share", head(styles.right, styles.shareCol))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => {
+              const cell = mergeClasses(
+                styles.cell,
+                index === rows.length - 1 && styles.lastRow,
+                row.kind === "customer" ? styles.customer : styles.project,
+              );
+              return (
+                <tr key={`${row.kind}:${row.id}`} data-kind={row.kind}>
+                  <th scope="row" className={mergeClasses(cell, styles.left)}>
+                    <div
+                      className={mergeClasses(styles.name, row.kind === "project" && styles.indent)}
+                    >
+                      {row.kind === "customer" && (
+                        <span
+                          className={styles.dot}
+                          style={{ backgroundColor: row.color ?? "transparent" }}
+                          aria-hidden="true"
+                          data-dot=""
+                        />
+                      )}
+                      <span>{row.name}</span>
+                    </div>
+                  </th>
+                  <td className={mergeClasses(cell, styles.right)}>{hoursText(row.hours)}</td>
+                  <td className={mergeClasses(cell, styles.right)}>
+                    {moneyText(row.amount, row.currency)}
+                  </td>
+                  <td className={mergeClasses(cell, styles.right)}>
+                    {row.share === null ? "" : `${formatNumber(row.share, 0)} %`}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" className={foot(styles.left)}>
+                Total
+              </th>
+              <td className={foot(styles.right)}>{hoursText(totals.hours.value)}</td>
+              <td className={foot(styles.right)}>{amounts}</td>
+              <td className={foot(styles.right)}>{empty ? "" : "100 %"}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      {empty && <div className={styles.empty}>{NO_TIME_TEXT}</div>}
     </section>
   );
 }

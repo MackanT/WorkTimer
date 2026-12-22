@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import { AMBER } from "../../theme";
-import { addDays, dayNumber } from "../format";
+import { addDays, dayNumber, weekday } from "../format";
 import {
   averageAt,
   barsSummary,
@@ -9,6 +9,7 @@ import {
   customerColor,
   customerGroups,
   cumulative,
+  dayTitle,
   hoursLabel,
   labelledAtEnd,
   MAX_STACKED_COLUMNS,
@@ -39,8 +40,7 @@ function customer(id: number, name: string, color: string | null = null) {
 function days(start: string, end: string, hours: Record<string, Hours> = {}): Report["days"] {
   const out: Report["days"] = [];
   for (let day = start; day <= end; day = addDays(day, 1)) {
-    const weekday = (dayNumber(day) + 3) % 7;
-    out.push({ date: day, workday: weekday < 5, hours: hours[day] ?? {} });
+    out.push({ date: day, workday: weekday(dayNumber(day)) < 5, hours: hours[day] ?? {} });
   }
   return out;
 }
@@ -327,6 +327,31 @@ describe("Hours over time by week and by month", () => {
     expect(overTime(single).average).toBeNull();
   });
 
+  it("has no columns and no line without time, by week or by month", () => {
+    const noWeeks = overTime(
+      columns("week", [
+        bucket("2026-10-05", "2026-10-11", true, {}),
+        bucket("2026-10-12", "2026-10-18", true, {}),
+        bucket("2026-10-19", "2026-10-25", false, {}),
+      ]),
+    );
+    expect(noWeeks.columns).toEqual([]);
+    expect(noWeeks.average).toBeNull();
+    expect(noWeeks.averageLabel).toBeNull();
+    expect(noWeeks.subtitle).toBe("Hours per week");
+
+    const noMonths = overTime(
+      columns("month", [
+        bucket("2026-01-01", "2026-01-31", true, {}),
+        bucket("2026-02-01", "2026-02-28", true, { 1: 0 }),
+        bucket("2026-03-01", "2026-03-31", true, {}),
+      ]),
+    );
+    expect(noMonths.columns).toEqual([]);
+    expect(noMonths.average).toBeNull();
+    expect(noMonths.subtitle).toBe("Hours per month");
+  });
+
   it("names months, with the year when the range spans two", () => {
     const series = overTime(
       columns("month", [
@@ -366,6 +391,70 @@ describe("Hours over time by week and by month", () => {
 
     expect(overTime(monthly(MAX_STACKED_COLUMNS)).stacked).toBe(true);
     expect(overTime(monthly(MAX_STACKED_COLUMNS + 1)).stacked).toBe(false);
+  });
+});
+
+describe("days before 1970", () => {
+  it("name their weekday in a tooltip", () => {
+    expect(dayTitle("1969-03-04")).toBe("Tue 4 Mar 1969");
+    expect(dayTitle("1969-12-28")).toBe("Sun 28 Dec 1969");
+    expect(dayTitle("1900-01-01")).toBe("Mon 1 Jan 1900");
+  });
+
+  it("label day columns with their weekday", () => {
+    const list = days("1969-12-27", "1969-12-29", {
+      "1969-12-27": { 1: 2 },
+      "1969-12-29": { 1: 3 },
+    });
+    expect(list.map((day) => day.workday)).toEqual([false, false, true]);
+    const series = overTime(report(list));
+
+    expect(series.columns.map((column) => [column.label, column.title])).toEqual([
+      ["27 Dec", "Sat 27 Dec 1969"],
+      ["29 Dec", "Mon 29 Dec 1969"],
+    ]);
+  });
+
+  it("number ISO weeks across the year's end, in 1969 and 1900", () => {
+    const bucket = (start: string, end: string): Bucket => ({
+      start,
+      end,
+      whole: true,
+      hours: { 1: 8 },
+    });
+    // Each week's hours on its first day.
+    const weeks = (buckets: Bucket[]) => {
+      const hours = Object.fromEntries(buckets.map((b) => [b.start, b.hours]));
+      const list = days(buckets[0].start, buckets[buckets.length - 1].end, hours);
+      return overTime(report(list, { over_time: { step: "week", buckets } })).columns.map(
+        (column) => [column.label, column.title],
+      );
+    };
+
+    expect(
+      weeks([
+        bucket("1969-12-15", "1969-12-21"),
+        bucket("1969-12-22", "1969-12-28"),
+        bucket("1969-12-29", "1970-01-04"),
+        bucket("1970-01-05", "1970-01-11"),
+      ]),
+    ).toEqual([
+      ["W51", "Week 51 · 15 Dec – 21 Dec 1969"],
+      ["W52", "Week 52 · 22 Dec – 28 Dec 1969"],
+      ["W1", "Week 1 · 29 Dec – 4 Jan 1970"],
+      ["W2", "Week 2 · 5 Jan – 11 Jan 1970"],
+    ]);
+    expect(
+      weeks([
+        bucket("1900-01-01", "1900-01-07"),
+        bucket("1900-12-24", "1900-12-30"),
+        bucket("1900-12-31", "1901-01-06"),
+      ]),
+    ).toEqual([
+      ["W1", "Week 1 · 1 Jan – 7 Jan 1900"],
+      ["W52", "Week 52 · 24 Dec – 30 Dec 1900"],
+      ["W1", "Week 1 · 31 Dec – 6 Jan 1901"],
+    ]);
   });
 });
 

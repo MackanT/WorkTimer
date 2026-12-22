@@ -135,9 +135,14 @@ export function dayCount(start: IsoDay, end: IsoDay): number {
   return dayNumber(end) - dayNumber(start) + 1;
 }
 
-/** Monday 0 to Sunday 6 (1970-01-01 was a Thursday). */
-function weekday(n: number): number {
-  return (n + 3) % 7;
+/**
+ * The weekday of day number `n`: Monday 0 to Sunday 6 (1970-01-01 was a
+ * Thursday). `%` keeps the sign of a day before 1970, so the remainder is
+ * taken twice to keep it 0–6. The labels here, the charts' (series.ts) and
+ * the week's Monday (useReport.ts) all use this one.
+ */
+export function weekday(n: number): number {
+  return (((n + 3) % 7) + 7) % 7;
 }
 
 /** The ISO week number of a day: the week's Thursday decides its year. */

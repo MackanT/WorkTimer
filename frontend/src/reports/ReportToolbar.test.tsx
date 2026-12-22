@@ -352,6 +352,24 @@ describe("CSV and Export", () => {
     expect(onExport).toHaveBeenCalledTimes(1);
   });
 
+  it("wait while the report before is shown and the new one loads", async () => {
+    const user = userEvent.setup();
+    const onExport = vi.fn();
+    const { onCsv } = renderToolbar({ onExport, loading: true });
+
+    const csv = screen.getByRole("button", { name: "CSV" });
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(csv).toBeDisabled();
+    expect(exportButton).toBeDisabled();
+    await user.click(csv);
+    await user.click(exportButton);
+    expect(onCsv).not.toHaveBeenCalled();
+    expect(onExport).not.toHaveBeenCalled();
+    // Stepping and the customers do not wait.
+    expect(screen.getByRole("button", { name: "Previous month" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Customers: All customers" })).toBeEnabled();
+  });
+
   it("show the mockup's icons: a download arrow and an export arrow", () => {
     renderToolbar({ onExport: vi.fn() });
 

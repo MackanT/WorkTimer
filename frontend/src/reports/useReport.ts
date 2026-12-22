@@ -10,8 +10,11 @@
  * start before 1900, which the API refuses.
  *
  * The customer selection is remembered per browser and user, as ids under
- * localStorage `worktimer.reports.customers.<user_key>`: none means all. An id
- * the selector no longer offers (a customer since disabled or deleted, or
+ * localStorage `worktimer.reports.customers.<user_key>`: none means all.
+ * Reading it keeps only positive integers up to 2^31−1, the ids Postgres can
+ * hold, so a damaged value can never make every request fail (the API
+ * refuses an id outside them, and no answer would then come to drop it). An
+ * id the selector no longer offers (a customer since disabled or deleted, or
  * another user's) is dropped once a report says which are offered (its
  * enabled customers), and an answer asked for such an id is never shown: the
  * page waits for the one without it.
@@ -25,7 +28,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { components } from "../api/schema";
 import type { IsoDay } from "../time/format";
-import { addDays, dayCount, dayNumber, dayOf, type PeriodKind } from "./format";
+import { addDays, dayCount, dayNumber, dayOf, weekday, type PeriodKind } from "./format";
 
 export type Report = components["schemas"]["Report"];
 export type ReportCustomer = components["schemas"]["ReportCustomer"];
@@ -46,6 +49,9 @@ export const FIRST_DAY: IsoDay = "1900-01-01";
 
 /** The remembered customers' key, `<this>.<user_key>`. */
 export const CUSTOMERS_KEY = "worktimer.reports.customers";
+
+/** The largest id a customer can have: Postgres' integer, 2^31−1. */
+export const MAX_CUSTOMER_ID = 2 ** 31 - 1;
 
 // ── The request ─────────────────────────────────────────────────────────────
 
@@ -77,7 +83,7 @@ export function selectionStart(selection: Selection, today: IsoDay): IsoDay {
       return addDays(today, selection.offset);
     case "week": {
       const n = dayNumber(today);
-      return dayOf(n - ((n + 3) % 7) + 7 * selection.offset);
+      return dayOf(n - weekday(n) + 7 * selection.offset);
     }
     case "month":
       return monthStart(today, selection.offset);
@@ -123,7 +129,15 @@ function customersKey(userKey: number): string {
   return `${CUSTOMERS_KEY}.${userKey}`;
 }
 
-/** The user's remembered customer ids; none (all customers) when nothing usable is stored. */
+/** Whether `id` can be a customer's id: a positive integer up to MAX_CUSTOMER_ID. */
+function isCustomerId(id: unknown): id is number {
+  return Number.isInteger(id) && (id as number) >= 1 && (id as number) <= MAX_CUSTOMER_ID;
+}
+
+/**
+ * The user's remembered customer ids, without anything that cannot be an id;
+ * none (all customers) when nothing usable is stored.
+ */
 export function readCustomers(userKey: number): number[] {
   let stored: unknown;
   try {
@@ -132,7 +146,7 @@ export function readCustomers(userKey: number): number[] {
     return []; // storage blocked, or not JSON
   }
   if (!Array.isArray(stored)) return [];
-  return stored.filter((id): id is number => Number.isInteger(id));
+  return stored.filter(isCustomerId);
 }
 
 /** Remembers the user's customer ids in this browser. */

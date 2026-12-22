@@ -9,6 +9,7 @@ import {
   canStepForward,
   CUSTOMERS_KEY,
   keepOffered,
+  MAX_CUSTOMER_ID,
   OPENING,
   readCustomers,
   rememberCustomers,
@@ -133,6 +134,18 @@ describe("stepping", () => {
     expect(selectionStart({ period: "year", offset: -126 }, TODAY)).toBe("1900-01-01");
   });
 
+  it("finds a week's Monday before 1970 too", () => {
+    // Sunday 28 December 1969, Wednesday 31 December 1969, Monday 1 January 1900.
+    expect(selectionStart({ period: "week", offset: 0 }, "1969-12-28")).toBe("1969-12-22");
+    expect(selectionStart({ period: "week", offset: 0 }, "1969-12-31")).toBe("1969-12-29");
+    expect(selectionStart({ period: "week", offset: 0 }, "1900-01-07")).toBe("1900-01-01");
+    // From today: 3 120 weeks back is the week of Monday 6 March 1967.
+    expect(selectionStart({ period: "week", offset: -3120 }, TODAY)).toBe("1967-03-06");
+    // ‹ stops at the week of Monday 1 January 1900 (today Sunday 14 January 1900).
+    expect(canStepBack({ period: "week", offset: 0 }, "1900-01-14")).toBe(true);
+    expect(canStepBack({ period: "week", offset: -1 }, "1900-01-14")).toBe(false);
+  });
+
   it("disables ‹ where the range before would start before 1900", () => {
     expect(canStepBack({ period: "year", offset: -125 }, TODAY)).toBe(true); // to 1900
     expect(canStepBack({ period: "year", offset: -126 }, TODAY)).toBe(false);
@@ -162,6 +175,17 @@ describe("the remembered customers", () => {
     expect(readCustomers(3)).toEqual([]);
     window.localStorage.setItem(`${CUSTOMERS_KEY}.3`, '[1, "2", 2.5, 4]');
     expect(readCustomers(3)).toEqual([1, 4]);
+  });
+
+  it("keep only positive integers up to 2^31−1, so a damaged value cannot get stuck", () => {
+    expect(MAX_CUSTOMER_ID).toBe(2147483647);
+    window.localStorage.setItem(
+      `${CUSTOMERS_KEY}.3`,
+      JSON.stringify([0, -1, 1, 2147483647, 2147483648, 1e20, null, true, [2], { id: 3 }, 5]),
+    );
+    expect(readCustomers(3)).toEqual([1, 2147483647, 5]);
+    window.localStorage.setItem(`${CUSTOMERS_KEY}.3`, "[1e400, -0, 7]");
+    expect(readCustomers(3)).toEqual([7]);
   });
 
   it("drop the ids the report does not offer: a disabled customer's, an unknown one", () => {
@@ -247,5 +271,16 @@ describe("the report", () => {
     expect(shownAfter.length).toBeGreaterThan(0);
     expect(shownAfter.every((count) => count === 2)).toBe(true);
     expect(result.current.pending).toBe(false);
+  });
+
+  it("never asks for a damaged id: the first request is the one without it", async () => {
+    window.localStorage.setItem(`${CUSTOMERS_KEY}.3`, JSON.stringify([2, 2 ** 31, -4]));
+    const asked = mockApi();
+
+    const { result } = renderHook(() => useReport(OPENING), { wrapper });
+
+    await waitFor(() => expect(result.current.report).toBeDefined());
+    expect(asked).toEqual(["/api/reports?period=month&offset=0&customer_id=2"]);
+    expect(result.current.customers).toEqual([2]);
   });
 });

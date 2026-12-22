@@ -10,7 +10,8 @@
  *   draws more than eight series.
  * - Hours over time: the API's columns (`over_time`), per day, ISO week or
  *   month by the range's span. Day columns are the days with time; week and
- *   month columns every one of the range, empty ones too. Day columns get the
+ *   month columns every one of the range, empty ones too, once the range has
+ *   time (none without: the chart's empty state). Day columns get the
  *   7-day average (each column's mean with the six before it), week and month
  *   columns one flat line at the mean of the whole ones. Past
  *   MAX_STACKED_COLUMNS columns the chart is one area in one colour.
@@ -32,7 +33,7 @@
 import type { components } from "../../api/schema";
 import { AMBER, slate } from "../../theme";
 import type { IsoDay } from "../../time/format";
-import { dayNumber, formatNumber, isoWeek } from "../format";
+import { dayNumber, formatNumber, isoWeek, weekday } from "../format";
 
 type Report = components["schemas"]["Report"];
 
@@ -192,7 +193,7 @@ function parts(day: IsoDay): Parts {
     year: at.getUTCFullYear(),
     month: at.getUTCMonth(),
     date: at.getUTCDate(),
-    weekday: (n + 3) % 7, // 1970-01-01 was a Thursday
+    weekday: weekday(n),
   };
 }
 
@@ -311,8 +312,12 @@ export function overTime(report: Report): OverTimeSeries {
       ...columnLabels(step, bucket.start, bucket.end, report.range),
     };
   });
-  // The API lists every day of the range; the chart draws the days with time.
-  const columns = step === "day" ? all.filter((column) => column.total > 0) : all;
+  // The API lists every day of the range; the chart draws the days with time,
+  // and every week or month once the range has time at all. Without time
+  // there are no columns, so the chart shows its empty state, not empty
+  // columns under an average of 0 h.
+  const timed = all.some((column) => column.total > 0);
+  const columns = step === "day" ? all.filter((column) => column.total > 0) : timed ? all : [];
   const totals = columns.map((column) => column.total);
   const unit = step === "week" ? "week" : "month";
 
