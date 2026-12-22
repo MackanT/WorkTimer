@@ -1203,6 +1203,148 @@
         "title": "EnableProject",
         "type": "object"
       },
+      "ExportCustomer": {
+        "description": "A customer with time in the month, a disabled one too.",
+        "properties": {
+          "currency": {
+            "description": "ISO 4217 code: its files' amounts are in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Its projects with time in the month, in the user's order",
+            "items": {
+              "$ref": "#/components/schemas/ExportProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "projects"
+        ],
+        "title": "ExportCustomer",
+        "type": "object"
+      },
+      "ExportFile": {
+        "description": "The month and the ticked projects to export (POST /api/exports/excel,\nPOST /api/exports/pdf).",
+        "properties": {
+          "month": {
+            "description": "The month, YYYY-MM, on the user's calendar",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+            "title": "Month",
+            "type": "string"
+          },
+          "project_ids": {
+            "description": "The ticked projects' keys; 422 \"Tick at least one project\" when empty",
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "maximum": 2147483647.0,
+              "type": "integer"
+            },
+            "title": "Project Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "month",
+          "project_ids"
+        ],
+        "title": "ExportFile",
+        "type": "object"
+      },
+      "ExportMonthOption": {
+        "description": "A month the Export drawer's Month select offers.",
+        "properties": {
+          "label": {
+            "description": "Its name, \"November 2026\"",
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "description": "The month, YYYY-MM",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "ExportMonthOption",
+        "type": "object"
+      },
+      "ExportProject": {
+        "description": "A project with time in the month: a checkbox of the drawer.",
+        "properties": {
+          "hours": {
+            "description": "Its finished entries' hours dated in the month",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hours"
+        ],
+        "title": "ExportProject",
+        "type": "object"
+      },
+      "ExportTree": {
+        "description": "The Export drawer's months, and one month's customers and projects\n(GET /api/exports/tree). A running timer has no amount yet, so only\nfinished entries count; a deleted one never does.",
+        "properties": {
+          "customers": {
+            "description": "The customers with time in the month, in the user's order; empty when it has none",
+            "items": {
+              "$ref": "#/components/schemas/ExportCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "month": {
+            "description": "The month answered, YYYY-MM: last month when none was asked for",
+            "title": "Month",
+            "type": "string"
+          },
+          "months": {
+            "description": "The current month back to the first entry's, at least to last month, newest first",
+            "items": {
+              "$ref": "#/components/schemas/ExportMonthOption"
+            },
+            "title": "Months",
+            "type": "array"
+          }
+        },
+        "required": [
+          "months",
+          "month",
+          "customers"
+        ],
+        "title": "ExportTree",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4498,6 +4640,181 @@
         "summary": "Delete Entry",
         "tags": [
           "entries"
+        ]
+      }
+    },
+    "/api/exports/excel": {
+      "post": {
+        "description": "The owner's workbook of the ticked projects' entries in the month:\nevery entry, and totals per customer and project with the bonus.",
+        "operationId": "export_excel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "No project ticked, no time in the ticked projects, or not a month"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file could not be built: nothing downloads"
+          }
+        },
+        "summary": "Export Excel",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/exports/pdf": {
+      "post": {
+        "description": "A PDF per customer of the ticked projects' entries in the month, to\nsend them (no bonus): one customer's is a .pdf, several arrive as one\n.zip.",
+        "operationId": "export_pdf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "No project ticked, no time in the ticked projects, or not a month"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file could not be built: nothing downloads"
+          }
+        },
+        "summary": "Export Pdf",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/exports/tree": {
+      "get": {
+        "description": "The months to pick, and the month's customers with their projects and\nhours: those with finished entries dated in it, in the user's order.",
+        "operationId": "export_tree",
+        "parameters": [
+          {
+            "description": "The month, YYYY-MM, on the user's calendar; last month without one",
+            "in": "query",
+            "name": "month",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The month, YYYY-MM, on the user's calendar; last month without one",
+              "title": "Month"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportTree"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Tree",
+        "tags": [
+          "exports"
         ]
       }
     },

@@ -9,6 +9,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     Field,
@@ -1156,3 +1157,71 @@ class Report(BaseModel):
     breakdown: list[ReportBreakdownCustomer] = Field(description="Most hours first")
     work_items: list[ReportWorkItem] = Field(
         description="The top 10 by hours, most first; untagged time left out")
+
+
+# ── Exports (/api/exports/tree, /excel and /pdf; spec next-ui-build-4 D1) ───
+
+
+def _a_month(month: str) -> str:
+    """The month, refused unless it has a first day (year 0 has none)."""
+    date.fromisoformat(f"{month}-01")
+    return month
+
+
+ExportMonth = Annotated[str, StringConstraints(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                        AfterValidator(_a_month)]
+"""A month on the user's calendar, YYYY-MM."""
+
+MAX_PROJECT_KEY = 2**31 - 1
+"""A project's key is a Postgres integer."""
+
+ProjectKey = Annotated[int, Field(gt=0, le=MAX_PROJECT_KEY)]
+
+
+class ExportMonthOption(BaseModel):
+    """A month the Export drawer's Month select offers."""
+
+    value: str = Field(description="The month, YYYY-MM")
+    label: str = Field(description="Its name, \"November 2026\"")
+
+
+class ExportProject(BaseModel):
+    """A project with time in the month: a checkbox of the drawer."""
+
+    id: int = Field(description="The project's key")
+    name: str
+    hours: float = Field(description="Its finished entries' hours dated in the month")
+
+
+class ExportCustomer(BaseModel):
+    """A customer with time in the month, a disabled one too."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    currency: str = Field(description="ISO 4217 code: its files' amounts are in it")
+    projects: list[ExportProject] = Field(
+        description="Its projects with time in the month, in the user's order")
+
+
+class ExportTree(BaseModel):
+    """The Export drawer's months, and one month's customers and projects
+    (GET /api/exports/tree). A running timer has no amount yet, so only
+    finished entries count; a deleted one never does."""
+
+    months: list[ExportMonthOption] = Field(
+        description="The current month back to the first entry's, at least to last month, "
+                    "newest first")
+    month: str = Field(description="The month answered, YYYY-MM: last month when none was "
+                                   "asked for")
+    customers: list[ExportCustomer] = Field(
+        description="The customers with time in the month, in the user's order; empty when "
+                    "it has none")
+
+
+class ExportFile(BaseModel):
+    """The month and the ticked projects to export (POST /api/exports/excel,
+    POST /api/exports/pdf)."""
+
+    month: ExportMonth = Field(description="The month, YYYY-MM, on the user's calendar")
+    project_ids: list[ProjectKey] = Field(
+        description="The ticked projects' keys; 422 \"Tick at least one project\" when empty")

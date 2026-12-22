@@ -332,6 +332,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exports/excel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Excel
+         * @description The owner's workbook of the ticked projects' entries in the month:
+         *     every entry, and totals per customer and project with the bonus.
+         */
+        post: operations["export_excel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Pdf
+         * @description A PDF per customer of the ticked projects' entries in the month, to
+         *     send them (no bonus): one customer's is a .pdf, several arrive as one
+         *     .zip.
+         */
+        post: operations["export_pdf"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Tree
+         * @description The months to pick, and the month's customers with their projects and
+         *     hours: those with finished entries dated in it, in the user's order.
+         */
+        get: operations["export_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -1551,6 +1615,103 @@ export interface components {
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+        };
+        /**
+         * ExportCustomer
+         * @description A customer with time in the month, a disabled one too.
+         */
+        ExportCustomer: {
+            /**
+             * Currency
+             * @description ISO 4217 code: its files' amounts are in it
+             */
+            currency: string;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Projects
+             * @description Its projects with time in the month, in the user's order
+             */
+            projects: components["schemas"]["ExportProject"][];
+        };
+        /**
+         * ExportFile
+         * @description The month and the ticked projects to export (POST /api/exports/excel,
+         *     POST /api/exports/pdf).
+         */
+        ExportFile: {
+            /**
+             * Month
+             * @description The month, YYYY-MM, on the user's calendar
+             */
+            month: string;
+            /**
+             * Project Ids
+             * @description The ticked projects' keys; 422 "Tick at least one project" when empty
+             */
+            project_ids: number[];
+        };
+        /**
+         * ExportMonthOption
+         * @description A month the Export drawer's Month select offers.
+         */
+        ExportMonthOption: {
+            /**
+             * Label
+             * @description Its name, "November 2026"
+             */
+            label: string;
+            /**
+             * Value
+             * @description The month, YYYY-MM
+             */
+            value: string;
+        };
+        /**
+         * ExportProject
+         * @description A project with time in the month: a checkbox of the drawer.
+         */
+        ExportProject: {
+            /**
+             * Hours
+             * @description Its finished entries' hours dated in the month
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * ExportTree
+         * @description The Export drawer's months, and one month's customers and projects
+         *     (GET /api/exports/tree). A running timer has no amount yet, so only
+         *     finished entries count; a deleted one never does.
+         */
+        ExportTree: {
+            /**
+             * Customers
+             * @description The customers with time in the month, in the user's order; empty when it has none
+             */
+            customers: components["schemas"]["ExportCustomer"][];
+            /**
+             * Month
+             * @description The month answered, YYYY-MM: last month when none was asked for
+             */
+            month: string;
+            /**
+             * Months
+             * @description The current month back to the first entry's, at least to last month, newest first
+             */
+            months: components["schemas"]["ExportMonthOption"][];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3679,6 +3840,145 @@ export interface operations {
             };
             /** @description The entry is a running timer's */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_excel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportFile"];
+            };
+        };
+        responses: {
+            /** @description The file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No project ticked, no time in the ticked projects, or not a month */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file could not be built: nothing downloads */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    export_pdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportFile"];
+            };
+        };
+        responses: {
+            /** @description The file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No project ticked, no time in the ticked projects, or not a month */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file could not be built: nothing downloads */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    export_tree: {
+        parameters: {
+            query?: {
+                /** @description The month, YYYY-MM, on the user's calendar; last month without one */
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportTree"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
