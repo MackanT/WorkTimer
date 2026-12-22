@@ -69,6 +69,13 @@ def _work_item(git_id) -> int | None:
     return int(git_id) if git_id else None
 
 
+def _work_item_label(item: str) -> str:
+    """SQL for a work item's label, with the work_items cache joined as `w`:
+    "<ref> - <title>", the id (the column `item`) alone when the item isn't
+    cached. The exports and the new front end's Reports label items so."""
+    return f"concat_ws(' - ', coalesce(w.display_ref, {item}::text), w.title)"
+
+
 def _clean_expiry(token_expires) -> date | None:
     """A token-expiry form value: empty → None; anything but YYYY-MM-DD is an
     error at save time, not a warning that silently never comes."""
@@ -377,6 +384,73 @@ class TrackerUse:
     integration_type: str
     customers: tuple[str, ...]
     projects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReportCustomerRow:
+    """A customer, enabled or not, as the new front end's Reports knows it
+    (spec next-ui-build-4 D2): its colour, currency and expected work %."""
+
+    customer_id: int
+    customer_name: str
+    color: str | None
+    """The colour as stored, or None."""
+    currency: str
+    expected_work_pct: float | None
+    """Its share of a full-time target in percent, or None when it has none."""
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class ReportProjectRow:
+    """A project's time in a report range (spec next-ui-build-4 D2, D3), for
+    a project with entries there. Money is in the customer's currency."""
+
+    customer_id: int
+    customer_name: str
+    currency: str
+    project_id: int
+    project_name: str
+    hours: float
+    """Running timers counted up to now."""
+    amount: Decimal
+    """The completed entries' cost, plus each running timer's hours so far at
+    its own rate (wage_snapshot)."""
+    bonus: Decimal
+    """The completed entries' user_bonus, plus each running timer's hours so
+    far × its rate × its bonus_pct_snapshot, the way a stop prices it."""
+
+
+@dataclass(frozen=True)
+class ReportDayRow:
+    """A customer's hours on one day of a report range: the (local) day the
+    entries start on, running timers counted up to now."""
+
+    day: date
+    customer_id: int
+    hours: float
+
+
+@dataclass(frozen=True)
+class ReportCounts:
+    """How many entries a report range has, and on how many days."""
+
+    entries: int
+    """Running timers included."""
+    active_days: int
+    """The distinct (local) days the entries start on."""
+
+
+@dataclass(frozen=True)
+class ReportWorkItemRow:
+    """A work item's hours in a report range, for one customer."""
+
+    work_item_id: int
+    customer_id: int
+    label: str
+    """"<ref> - <title>" from the work_items cache as export_entries builds
+    it, the id alone when the item isn't cached."""
+    hours: float
 
 
 class TimerConflict(ValueError):
@@ -3275,6 +3349,117 @@ class PgDatabase:
             """,
             self._report_params(start, end, customers))
 
+    # The new front end's Reports (spec next-ui-build-4 D2, D3): typed rows,
+    # customers by key, counted by _REPORT_FROM's rules. The amount is the
+    # completed entries' cost plus each running timer's hours so far at its
+    # own rate (wage_snapshot); the bonus the completed entries' user_bonus
+    # plus those hours × the rate × its bonus_pct_snapshot, the way a stop
+    # prices it. NiceGUI's report_* methods above stay as they are.
+
+    _REPORT_ENTRIES = """
+        from time_entries te
+        join projects p on p.key_project = te.fk_project
+        join customers c on c.key_customer = p.fk_customer
+        where te.deleted_at is null and te.fk_date between %(first)s and %(last)s
+          and (%(customers)s::integer[] is null or c.key_customer = any(%(customers)s::integer[]))
+    """
+    _REPORT_SO_FAR = "extract(epoch from now() - te.started_at) / 3600"
+    _REPORT_AMOUNT = (f"case when te.ended_at is null "
+                      f"then {_REPORT_SO_FAR} * coalesce(te.wage_snapshot, 0) else te.cost end")
+    _REPORT_BONUS = (f"case when te.ended_at is null "
+                     f"then {_REPORT_SO_FAR} * coalesce(te.wage_snapshot, 0) "
+                     f"* coalesce(te.bonus_pct_snapshot, 0) else te.user_bonus end")
+
+    @staticmethod
+    def _report_keys(start: date, end: date, customer_ids=None) -> dict:
+        """A range's first and last date keys (YYYYMMDD) and the customers'
+        keys; no customers (None or empty) = all."""
+        return {"first": _date_key(start), "last": _date_key(end),
+                "customers": sorted({int(c) for c in customer_ids}) if customer_ids else None}
+
+    def report_customers(self) -> list[ReportCustomerRow]:
+        """Every customer, enabled or not, by name: Reports offers the
+        enabled ones and counts a disabled one's time."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "select c.key_customer, c.customer_name, c.color, c.currency, "
+                "c.expected_work_pct, c.is_enabled from customers c "
+                'order by c.customer_name collate "C", c.key_customer').fetchall()
+        return [ReportCustomerRow(int(key), name, color, currency,
+                                  None if pct is None else float(pct), bool(enabled))
+                for key, name, color, currency, pct, enabled in rows]
+
+    def report_projects(self, start: date, end: date,
+                        customer_ids=None) -> list[ReportProjectRow]:
+        """Each project with entries from `start` to `end` (the local days
+        they start on) of the customers `customer_ids` (none: all): its
+        hours, amount and bonus. Disabled customers and projects count."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                f"""
+                select c.key_customer, c.customer_name, c.currency,
+                       p.key_project, p.project_name,
+                       coalesce(sum({self._REPORT_HOURS}), 0),
+                       coalesce(sum({self._REPORT_AMOUNT}), 0),
+                       coalesce(sum({self._REPORT_BONUS}), 0)
+                {self._REPORT_ENTRIES}
+                group by c.key_customer, p.key_project
+                order by c.key_customer, p.key_project
+                """,
+                self._report_keys(start, end, customer_ids)).fetchall()
+        return [ReportProjectRow(int(customer), name, currency, int(project), project_name,
+                                 float(hours), Decimal(amount), Decimal(bonus))
+                for customer, name, currency, project, project_name, hours, amount, bonus
+                in rows]
+
+    def report_day_hours(self, start: date, end: date, customer_ids=None) -> list[ReportDayRow]:
+        """Hours per day and customer from `start` to `end`, oldest first:
+        only the days and customers with entries."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                f"""
+                select te.fk_date, c.key_customer, sum({self._REPORT_HOURS})
+                {self._REPORT_ENTRIES}
+                group by te.fk_date, c.key_customer
+                order by te.fk_date, c.key_customer
+                """,
+                self._report_keys(start, end, customer_ids)).fetchall()
+        return [ReportDayRow(_day(key), int(customer), float(hours))
+                for key, customer, hours in rows]
+
+    def report_counts(self, start: date, end: date, customer_ids=None) -> ReportCounts:
+        """The entries from `start` to `end`, and the days they start on."""
+        with self._tx() as conn:
+            entries, days = conn.execute(
+                f"select count(*), count(distinct te.fk_date) {self._REPORT_ENTRIES}",
+                self._report_keys(start, end, customer_ids)).fetchone()
+        return ReportCounts(int(entries), int(days))
+
+    def report_work_items(self, start: date, end: date,
+                          customer_ids=None) -> list[ReportWorkItemRow]:
+        """The top 10 work items by hours from `start` to `end`, one per
+        work item and customer, labelled from the work_items cache. Untagged
+        time is left out, and so is a work item without hours."""
+        with self._tx() as conn:
+            rows = conn.execute(
+                f"""
+                select t.bk_work_item, t.key_customer, {_work_item_label("t.bk_work_item")}, t.h
+                from (
+                    select te.bk_work_item, c.key_customer, sum({self._REPORT_HOURS}) as h
+                    {self._REPORT_ENTRIES} and te.bk_work_item is not null
+                    group by te.bk_work_item, c.key_customer
+                    having sum({self._REPORT_HOURS}) > 0
+                    order by h desc, te.bk_work_item, c.key_customer
+                    limit 10
+                ) t
+                left join work_items w on w.fk_customer = t.key_customer
+                                      and w.bk_work_item = t.bk_work_item
+                order by t.h desc, t.bk_work_item, t.key_customer
+                """,
+                self._report_keys(start, end, customer_ids)).fetchall()
+        return [ReportWorkItemRow(int(item), int(customer), label, float(hours))
+                for item, customer, label, hours in rows]
+
     # ── exports (6.4.0, spec D26–D29) ───────────────────────────────────────
     # A month on the user's calendar: an entry belongs to the (local) day it
     # starts, as in Reports. Only completed entries: a running timer has no
@@ -3330,7 +3515,7 @@ class PgDatabase:
             select to_char(to_date(te.fk_date::text, 'YYYYMMDD'), 'YYYY-MM-DD') as date,
                    c.customer_name as customer, p.project_name as project,
                    case when te.bk_work_item is not null then
-                       concat_ws(' - ', coalesce(w.display_ref, te.bk_work_item::text), w.title)
+                       {_work_item_label("te.bk_work_item")}
                    end as work_item,
                    te.comment, te.duration_hours as hours, te.wage_snapshot as rate,
                    te.cost as amount, c.currency, te.user_bonus as bonus

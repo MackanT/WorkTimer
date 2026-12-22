@@ -983,3 +983,176 @@ class SavedOrder(BaseModel):
     customers: list[int] = Field(description="The customers' keys in their saved order")
     projects: dict[int, list[int]] = Field(
         description="Per customer's key, its projects' keys in their saved order")
+
+
+# ── Reports (GET /api/reports, spec next-ui-build-4 D1–D5, D7) ──────────────
+
+ReportPeriod = Literal["day", "week", "month", "year", "custom"]
+"""A report's period on the user's calendar; custom takes dates of its own."""
+
+ReportStep = Literal["day", "week", "month"]
+"""What one column of Hours over time spans (D5)."""
+
+
+class ReportLabel(BaseModel):
+    """What the page names the range by."""
+
+    period: ReportPeriod
+    first_day: date = Field(description="The period's first day: the range's start")
+
+
+class ReportRange(BaseModel):
+    """The report's range and the range it is compared with, days inclusive,
+    on the user's calendar."""
+
+    start: date
+    end: date = Field(description="Today for a current period: it runs to date")
+    prev_start: date = Field(description="The comparison range's first day")
+    prev_end: date = Field(
+        description="The comparison range's last day: for a current period the same elapsed "
+                    "span of the one before, for a past one the whole one before, for a custom "
+                    "range as many days just before it")
+    today: date = Field(description="Today on the user's calendar")
+    current: bool = Field(description="The range runs to today")
+    label: ReportLabel
+
+
+class ReportCustomer(BaseModel):
+    """A customer the selector offers (enabled), or a disabled one with time
+    in the range, which the report counts."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="Its colour, #rrggbb in lower case; null without one")
+    currency: str = Field(description="ISO 4217 code: its amounts are in it")
+    expected_work_pct: float | None = Field(
+        description="Its share of a full-time target in percent; null without one")
+    enabled: bool = Field(description="The selector offers it")
+
+
+class ReportAmount(BaseModel):
+    """Money in one currency: never totalled across currencies."""
+
+    currency: str = Field(description="ISO 4217 code")
+    amount: float = Field(description="To 2 decimals")
+
+
+class ReportFigure(BaseModel):
+    value: float
+    delta: float | None = Field(
+        description="The percent change against the comparison range; null when that had none")
+
+
+class ReportCount(BaseModel):
+    value: int
+    delta: float | None = Field(
+        description="The percent change against the comparison range; null when that had none")
+
+
+class ReportMoney(BaseModel):
+    values: list[ReportAmount] = Field(
+        description="Per currency, by its code: each currency with entries in the range")
+    delta: float | None = Field(
+        description="The percent change against the comparison range; null unless the two "
+                    "ranges together have one currency, or when the comparison had none")
+
+
+class ReportTotals(BaseModel):
+    """The tiles' figures, running timers counted up to now."""
+
+    hours: ReportFigure
+    entries: ReportCount
+    active_days: ReportCount = Field(description="The days with entries")
+    amounts: ReportMoney = Field(
+        description="The completed entries' cost, plus each running timer's hours so far at "
+                    "its own rate")
+    bonus: ReportMoney = Field(
+        description="The completed entries' bonus, plus each running timer's hours so far "
+                    "× its rate × its bonus")
+
+
+class ReportTarget(BaseModel):
+    """The range's target: hours_per_day × workdays × percent / 100."""
+
+    hours_per_day: float = Field(description="Time settings' target hours per day")
+    percent: float = Field(
+        description="The selected customers' expected work % summed (all enabled customers' "
+                    "when none is selected); time settings' target percent when none has one")
+    workdays: int = Field(description="Monday to Friday in the range")
+    hours: float
+
+
+class ReportDay(BaseModel):
+    """A day of the range, an empty one too."""
+
+    date: date
+    workday: bool = Field(description="Monday to Friday")
+    hours: dict[int, float] = Field(
+        description="Hours per customer id, for the customers with entries that day")
+
+
+class ReportBucket(BaseModel):
+    """One column of Hours over time, cut to the range."""
+
+    start: date
+    end: date
+    whole: bool = Field(
+        description="A full week or month inside the range that ended before today; a day "
+                    "column, a day before today")
+    hours: dict[int, float] = Field(description="Hours per customer id")
+
+
+class ReportOverTime(BaseModel):
+    step: ReportStep = Field(
+        description="Per day up to 62 days, per ISO week (Monday to Sunday) up to 183, else "
+                    "per month")
+    buckets: list[ReportBucket] = Field(
+        description="Every column of the range in order, empty ones too: with step day every "
+                    "day, of which the chart draws those with time")
+
+
+class ReportProject(BaseModel):
+    id: int = Field(description="The project's key")
+    name: str
+    hours: float
+    amount: float = Field(description="In its customer's currency, to 2 decimals")
+
+
+class ReportBreakdownCustomer(BaseModel):
+    """A customer with time in the range, and its projects with time."""
+
+    id: int = Field(description="The customer's key")
+    name: str
+    currency: str = Field(description="ISO 4217 code: its amounts are in it")
+    hours: float
+    amount: float = Field(description="Its projects' amounts summed, to 2 decimals")
+    projects: list[ReportProject] = Field(description="Most hours first")
+
+
+class ReportWorkItem(BaseModel):
+    """A work item's hours for one customer."""
+
+    id: int = Field(description="The work item's id on the tracker")
+    label: str = Field(
+        description="\"<ref> - <title>\" from the tracker cache; the id alone when the item "
+                    "isn't cached")
+    customer_id: int
+    hours: float
+
+
+class Report(BaseModel):
+    """Everything the Reports page shows for one range and choice of
+    customers (GET /api/reports)."""
+
+    range: ReportRange
+    customers: list[ReportCustomer] = Field(
+        description="Every enabled customer and each disabled one with time in the range, by "
+                    "name")
+    totals: ReportTotals
+    target: ReportTarget
+    days: list[ReportDay] = Field(description="Every day of the range, oldest first")
+    over_time: ReportOverTime
+    breakdown: list[ReportBreakdownCustomer] = Field(description="Most hours first")
+    work_items: list[ReportWorkItem] = Field(
+        description="The top 10 by hours, most first; untagged time left out")
