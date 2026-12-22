@@ -117,9 +117,10 @@ with a bare `datetime.now()` fails there.
 
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
   installs neither `/api` nor `/next`: everything new hangs on the switch, and only fixes in shared
-  code reach the NiceGUI pages. On, NiceGUI's nav gains "Time Tracker (new)". The new rail is
-  NiceGUI's navigation without Data Input, which only NiceGUI has: the Time Tracker's forms cover
-  it in the new app (tests/test_api_shell.py compares the two).
+  code reach the NiceGUI pages. On, NiceGUI's nav gains "<page> (new)" after each page that has
+  moved ("Time Tracker (new)", "Reports (new)": `NEXT_PAGES` in src/ui/elements.py). The new rail
+  is NiceGUI's navigation without Data Input, which only NiceGUI has: the Time Tracker's forms
+  cover it in the new app (tests/test_api_shell.py compares the two).
   `.env.template` ships it commented out (own installs copy that file): developers uncomment it in
   their `.env`. The test copy (`test-copy.sh` writes it) and the e2e tests set it themselves, and
   it is unset on live until 7.0.0.
@@ -133,9 +134,11 @@ with a bare `datetime.now()` fails there.
   (`helpers.get_range_for`, `clock.today_local`): the browser gets dates, and a running timer's
   start as epoch seconds to tick from. Logic both front ends need lives in plain modules
   (`src/tracker_options.py`; `core.app.tracker_engine_for` gives a user's tracker engine without a
-  tab). The API never waits for a tracker to connect: `start_tracker_engine_in_background` starts
-  it and `/api/tracker/options` answers `syncing` meanwhile; a stop's "Store to tracker" uses only a
-  ready engine.
+  tab). `src/report_data.py` is the plain module behind `/api/reports`, as src/exports.py is
+  behind the exports: no UI and no FastAPI, the route hands it the range and the data layer's
+  typed rows, and it computes the report. The API never waits for a tracker to connect:
+  `start_tracker_engine_in_background` starts it and `/api/tracker/options` answers `syncing`
+  meanwhile; a stop's "Store to tracker" uses only a ready engine.
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
@@ -147,10 +150,11 @@ with a bare `datetime.now()` fails there.
   http://localhost:5173/next/ and proxies every path outside `/next` (the API, NiceGUI's pages) to
   the app on 8080. Dark slate + amber, dark only (theme.ts); the app's root style sits on a `div`
   inside `FluentProvider`, because the provider copies its className onto the popup layer.
-  The Time Tracker's forms live in `frontend/src/forms/`, each in its own `FormDrawer`; `FormHost`
-  holds the one open form, and the menus (`src/time/menus.tsx`) open forms through it.
-  frontend/README.md covers its scripts, the forms, the token warning, the signed-out banner, the
-  e2e tests and what the seed writes for them.
+  The forms live in `frontend/src/forms/`, each in its own `FormDrawer`. The shell
+  (`src/shell/Shell.tsx`) holds the form host, `FormHost`, with the one open form, and the token
+  warning, over every page: a page opens forms through a `FormOpener`.
+  frontend/README.md covers its scripts, the pages, the forms, the token warning, the signed-out
+  banner, the e2e tests and what the seed writes for them.
 
 ## Trackers
 
@@ -271,3 +275,6 @@ a page, an endpoint or front-end code.
   forms, the add buttons, each card's colour dot and Edit order.
 - **Build 3 (6.7.0), done:** Data Input moved into the Time Tracker: trackers (their drawer and
   the token warning), the bonus and Enable again, and Data Input left the new rail.
+- **Build 4 (6.8.0), done:** Reports at `/next/reports`: the period and its stepping, the tiles,
+  the breakdown and its CSV, the charts (ECharts, in the page's own chunk) and the Export drawer;
+  the token warning and the form host moved up into the shell.

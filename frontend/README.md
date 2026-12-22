@@ -47,13 +47,45 @@ cd frontend && npm run gen:api     # openapi.json → src/api/schema.d.ts
 body the API doesn't have is a type error. An error answer becomes an `ApiError` whose message is
 fit for a notification.
 
+A request that answers a file goes through `api.file`:
+`api.file.post("/api/exports/excel", { body })` answers `{name, blob}`, and `saveFile(file)`
+downloads it under that name. The name is Content-Disposition's `filename*` first (UTF-8,
+percent-encoded, so "Łódź" stays as written), else its `filename`. Only a path whose answer is
+`application/octet-stream` type-checks there; an error answer is JSON and becomes an `ApiError`,
+as any other.
+
+## The pages
+
+Each page is a chunk of its own (`lazy` in `App.tsx`), loaded when it is first shown, inside the
+shell (`src/shell/Shell.tsx`: the rail, or the top bar on a phone). The Time Tracker is
+`pages/TimePage.tsx` with its parts in `src/time/`, at `/next/time`; Reports is
+`pages/ReportsPage.tsx` with its parts in `src/reports/`, at `/next/reports`.
+
+**Reports** shows one range and choice of customers: the toolbar (`ReportToolbar.tsx`: the
+customers, Day to Custom with ‹ › to step a period, CSV and Export), six tiles (`Tiles.tsx`), the
+breakdown table (`Breakdown.tsx`) and the charts (`ChartsSection.tsx`). `useReport.ts` holds the
+page's state and asks `GET /api/reports`, which works the range out in the user's zone and counts
+everything; the page only shows it. The customers chosen are remembered per browser and user, as ids
+under `localStorage` `worktimer.reports.customers.<user_key>`; the period is not, and the page opens
+on the current month. `format.ts` formats numbers as NiceGUI's Reports does, and works on the API's
+`YYYY-MM-DD` days, never on a `Date` in the browser's zone. The table's sort and its CSV, built in
+the browser, are `csv.ts`'s.
+
+The charts are ECharts, in `src/reports/charts/`: `series.ts` works out what each one draws from
+the report (pure functions), `HoursOverTime.tsx`, `CumulativeChart.tsx` and `BarChart.tsx` turn
+that into ECharts options, and `EChart.tsx` draws one, in SVG, with the theme's inks and an HTML
+legend. `EChart.tsx` imports ECharts from `echarts/core` and registers only the charts and
+components the page uses, so a new kind of chart or component is registered there. Only the
+Reports page's chunk imports it, and `vite.config.ts` puts `echarts` and `zrender` in chunks of
+their own: `/next/time` never loads them (`reports-charts.spec.ts` checks).
+
 ## The forms
 
-The Time Tracker's forms live in `src/forms/`, one per item, Add and Update sharing one:
-`ProjectForm`, `CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time
-entry, and Edit from Manage entries), `PastStartForm` (Start from past time), `EntriesList`
-(Manage entries), `TrackersList` (the Trackers drawer's list), `TrackerForm` (Add tracker and
-Update tracker) and `BonusForm` (the Bonus drawer).
+The forms live in `src/forms/`, one per item, Add and Update sharing one: `ProjectForm`,
+`CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time entry, and Edit
+from Manage entries), `PastStartForm` (Start from past time), `EntriesList` (Manage entries),
+`TrackersList` (the Trackers drawer's list), `TrackerForm` (Add tracker and Update tracker),
+`BonusForm` (the Bonus drawer) and `ExportForm` (the Export drawer, from Reports).
 
 - **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
   for the customer form, Manage entries and the Trackers list, full screen on a phone, the page
@@ -64,22 +96,32 @@ Update tracker) and `BonusForm` (the Bonus drawer).
   scrolls and a footer with the form's buttons. A question the form asks takes the footer's
   place, under an amber line, so nothing stacks; closing with changes asks "Discard your
   changes?" there.
-- **The host**, `FormHost.tsx`, holds the one open form and the item it is for. It is a render
-  prop, `<FormHost>{(openForm) => …}</FormHost>` (the lint rule forbids exporting a hook from a
-  `.tsx`): `pages/TimePage.tsx` passes `openForm` down as `onOpenForm`. `openForm` takes
-  a `FormRequest` by kind (`openForm({ kind: "project", customer })`), and opening one form closes
-  any other; `{ back: true }` gives the new form a back arrow to the one it came from (Manage
-  entries' Edit and Add time entry, a tracker form opened from the Trackers list). `back` can
-  also name the form to return to: the customer form hands itself over that way with what was
-  typed into it (`kept`), when its Tracker section opens "Manage trackers" (or "Add a tracker",
-  with no trackers), so its back arrow shows its unsaved edits again, and a tracker added from
-  there comes back picked for the customer, not yet saved: only when the customer form had no
+- **The host**, `FormHost.tsx`, holds the one open form and the item it is for. The shell holds it
+  around every page, so any page, and the shell's token warning, opens forms there. A page reaches
+  it through `FormOpener`, a render prop, `<FormOpener>{(openForm) => …}</FormOpener>` (the lint
+  rule forbids exporting a hook from a `.tsx`), and passes `openForm` down: the Time Tracker as
+  `onOpenForm`, handing its `FormOpener` the span and days its cards show (Manage entries' range).
+  The open form goes when another page is shown or the tab is signed out; a page that refreshes
+  keeps it. `openForm` takes a `FormRequest` by kind (`openForm({ kind: "project", customer })`),
+  and opening one form closes any other; `{ back: true }` gives the new form a back arrow to the one
+  it came from (Manage entries' Edit and Add time entry, a tracker form opened from the Trackers
+  list). `back` can also name the form to return to: the customer form hands itself over that way
+  with what was typed into it (`kept`), when its Tracker section opens "Manage trackers" (or "Add a
+  tracker", with no trackers), so its back arrow shows its unsaved edits again, and a tracker added
+  from there comes back picked for the customer, not yet saved: only when the customer form had no
   tracker picked, else the picked one, its projects and the form's edits stay as they were.
 - **Where forms open:** the menus, `src/time/menus.tsx` (`ProjectMenu` and `CustomerMenu`, Fluent
   `Menu`s behind a ⋮ button named "<name> menu"); a card's Add project and the Add customer card;
-  the customer form's Tracker section; and the toolbar's "10 %" button beside the Bonus switch
-  ("Bonus <percent>: change it"), which opens the Bonus drawer. Disable is no form but a small
-  Fluent `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+  the customer form's Tracker section; the toolbar's "10 %" button beside the Bonus switch
+  ("Bonus <percent>: change it"), which opens the Bonus drawer; Reports' Export, which opens the
+  Export drawer; and the token warning's Update tracker. Disable is no form but a small Fluent
+  `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+- **The Export drawer**, `ExportForm.tsx`: a month's customers and projects to tick
+  (`GET /api/exports/tree`), then Excel or PDF (`POST /api/exports/excel` and `/pdf`), which
+  download through `api.file.post` and `saveFile` under the API's name, the drawer staying open.
+  It starts as the page stands: the month it shows, with the page's customers ticked (all when
+  none is chosen), else last month, all ticked. It writes nothing, so it has no request id; a
+  refusal or failure shows the API's message in the drawer, and nothing downloads.
 - **Enable again:** Add customer lists the disabled customers under the form, and Add project
   the customer's disabled projects, each with Enable; the customer menu has "Enable a project
   (N)", which unfolds them inside the menu, one click each. Disable's confirmation points there.
@@ -88,9 +130,10 @@ Update tracker) and `BonusForm` (the Bonus drawer).
   ":", is the one part of the credentials it gives), and on Update the tracker form's token
   field starts empty: left empty, the stored token stays.
 
-Each form saves with a request id (`request_id`), so a retry after a network error is counted
-once, and shows a refusal (409, 422) in the form, which stays open. Times go to the API as the
-user's clock reads them, and the defaults come from their zone (`/api/me`), never the browser's.
+Each form that saves sends a request id (`request_id`), so a retry after a network error is
+counted once, and shows a refusal (409, 422) in the form, which stays open. Times go to the API
+as the user's clock reads them, and the defaults come from their zone (`/api/me`), never the
+browser's.
 
 ## The token warning
 
@@ -100,9 +143,9 @@ on a phone), with Dismiss and Update tracker (its form). Amber within 30 days, r
 once expired: the levels of NiceGUI's `token_expiry_level` (`src/helpers.py`), which the
 Trackers list shows too. It shows once a day per browser and user: `localStorage` keeps the
 user's date, from their zone, under `worktimer.trackers.warned.<user_key>`, and Dismiss or Update
-tracker set it. It lives on the Time Tracker page, inside its `FormHost`, while that is the new
-app's only page; the first page after it to move takes the warning and the host up into the
-shell.
+tracker set it. It is a fixed card in the shell, over every page, inside the shell's `FormHost`:
+Update tracker opens the tracker's form on whichever page is shown. A signed-out tab shows none
+(its banner says why).
 
 ## Signed out
 
@@ -149,6 +192,9 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `disable.spec.ts` | Disable project and customer: the confirmation (where it comes back), Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width; "Enable a project (N)" in the card's ⋮, on a desktop and at phone width |
 | `entries.spec.ts` | Add time entry (the card's hours follow, Store to tracker on the Demo tracker, an end before the start refused), Start from past time (an hour ago, the rail's time, the 2-minute check), Manage entries (edit, delete, the entry across midnight with both days), the entry form and Manage entries at phone width |
 | `order.spec.ts` | Edit order: a card and a project moved and saved past a reload, Sort by use (60 days), Cancel, dragging with the keyboard and the mouse, the arrows at phone width with nothing to drag |
+| `reports.spec.ts` | Reports from the rail, in place, on this month, in a chunk of its own; the customers chosen kept past a reload; ‹ › stepping the period, to the current one and no further; Custom's two dates, never past today; the breakdown sorted by its headers; CSV downloading the table as sorted, under the report's name; a 390 px phone: the tiles two by two, nothing wider than the screen |
+| `reports-charts.spec.ts` | ECharts loaded with Reports, never with the Time Tracker; Hours over time and Cumulative vs target for this month (a column per day with time) and a custom 100 days (a column per week), a column's tooltip with each customer's hours; the three bar charts in the customers' colours, a click on a customer's bar showing only that customer; at phone width the charts inside the screen, the bar charts one under the other |
+| `exports.spec.ts` | The Export drawer: from Month with one customer chosen, that month with that customer's projects ticked; from Week, last month, all ticked; Excel and PDF (one customer's PDF, several in a zip) downloading under the API's names, the drawer staying open; the drawer covering the screen at phone width |
 | `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
 
 The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:
