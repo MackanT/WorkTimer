@@ -1,0 +1,471 @@
+import { describe, expect, it } from "vitest";
+import type { components } from "../../api/schema";
+import { AMBER } from "../../theme";
+import { addDays, dayNumber } from "../format";
+import {
+  averageAt,
+  customerColor,
+  customerGroups,
+  cumulative,
+  hoursLabel,
+  labelledAtEnd,
+  MAX_STACKED_COLUMNS,
+  NO_COLOR,
+  OTHER_COLOR,
+  overTime,
+  singleColor,
+  tickIndices,
+  tooltipHtml,
+} from "./series";
+
+type Report = components["schemas"]["Report"];
+type Bucket = components["schemas"]["ReportBucket"];
+type Hours = Record<number, number>;
+
+const TODAY = "2026-12-21"; // a Monday
+
+function customer(id: number, name: string, color: string | null = null) {
+  return { id, name, color, currency: "SEK", expected_work_pct: null, enabled: true };
+}
+
+/** Every day from `start` to `end`, with the hours `hours` gives a day. */
+function days(start: string, end: string, hours: Record<string, Hours> = {}): Report["days"] {
+  const out: Report["days"] = [];
+  for (let day = start; day <= end; day = addDays(day, 1)) {
+    const weekday = (dayNumber(day) + 3) % 7;
+    out.push({ date: day, workday: weekday < 5, hours: hours[day] ?? {} });
+  }
+  return out;
+}
+
+/** The API's day columns: one per day of the range, empty ones too. */
+function dayBuckets(list: Report["days"]): Bucket[] {
+  return list.map((day) => ({
+    start: day.date,
+    end: day.date,
+    whole: day.date < TODAY,
+    hours: day.hours,
+  }));
+}
+
+/** A report of `list`'s days, by day columns unless `overTime` says otherwise. */
+function report(
+  list: Report["days"],
+  more: Partial<Report> = {},
+  customers = [
+    customer(1, "Granvik Logistik", "#38bdf8"),
+    customer(2, "Acme Analytics", "#F97316"),
+  ],
+): Report {
+  return {
+    range: {
+      start: list[0]?.date ?? "2026-12-01",
+      end: list.at(-1)?.date ?? TODAY,
+      prev_start: "2026-11-01",
+      prev_end: "2026-11-21",
+      today: TODAY,
+      current: true,
+      label: { period: "month", first_day: list[0]?.date ?? "2026-12-01" },
+    },
+    customers,
+    totals: {
+      hours: { value: 0, delta: null },
+      entries: { value: 0, delta: null },
+      active_days: { value: 0, delta: null },
+      amounts: { values: [], delta: null },
+      bonus: { values: [], delta: null },
+    },
+    target: { hours_per_day: 8, percent: 100, workdays: 15, hours: 120 },
+    days: list,
+    over_time: { step: "day", buckets: dayBuckets(list) },
+    breakdown: [],
+    work_items: [],
+    ...more,
+  };
+}
+
+describe("the customers", () => {
+  it("puts the biggest first, each in its colour, light grey without one", () => {
+    const list = days("2026-12-01", "2026-12-03", {
+      "2026-12-01": { 1: 2, 2: 3 },
+      "2026-12-02": { 2: 4, 3: 1 },
+      "2026-12-03": { 1: 1 },
+    });
+    const groups = customerGroups(
+      report(list, {}, [
+        customer(1, "Granvik Logistik", "#38bdf8"),
+        customer(2, "Acme Analytics", "#F97316"),
+        customer(3, "Tallbacka Bygg"),
+      ]),
+    );
+
+    expect(groups).toEqual([
+      { key: "customer-2", name: "Acme Analytics", color: "#f97316", ids: [2] },
+      { key: "customer-1", name: "Granvik Logistik", color: "#38bdf8", ids: [1] },
+      { key: "customer-3", name: "Tallbacka Bygg", color: NO_COLOR, ids: [3] },
+    ]);
+  });
+
+  it("leaves out customers without time", () => {
+    const list = days("2026-12-01", "2026-12-01", { "2026-12-01": { 1: 2, 2: 0 } });
+
+    expect(customerGroups(report(list)).map((group) => group.name)).toEqual(["Granvik Logistik"]);
+    expect(customerGroups(report(days("2026-12-01", "2026-12-02")))).toEqual([]);
+  });
+
+  /** `count` customers, customer i with i hours on one day. */
+  function many(count: number): Report {
+    const customers = Array.from({ length: count }, (_, i) =>
+      customer(i + 1, `Customer ${i + 1}`, "#22c55e"),
+    );
+    const hours: Hours = Object.fromEntries(customers.map((c) => [c.id, c.id]));
+    return report(days("2026-12-01", "2026-12-01", { "2026-12-01": hours }), {}, customers);
+  }
+
+  it("shows eight customers or fewer as they are", () => {
+    const groups = customerGroups(many(8));
+
+    expect(groups).toHaveLength(8);
+    expect(groups.map((group) => group.name)).toEqual(
+      [8, 7, 6, 5, 4, 3, 2, 1].map((n) => `Customer ${n}`),
+    );
+  });
+
+  it("folds the smallest of nine or more into Other, in its own grey", () => {
+    const groups = customerGroups(many(10));
+
+    expect(groups).toHaveLength(8);
+    expect(groups.slice(0, 7).map((group) => group.name)).toEqual(
+      [10, 9, 8, 7, 6, 5, 4].map((n) => `Customer ${n}`),
+    );
+    expect(groups[7]).toEqual({
+      key: "other",
+      name: "Other (3 customers)",
+      color: OTHER_COLOR,
+      ids: [3, 2, 1],
+    });
+  });
+
+  it("takes a colour only as #rrggbb", () => {
+    expect(customerColor("#A3E635")).toBe("#a3e635");
+    expect(customerColor(null)).toBe(NO_COLOR);
+    expect(customerColor("red")).toBe(NO_COLOR);
+    expect(customerColor("#abc")).toBe(NO_COLOR);
+  });
+
+  it("colours a chart in one colour with the one customer selected, else amber", () => {
+    const list = days("2026-12-01", "2026-12-01");
+    const customers = [customer(1, "Granvik Logistik", "#38BDF8"), customer(2, "Tallbacka Bygg")];
+
+    expect(singleColor(report(list, {}, customers), [1])).toBe("#38bdf8");
+    expect(singleColor(report(list, {}, customers), [2])).toBe(AMBER);
+    expect(singleColor(report(list, {}, customers), [])).toBe(AMBER);
+    expect(singleColor(report(list, {}, customers), [1, 2])).toBe(AMBER);
+  });
+});
+
+describe("Hours over time by day", () => {
+  const list = days("2026-12-01", TODAY, {
+    "2026-12-01": { 1: 6, 2: 2 },
+    "2026-12-02": { 1: 4 },
+    "2026-12-03": { 2: 8 },
+    "2026-12-04": { 1: 2 },
+    "2026-12-07": { 1: 6 },
+    "2026-12-08": { 1: 4 },
+    "2026-12-09": { 1: 10 },
+    "2026-12-10": { 1: 8 },
+    "2026-12-21": { 2: 1.25 },
+  });
+
+  it("draws the days with time, each with its customers' hours", () => {
+    const series = overTime(report(list));
+
+    expect(series.step).toBe("day");
+    expect(series.columns.map((column) => column.start)).toEqual([
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-21",
+    ]);
+    expect(series.groups.map((group) => group.name)).toEqual([
+      "Granvik Logistik",
+      "Acme Analytics",
+    ]);
+    expect(series.columns[0]).toMatchObject({
+      hours: [6, 2],
+      total: 8,
+      label: "1 Dec",
+      title: "Tue 1 Dec 2026",
+    });
+    expect(series.columns[2].hours).toEqual([0, 8]);
+    expect(series.stacked).toBe(true);
+  });
+
+  it("averages each column with the six before it", () => {
+    const series = overTime(report(list));
+
+    // Totals 8, 4, 8, 2, 6, 4, 10, 8, 1.25.
+    expect(series.average).toEqual({
+      kind: "rolling",
+      values: [8, 6, 20 / 3, 5.5, 5.6, 32 / 6, 42 / 7, 42 / 7, 39.25 / 7],
+    });
+    expect(averageAt(series.average, 8)).toBeCloseTo(39.25 / 7);
+    expect(series.averageName).toBe("7-day avg");
+    expect(series.averageLabel).toBe("7-day avg 5.6 h");
+    expect(series.subtitle).toBe("Hours per day · dashed: 7-day average");
+  });
+
+  it("has no average with one column", () => {
+    const series = overTime(report(days("2026-12-01", "2026-12-03", { "2026-12-02": { 1: 3 } })));
+
+    expect(series.columns).toHaveLength(1);
+    expect(series.average).toBeNull();
+    expect(series.averageLabel).toBeNull();
+    expect(averageAt(series.average, 0)).toBeNull();
+    expect(series.subtitle).toBe("Hours per day");
+  });
+
+  it("has no columns without time", () => {
+    const series = overTime(report(days("2026-12-01", TODAY)));
+
+    expect(series.columns).toEqual([]);
+    expect(series.average).toBeNull();
+    expect(series.subtitle).toBe("Hours per day");
+  });
+});
+
+describe("Hours over time by week and by month", () => {
+  function bucket(start: string, end: string, whole: boolean, hours: Hours): Bucket {
+    return { start, end, whole, hours };
+  }
+
+  /** A report of these columns, each one's hours on its first day. */
+  function columns(step: "week" | "month", buckets: Bucket[]): Report {
+    const hours = Object.fromEntries(buckets.map((b) => [b.start, b.hours]));
+    const list = days(buckets[0].start, buckets[buckets.length - 1].end, hours);
+    return report(list, { over_time: { step, buckets } });
+  }
+
+  /** 1 Oct 2026 (a Thursday) to today: the first and the current week cut, one week empty. */
+  const weeks = columns("week", [
+    bucket("2026-10-01", "2026-10-04", false, { 1: 5 }),
+    bucket("2026-10-05", "2026-10-11", true, { 1: 30, 2: 10 }),
+    bucket("2026-10-12", "2026-10-18", true, {}),
+    bucket("2026-10-19", "2026-10-25", true, { 2: 20 }),
+    bucket("2026-12-21", TODAY, false, { 1: 3 }),
+  ]);
+
+  it("draws every week, empty ones too, named by its ISO week", () => {
+    const series = overTime(weeks);
+
+    expect(series.columns.map((column) => column.label)).toEqual([
+      "W40",
+      "W41",
+      "W42",
+      "W43",
+      "W52",
+    ]);
+    expect(series.columns.map((column) => column.title)).toEqual([
+      "Week 40 · 1 Oct – 4 Oct 2026",
+      "Week 41 · 5 Oct – 11 Oct 2026",
+      "Week 42 · 12 Oct – 18 Oct 2026",
+      "Week 43 · 19 Oct – 25 Oct 2026",
+      "Week 52 · 21 Dec – 21 Dec 2026",
+    ]);
+    expect(series.columns.map((column) => column.total)).toEqual([5, 40, 0, 20, 3]);
+  });
+
+  it("draws one flat line at the average whole week, counting those left out", () => {
+    const series = overTime(weeks);
+
+    expect(series.average).toEqual({ kind: "flat", value: 20, leftOut: 2 });
+    expect(averageAt(series.average, 0)).toBe(20);
+    expect(series.averageName).toBe("Average week");
+    expect(series.averageLabel).toBe("Average week 20.0 h");
+    expect(series.subtitle).toBe(
+      "Hours per week · dashed: the average whole week (2 part-filled weeks left out)",
+    );
+  });
+
+  it("says one part-filled week, and nothing when every week is whole", () => {
+    const one = columns("week", [
+      bucket("2026-10-05", "2026-10-11", true, { 1: 30 }),
+      bucket("2026-10-12", "2026-10-18", false, { 1: 10 }),
+    ]);
+    expect(overTime(one).subtitle).toBe(
+      "Hours per week · dashed: the average whole week (1 part-filled week left out)",
+    );
+
+    const all = columns("week", [
+      bucket("2026-10-05", "2026-10-11", true, { 1: 30 }),
+      bucket("2026-10-12", "2026-10-18", true, { 1: 10 }),
+    ]);
+    expect(overTime(all).subtitle).toBe("Hours per week · dashed: the average whole week");
+  });
+
+  it("has no line without a whole week, or with one column", () => {
+    const none = columns("week", [
+      bucket("2026-12-14", "2026-12-20", false, { 1: 30 }),
+      bucket("2026-12-21", TODAY, false, { 1: 2 }),
+    ]);
+    expect(overTime(none).average).toBeNull();
+    expect(overTime(none).subtitle).toBe("Hours per week");
+
+    const single = columns("week", [bucket("2026-12-14", "2026-12-20", true, { 1: 30 })]);
+    expect(overTime(single).average).toBeNull();
+  });
+
+  it("names months, with the year when the range spans two", () => {
+    const series = overTime(
+      columns("month", [
+        bucket("2025-12-01", "2025-12-31", true, { 1: 100 }),
+        bucket("2026-01-01", "2026-01-31", true, { 1: 180 }),
+        bucket("2026-02-01", "2026-02-10", false, { 1: 60 }),
+      ]),
+    );
+
+    expect(series.columns.map((column) => column.label)).toEqual(["Dec 25", "Jan 26", "Feb 26"]);
+    expect(series.columns.map((column) => column.title)).toEqual([
+      "December 2025",
+      "January 2026",
+      "February 2026",
+    ]);
+    expect(series.averageLabel).toBe("Average month 140.0 h");
+    expect(series.subtitle).toBe(
+      "Hours per month · dashed: the average whole month (1 part-filled month left out)",
+    );
+
+    const oneYear = columns("month", [
+      bucket("2026-01-01", "2026-01-31", true, { 1: 100 }),
+      bucket("2026-02-01", "2026-02-28", true, { 1: 100 }),
+    ]);
+    expect(overTime(oneYear).columns.map((column) => column.label)).toEqual(["Jan", "Feb"]);
+  });
+
+  it("stacks up to 62 columns, and draws one area past them", () => {
+    const monthly = (count: number) =>
+      columns(
+        "month",
+        Array.from({ length: count }, (_, i) => {
+          const start = `${2000 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-01`;
+          return bucket(start, addDays(start, 27), true, { 1: 10 });
+        }),
+      );
+
+    expect(overTime(monthly(MAX_STACKED_COLUMNS)).stacked).toBe(true);
+    expect(overTime(monthly(MAX_STACKED_COLUMNS + 1)).stacked).toBe(false);
+  });
+});
+
+describe("Cumulative vs target", () => {
+  it("adds up each customer's hours on the days with time", () => {
+    const list = days("2026-12-01", "2026-12-08", {
+      "2026-12-01": { 1: 6, 2: 2 },
+      "2026-12-03": { 2: 8 },
+      "2026-12-08": { 1: 5 },
+    });
+    const series = cumulative(report(list));
+
+    expect(series.groups.map((group) => group.name)).toEqual([
+      "Granvik Logistik",
+      "Acme Analytics",
+    ]);
+    expect(series.points.map(({ date, hours, total }) => ({ date, hours, total }))).toEqual([
+      { date: "2026-12-01", hours: [6, 2], total: 8 },
+      { date: "2026-12-03", hours: [6, 10], total: 16 },
+      { date: "2026-12-08", hours: [11, 10], total: 21 },
+    ]);
+    expect(series.points[2]).toMatchObject({ label: "8 Dec", title: "Tue 8 Dec 2026" });
+  });
+
+  it("rises the pace line on each workday from the range's start", () => {
+    // Tue 1 to Tue 8 December: the weekend of 5 and 6 adds nothing.
+    const list = days("2026-12-01", "2026-12-08", {
+      "2026-12-01": { 1: 6 },
+      "2026-12-04": { 1: 6 },
+      "2026-12-06": { 1: 1 },
+      "2026-12-08": { 1: 6 },
+    });
+    const series = cumulative(
+      report(list, { target: { hours_per_day: 7.5, percent: 60, workdays: 6, hours: 27 } }),
+    );
+
+    // 7.5 h × 60 % = 4.5 h a workday: 1, 4, 4 and 6 workdays by then.
+    expect(series.points.map((point) => point.target)).toEqual([4.5, 18, 18, 27]);
+    expect(series.targetLabel).toBe("Target 27 h");
+    expect(series.subtitle).toBe("Dashed: the target, rising each workday (7.5 h × 60 %)");
+  });
+
+  it("names the target as the tile does", () => {
+    const series = cumulative(report(days("2026-12-01", TODAY, { "2026-12-01": { 1: 1 } })));
+
+    expect(series.targetLabel).toBe("Target 120 h");
+    expect(series.subtitle).toBe("Dashed: the target, rising each workday (8 h × 100 %)");
+  });
+
+  it("has no points without time", () => {
+    expect(cumulative(report(days("2026-12-01", TODAY))).points).toEqual([]);
+  });
+
+  it("folds the smallest customers into Other as Hours over time does", () => {
+    const customers = Array.from({ length: 9 }, (_, i) => customer(i + 1, `Customer ${i + 1}`));
+    const hours: Hours = Object.fromEntries(customers.map((c) => [c.id, c.id]));
+    const series = cumulative(
+      report(days("2026-12-01", "2026-12-01", { "2026-12-01": hours }), {}, customers),
+    );
+
+    expect(series.groups.map((group) => group.name).at(-1)).toBe("Other (2 customers)");
+    expect(series.points[0].hours).toEqual([9, 8, 7, 6, 5, 4, 3, 3]);
+  });
+});
+
+describe("the charts' parts", () => {
+  it("spreads the axis labels, the first and the last among them", () => {
+    expect(tickIndices(10, 7)).toEqual([0, 2, 3, 5, 6, 8, 9]);
+    expect(tickIndices(21, 3)).toEqual([0, 10, 20]);
+    expect(tickIndices(2, 7)).toEqual([0, 1]);
+    expect(tickIndices(1, 3)).toEqual([0]);
+    expect(tickIndices(0, 3)).toEqual([]);
+  });
+
+  it("writes hours with one decimal, as Python rounds them", () => {
+    expect(hoursLabel(6.5)).toBe("6.5 h");
+    expect(hoursLabel(1234)).toBe("1,234.0 h");
+    expect(hoursLabel(0.25)).toBe("0.2 h");
+  });
+
+  it("labels a dashed line at its last point", () => {
+    const data = labelledAtEnd([1, 2, 3], "Target 3 h");
+
+    expect(data.slice(0, 2)).toEqual([1, 2]);
+    const last = data[2] as Exclude<(typeof data)[number], number>;
+    expect(last).toMatchObject({
+      value: 3,
+      label: { show: true, position: "top", align: "right" },
+    });
+    expect(last.label.formatter()).toBe("Target 3 h");
+  });
+
+  it("writes a tooltip with the customers' colours, every text escaped", () => {
+    const html = tooltipHtml("Mon 21 Dec 2026", [
+      { name: "<b>Acme</b> & Co", value: "2.5 h", color: "#f97316" },
+      { name: "Total", value: "2.5 h", strong: true },
+      { name: "7-day avg", value: "3.0 h", color: "red;background:url(x)" },
+    ]);
+    const tip = document.createElement("div");
+    tip.innerHTML = html;
+
+    expect(tip.querySelector("b")).toBeNull();
+    expect(tip.textContent).toBe("Mon 21 Dec 2026<b>Acme</b> & Co2.5 hTotal2.5 h7-day avg3.0 h");
+    const lines = [...tip.children].slice(1) as HTMLElement[];
+    expect((lines[0].firstElementChild as HTMLElement).style.background).toBe("rgb(249, 115, 22)");
+    expect(lines[1].style.color).toBe("rgb(241, 245, 249)"); // slate-100
+    expect(lines[0].style.color).toBe("rgb(203, 213, 225)"); // slate-300
+    expect((lines[2].firstElementChild as HTMLElement).style.background).toBe("transparent");
+  });
+});

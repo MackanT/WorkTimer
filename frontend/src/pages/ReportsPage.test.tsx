@@ -176,7 +176,13 @@ describe("the Reports page", () => {
   it("shows zeros and says so for a range without time", async () => {
     renderReports(() => json(report(0, true)));
 
-    expect(await screen.findByText(NO_TIME_TEXT)).toBeInTheDocument();
+    const breakdown = await screen.findByRole("region", { name: "Breakdown" });
+    expect(within(breakdown).getByText(NO_TIME_TEXT)).toBeInTheDocument();
+    // The time charts say it too (ticket 05).
+    for (const chart of ["Hours over time", "Cumulative vs target"]) {
+      const card = screen.getByRole("region", { name: chart });
+      expect(within(card).getByText(NO_TIME_TEXT)).toBeInTheDocument();
+    }
     expect(totalHours()).toContain("0.0");
     expect(screen.queryByRole("table", { name: "Breakdown" })).not.toBeInTheDocument();
   });
@@ -270,7 +276,11 @@ describe("the customers", () => {
       expect(reportUrls(fetchMock)).toContain("/api/reports?period=month&offset=0&customer_id=1"),
     );
     expect(JSON.parse(window.localStorage.getItem(`${CUSTOMERS_KEY}.1`) ?? "null")).toEqual([1]);
-    expect(screen.getByRole("button", { name: "Customers: Acme Analytics" })).toBeInTheDocument();
+    // The list is still open, and its focus trap hides the page from the
+    // accessibility tree on a timer of its own: the button may be hidden by now.
+    expect(
+      screen.getByRole("button", { name: "Customers: Acme Analytics", hidden: true }),
+    ).toBeInTheDocument();
   });
 });
 

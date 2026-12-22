@@ -4,16 +4,22 @@
  * Hours by project beside Hours by customer (one under the other on a phone),
  * then Top work items.
  *
- * Each chart is a card with its title; nothing is drawn in them yet: tickets
- * 05 and 06 draw them with ECharts, here, without changing the page. They get
- * what they need from the page through this component: the report, the
- * customers selected (none: all) and `onSelect`, which shows other customers
- * instead (Hours by customer's click, decision 51 (l)).
+ * Each chart is a card with its title. Hours over time and Cumulative vs
+ * target are drawn with ECharts (charts/), from what charts/series.ts works
+ * out of the report, each with its subtitle; the bar charts come with ticket
+ * 06, here, without changing the page. They get what they need from the page
+ * through this component: the report, the customers selected (none: all; one
+ * gives Hours over time's single colour past 62 columns) and `onSelect`,
+ * which shows other customers instead (Hours by customer's click, decision
+ * 51 (l)).
  */
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
-import { useId, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import type { components } from "../api/schema";
 import { usePhoneLayout } from "../shell/nav";
+import { CumulativeChart } from "./charts/CumulativeChart";
+import { HoursOverTime } from "./charts/HoursOverTime";
+import { cumulative, overTime, singleColor } from "./charts/series";
 
 type Report = components["schemas"]["Report"];
 
@@ -96,15 +102,19 @@ export interface ChartsSectionProps {
   onSelect: (ids: number[]) => void;
 }
 
-export function ChartsSection(props: ChartsSectionProps) {
+export function ChartsSection({ report, selected }: ChartsSectionProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
-  // Tickets 05 and 06 draw from these.
-  void props;
+  const hoursOverTime = useMemo(() => overTime(report), [report]);
+  const hoursSoFar = useMemo(() => cumulative(report), [report]);
   return (
     <div className={styles.charts}>
-      <ChartCard title={CHART_TITLES.overTime} />
-      <ChartCard title={CHART_TITLES.cumulative} />
+      <ChartCard title={CHART_TITLES.overTime} subtitle={hoursOverTime.subtitle}>
+        <HoursOverTime series={hoursOverTime} color={singleColor(report, selected)} phone={phone} />
+      </ChartCard>
+      <ChartCard title={CHART_TITLES.cumulative} subtitle={hoursSoFar.subtitle}>
+        <CumulativeChart series={hoursSoFar} phone={phone} />
+      </ChartCard>
       <div className={mergeClasses(styles.pair, phone && styles.onePerRow)}>
         <ChartCard title={CHART_TITLES.byProject} />
         <ChartCard title={CHART_TITLES.byCustomer} />
