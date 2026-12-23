@@ -776,6 +776,58 @@
         "title": "BonusPlan",
         "type": "object"
       },
+      "CheckPaste": {
+        "description": "A time report pasted from Excel, and how to read it (POST\n/api/data/paste/check). The server reads the text every time: nothing\nfrom an earlier check is kept or trusted.",
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "date",
+                    "customer",
+                    "project",
+                    "hours",
+                    "start",
+                    "end",
+                    "comment",
+                    "ignore"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells",
+            "title": "Columns"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row is a header; null: guessed from the paste",
+            "title": "Header"
+          },
+          "text": {
+            "description": "The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 \"More than 20 000 rows — import them in parts\"",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "CheckPaste",
+        "type": "object"
+      },
       "ConfirmImport": {
         "description": "Import the waiting file (POST /api/data/import/confirm).",
         "properties": {
@@ -1300,6 +1352,60 @@
         "title": "DiscardedTimer",
         "type": "object"
       },
+      "EarlierImport": {
+        "description": "One of the user's earlier Excel imports (GET /api/data/paste/imports).",
+        "properties": {
+          "batch": {
+            "description": "The import's id, as in /api/data/paste/imports/{batch}/undo",
+            "title": "Batch",
+            "type": "string"
+          },
+          "customers": {
+            "description": "The customers it brought time for",
+            "title": "Customers",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Its time entries still here: 0 once it is undone",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "imported": {
+            "description": "When it was made, in the user's zone",
+            "format": "date-time",
+            "title": "Imported",
+            "type": "string"
+          },
+          "last": {
+            "description": "Its last day",
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "undone": {
+            "description": "None of its entries is left: Undo removed them",
+            "title": "Undone",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "batch",
+          "imported",
+          "entries",
+          "first",
+          "last",
+          "customers",
+          "undone"
+        ],
+        "title": "EarlierImport",
+        "type": "object"
+      },
       "EditEntry": {
         "description": "Change a finished entry's times and comment (PUT /api/entries/{id}):\nManage entries' Edit. Its project and work item stay as they are.",
         "properties": {
@@ -1651,6 +1757,85 @@
         "title": "HelpDocText",
         "type": "object"
       },
+      "ImportPaste": {
+        "description": "Import the paste's ticked customers (POST /api/data/paste/import). The\npaste is read and checked again, as for a check.",
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "date",
+                    "customer",
+                    "project",
+                    "hours",
+                    "start",
+                    "end",
+                    "comment",
+                    "ignore"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells",
+            "title": "Columns"
+          },
+          "customers": {
+            "description": "The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row is a header; null: guessed from the paste",
+            "title": "Header"
+          },
+          "inactive": {
+            "description": "The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state",
+            "items": {
+              "type": "string"
+            },
+            "title": "Inactive",
+            "type": "array"
+          },
+          "rates": {
+            "additionalProperties": {
+              "maximum": 2147483647.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates",
+            "title": "Rates",
+            "type": "object"
+          },
+          "text": {
+            "description": "The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 \"More than 20 000 rows — import them in parts\"",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "customers"
+        ],
+        "title": "ImportPaste",
+        "type": "object"
+      },
       "ImportPreview": {
         "description": "The file waiting in the user's upload slot, checked (POST\n/api/data/import): nothing is written until confirm.",
         "properties": {
@@ -1722,6 +1907,21 @@
           "expires"
         ],
         "title": "ImportPreview",
+        "type": "object"
+      },
+      "ImportUndone": {
+        "description": "An Excel import that is undone (POST\n/api/data/paste/imports/{batch}/undo): its entries are removed, the\ncustomers and projects it created stay.",
+        "properties": {
+          "removed": {
+            "description": "The time entries removed",
+            "title": "Removed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "ImportUndone",
         "type": "object"
       },
       "ImportedCustomer": {
@@ -1945,6 +2145,333 @@
           "accent"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "PasteChecked": {
+        "description": "What importing the paste would do (POST /api/data/paste/check).\nNothing is written.",
+        "properties": {
+          "already_here": {
+            "description": "The entries already here: skipped",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "columns": {
+            "description": "What each column holds, one per column: as asked, or guessed; empty for an empty paste",
+            "items": {
+              "enum": [
+                "date",
+                "customer",
+                "project",
+                "hours",
+                "start",
+                "end",
+                "comment",
+                "ignore"
+              ],
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "customers": {
+            "description": "Each customer in the paste, in the order they first appear",
+            "items": {
+              "$ref": "#/components/schemas/PasteCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "header": {
+            "description": "The first row is a header: as asked, or guessed",
+            "title": "Header",
+            "type": "boolean"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/PastePreview"
+          },
+          "problems": {
+            "description": "The first 15 problems, in the paste's order: the import answers 409 while there are any",
+            "items": {
+              "$ref": "#/components/schemas/PasteProblem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "problems_total": {
+            "description": "How many problems there are in all",
+            "title": "Problems Total",
+            "type": "integer"
+          },
+          "to_import": {
+            "description": "The entries an import of every customer would add: those already here left out",
+            "title": "To Import",
+            "type": "integer"
+          },
+          "without_time": {
+            "description": "The rows without time (empty or 0 hours): skipped",
+            "title": "Without Time",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "header",
+          "columns",
+          "preview",
+          "problems",
+          "problems_total",
+          "customers",
+          "to_import",
+          "already_here",
+          "without_time"
+        ],
+        "title": "PasteChecked",
+        "type": "object"
+      },
+      "PasteCustomer": {
+        "description": "One customer in the paste, as the import would bring it.",
+        "properties": {
+          "active": {
+            "description": "Active after the import, as it starts: a new customer when its last day is within 90 days of today on the user's calendar (untick it with `inactive`); a customer here keeps its state, enabled or not",
+            "title": "Active",
+            "type": "boolean"
+          },
+          "already_here": {
+            "description": "Its entries already here (the same day, project, minutes and comment, as often as here): the import skips them",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Its rows with time, those already here included",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first": {
+            "description": "Its first pasted day",
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "hours": {
+            "description": "Their hours, to 2 decimals",
+            "title": "Hours",
+            "type": "number"
+          },
+          "last": {
+            "description": "Its last pasted day",
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "name": {
+            "description": "The customer: its name here when it is here (names match ignoring case and extra spaces), else as pasted. ImportPaste's `customers`, `rates` and `inactive` name it so",
+            "title": "Name",
+            "type": "string"
+          },
+          "needs_rate": {
+            "description": "A new customer: its hourly rate is asked for (ImportPaste's `rates`), from its first imported day. A customer here keeps its own rates",
+            "title": "Needs Rate",
+            "type": "boolean"
+          },
+          "projects": {
+            "description": "Its projects in the paste, in the order they first appear",
+            "items": {
+              "$ref": "#/components/schemas/PasteProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "status": {
+            "description": "new: the import creates it; here; here_disabled: here and disabled",
+            "enum": [
+              "new",
+              "here",
+              "here_disabled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "entries",
+          "hours",
+          "first",
+          "last",
+          "projects",
+          "already_here",
+          "needs_rate",
+          "active"
+        ],
+        "title": "PasteCustomer",
+        "type": "object"
+      },
+      "PasteImported": {
+        "description": "An import that is done (POST /api/data/paste/import): what NiceGUI's\ntoast says.",
+        "properties": {
+          "already_here": {
+            "description": "The ticked customers' entries already here: skipped",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "batch": {
+            "description": "The import's id, as Earlier imports list it",
+            "title": "Batch",
+            "type": "string"
+          },
+          "customers": {
+            "description": "The customers the import created, by name",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "imported": {
+            "description": "The time entries added",
+            "title": "Imported",
+            "type": "integer"
+          },
+          "without_time": {
+            "description": "The paste's rows without time: skipped",
+            "title": "Without Time",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch",
+          "imported",
+          "already_here",
+          "without_time",
+          "customers"
+        ],
+        "title": "PasteImported",
+        "type": "object"
+      },
+      "PastePreview": {
+        "description": "The paste's first rows, as read: one cell per column.",
+        "properties": {
+          "header_row": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The header row's cells; null without a header",
+            "title": "Header Row"
+          },
+          "more": {
+            "description": "How many rows the paste has after those",
+            "title": "More",
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The first 5 rows under the header (from the top without one)",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "header_row",
+          "rows",
+          "more"
+        ],
+        "title": "PastePreview",
+        "type": "object"
+      },
+      "PasteProblem": {
+        "description": "Something in the paste to fix in Excel before it can be imported.",
+        "properties": {
+          "message": {
+            "description": "What is wrong, such as \"“32/13” is not a date\"",
+            "title": "Message",
+            "type": "string"
+          },
+          "row": {
+            "description": "The row in the paste, the header row counted (1-based); 0 for the whole paste, such as a field no column is chosen for",
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row",
+          "message"
+        ],
+        "title": "PasteProblem",
+        "type": "object"
+      },
+      "PasteProject": {
+        "description": "One of a pasted customer's projects.",
+        "properties": {
+          "name": {
+            "description": "As pasted; General for rows without a project",
+            "title": "Name",
+            "type": "string"
+          },
+          "new": {
+            "description": "Not here yet: the import creates it",
+            "title": "New",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "new"
+        ],
+        "title": "PasteProject",
+        "type": "object"
+      },
+      "PasteRefused": {
+        "description": "A paste import that was not run (409): another import or restore is\nrunning, the paste has problems, or nothing is left to import.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "problems": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PasteProblem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first 15 problems, when they refused it; left out otherwise",
+            "title": "Problems"
+          },
+          "problems_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many problems there are in all, with `problems`",
+            "title": "Problems Total"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "PasteRefused",
         "type": "object"
       },
       "Project": {
@@ -5781,6 +6308,237 @@
           }
         },
         "summary": "Confirm Import",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/check": {
+      "post": {
+        "description": "What importing the paste would do: its header and columns (guessed\nwhere null), its first rows, its problems and its customers. Nothing is\nwritten.",
+        "operationId": "check_paste",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckPaste"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteChecked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "The paste cannot be read as asked: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), columns that are not one per column of the paste (\"Choose one field per column: the paste has <n> columns\"), or a field chosen for two columns"
+          }
+        },
+        "summary": "Check Paste",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/import": {
+      "post": {
+        "description": "Import the ticked customers' entries of the paste, read and checked\nagain: new customers and projects are created, entries already here\nskipped.",
+        "operationId": "import_paste",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPaste"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteImported"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the paste has problems (\"The paste can't be imported: fix its rows in Excel, then copy and paste again\", with `problems`), or the ticked customers have no time that is not here yet (\"Nothing to import: tick a customer with time that is not here yet\")"
+          },
+          "422": {
+            "description": "The paste cannot be read as asked: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), columns that are not one per column of the paste (\"Choose one field per column: the paste has <n> columns\"), or a field chosen for two columns"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The import failed and nothing was written: \"Import failed: <error>\""
+          }
+        },
+        "summary": "Import Paste",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/imports": {
+      "get": {
+        "description": "The user's earlier Excel imports, newest first.",
+        "operationId": "earlier_imports",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EarlierImport"
+                  },
+                  "title": "Response Earlier Imports",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Earlier Imports",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/imports/{batch}/undo": {
+      "post": {
+        "description": "Undo an earlier import: its time entries are removed; the customers\nand projects it created stay.",
+        "operationId": "undo_paste_import",
+        "parameters": [
+          {
+            "description": "The import's id, as the list gives it",
+            "in": "path",
+            "name": "batch",
+            "required": true,
+            "schema": {
+              "description": "The import's id, as the list gives it",
+              "title": "Batch",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportUndone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's earlier imports: \"No such import\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was removed: another import or restore of the user's is running (\"An import or restore is already running\"), or the import is undone already (\"This import is already undone\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Undo failed and nothing was removed: \"Undo failed: <error>\""
+          }
+        },
+        "summary": "Undo Paste Import",
         "tags": [
           "data"
         ]

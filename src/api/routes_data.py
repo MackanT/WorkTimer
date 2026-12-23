@@ -1,5 +1,6 @@
-"""The new Settings page's Data section (spec next-ui-build-6 D1–D3; tickets
-01–03): the user's backups, restoring one, and the account import.
+"""The new Settings page's Data section (spec next-ui-build-6 D1–D4; tickets
+01–04): the user's backups, restoring one, the account import and the Excel
+paste import.
 
 GET /api/data/backups lists the backups in the user's own backups folder
 (services/backups.py, the one NiceGUI's Backup now and the command palette
@@ -65,11 +66,47 @@ deleted, by the next import request of anyone's or a sweep the upload
 schedules, and confirm answers 410 (EXPIRED) until the user uploads again or
 cancels. Problems block confirm with 409.
 
+The Excel paste import (D4) is stateless: the page sends the pasted text
+with every request, and the server reads it again each time
+(src/paste_import.py, as NiceGUI's Excel card does), never trusting entries
+from the page. POST /api/data/paste/check {text, header, columns} reads the
+table (read_table: more than 20 000 rows get 422), guesses whichever of the
+header and the columns is null (guess_columns), parses the rows (parse) and
+asks the data layer what an import would do (check_pasted_entries); nothing
+is written. It answers the header and columns, the first 5 rows and how many
+more, the first 15 problems and how many in all, each customer (new, here or
+here and disabled; its entries, hours, days and projects; how many are
+already here; whether a rate is asked for; whether it starts Active: a new
+customer whose last day is within 90 days of today, on the user's calendar)
+and the counts to import, already here and without time. A columns list that
+is not one per column of the paste gets 422.
+
+POST /api/data/paste/import {text, header, columns, customers, rates,
+inactive} reads and checks the paste again, keeps only the ticked
+`customers`' entries (by name, case and extra spaces aside, as the data
+layer matches names) and imports them (import_pasted_entries: a new
+customer gets its rate from `rates`, 0 without one, and is created disabled
+when in `inactive`). It answers the import's id, the entries added, those
+skipped (already here, without time) and the customers created. Problems,
+or nothing left to import, are refused with 409; so is an import while
+another import or restore of the user's runs (one_replace): an import that a
+restore then replaced would be lost.
+
+GET /api/data/paste/imports lists the earlier imports, newest first (get_
+imports): when each was made, in the user's zone, its entries still here,
+its first and last day, its customers, and whether it is undone (no entry
+left). POST /api/data/paste/imports/{batch}/undo removes its entries
+(undo_import; its customers and projects stay) and answers how many; it
+shares one_replace too. A batch that is not one of the user's imports gets
+404 (row-level security keeps another user's out of the list), an undone
+one 409.
+
 Each user's backups are their own folder (user_paths.user_dir), and a name
 is only looked up among the user's listed ones, for the restore too; each
-user's upload is their own slot, only ever reached by their key. The
-cross-site guard (src/http_safety.py) refuses Back up now, Restore and every
-import write from another site.
+user's upload is their own slot, only ever reached by their key; each
+user's imports are their own rows. The cross-site guard (src/http_safety.py)
+refuses Back up now, Restore, every import write, the paste's check and
+import, and Undo from another site.
 """
 
 import asyncio
@@ -79,9 +116,11 @@ import secrets
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path as FilePath
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -93,15 +132,17 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from starlette.requests import ClientDisconnect
 
-from .. import import_bundle, importer
+from .. import clock, import_bundle, importer, paste_import
 from ..core import app as core_app
 from ..core.events import user_logger
 from ..http_safety import FILE_HEADERS
 from ..services import backups
 from ..services.backups import BackupTag
 from .deps import ApiUser, CurrentUser
-from .models import (AccountImported, ApiError, Backup, ConfirmImport, DataCounts,
-                     ImportedCustomer, ImportPreview, RestorePreview, Restored, RestoreRefused)
+from .models import (AccountImported, ApiError, Backup, CheckPaste, ConfirmImport, DataCounts,
+                     EarlierImport, ImportedCustomer, ImportPaste, ImportPreview, ImportUndone,
+                     PasteChecked, PasteCustomer, PasteImported, PastePreview, PasteProblem,
+                     PasteProject, PasteRefused, RestorePreview, Restored, RestoreRefused)
 from .routes_exports import attachment
 
 NO_BACKUP = "No such backup"
@@ -118,6 +159,19 @@ BAD_UPLOAD = "Send one file as multipart/form-data, in the field file"
 FILE_UNREADABLE = "This file can't be read"
 FILE_HAS_PROBLEMS = "This file can't be imported"
 NOT_IMPORTED = "Import failed"
+
+PASTE_HAS_PROBLEMS = ("The paste can't be imported: fix its rows in Excel, then copy and paste "
+                      "again")
+NOTHING_TO_IMPORT = "Nothing to import: tick a customer with time that is not here yet"
+WRONG_COLUMNS = "Choose one field per column: the paste has {n} columns"
+NO_IMPORT = "No such import"
+ALREADY_UNDONE = "This import is already undone"
+NOT_UNDONE = "Undo failed"
+
+# As NiceGUI's Excel card (src/pages/excel_import.py) shows the paste.
+PREVIEW_ROWS = 5
+PROBLEMS_SHOWN = 15
+ACTIVE_WITHIN = timedelta(days=90)  # a new customer with time this recent starts Active
 
 UPLOAD_ROOT = FilePath(tempfile.gettempdir()) / "worktimer-imports"
 """The users' upload slots: UPLOAD_ROOT/<key>/upload."""
@@ -750,3 +804,216 @@ def _empty_slot(user_key: int, only: os.stat_result | None = None) -> None:
     finally:
         with _expired_lock:
             _expired.discard(user_key)
+
+
+# ── The Excel paste import (D4) ─────────────────────────────────────────────
+
+_PASTE_UNREADABLE = {422: {
+    "description": "The paste cannot be read as asked: more than 20 000 rows (\"More than 20 000 "
+                   "rows — import them in parts\"), columns that are not one per column of the "
+                   "paste (\"Choose one field per column: the paste has <n> columns\"), or a "
+                   "field chosen for two columns"}}
+
+
+@router.post("/data/paste/check", response_model=PasteChecked, responses=_PASTE_UNREADABLE)
+async def check_paste(user: CurrentUser, body: CheckPaste) -> PasteChecked | JSONResponse:
+    """What importing the paste would do: its header and columns (guessed
+    where null), its first rows, its problems and its customers. Nothing is
+    written."""
+    try:
+        paste = await asyncio.to_thread(_read_paste, body)
+    except _BadPaste as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    check = await user.call("check_pasted_entries", paste.entries) if paste.entries else {}
+    return _checked(paste, check, clock.today_local(await user.timezone()))
+
+
+@router.post(
+    "/data/paste/import",
+    response_model=PasteImported,
+    responses={
+        409: {"model": PasteRefused,
+              "description": "Nothing was written: another import or restore of the user's is "
+                             f"running (\"{REPLACE_RUNNING}\"), the paste has problems "
+                             f"(\"{PASTE_HAS_PROBLEMS}\", with `problems`), or the ticked "
+                             "customers have no time that is not here yet "
+                             f"(\"{NOTHING_TO_IMPORT}\")"},
+        **_PASTE_UNREADABLE,
+        500: {"model": ApiError,
+              "description": f"The import failed and nothing was written: \"{NOT_IMPORTED}: "
+                             "<error>\""},
+    },
+)
+async def import_paste(user: CurrentUser, body: ImportPaste) -> PasteImported | JSONResponse:
+    """Import the ticked customers' entries of the paste, read and checked
+    again: new customers and projects are created, entries already here
+    skipped."""
+    with one_replace(user.key) as mine:
+        if not mine:
+            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
+        try:
+            paste = await asyncio.to_thread(_read_paste, body)
+        except _BadPaste as e:
+            return JSONResponse({"detail": str(e)}, status_code=422)
+        if paste.problems:
+            return JSONResponse({"detail": PASTE_HAS_PROBLEMS,
+                                 "problems": jsonable_encoder(_problems(paste.problems)),
+                                 "problems_total": len(paste.problems)}, status_code=409)
+        ticked = {_name_key(name) for name in body.customers}
+        entries = [e for e in paste.entries if _name_key(e.customer) in ticked]
+        check = await user.call("check_pasted_entries", entries) if entries else {}
+        if len(entries) == sum(info["already_here"] for info in check.values()):
+            return JSONResponse({"detail": NOTHING_TO_IMPORT}, status_code=409)
+        try:
+            result = await user.call("import_pasted_entries", entries, rates=body.rates,
+                                     inactive=body.inactive)
+        except Exception as e:
+            logger.exception(NOT_IMPORTED)
+            return JSONResponse({"detail": f"{NOT_IMPORTED}: {str(e) or type(e).__name__}"},
+                                status_code=500)
+    return PasteImported(batch=result["import_batch"], imported=result["entries"],
+                         already_here=result["skipped"], without_time=paste.without_time,
+                         customers=result["customers"])
+
+
+@router.get("/data/paste/imports", response_model=list[EarlierImport])
+async def earlier_imports(user: CurrentUser) -> list[EarlierImport]:
+    """The user's earlier Excel imports, newest first."""
+    zone = await user.timezone()
+    frame = await user.call("get_imports")
+    return [_earlier(row, zone) for row in frame.itertuples(index=False)]
+
+
+@router.post(
+    "/data/paste/imports/{batch}/undo",
+    response_model=ImportUndone,
+    responses={
+        404: {"model": ApiError,
+              "description": f"Not one of the user's earlier imports: \"{NO_IMPORT}\""},
+        409: {"model": ApiError,
+              "description": "Nothing was removed: another import or restore of the user's is "
+                             f"running (\"{REPLACE_RUNNING}\"), or the import is undone "
+                             f"already (\"{ALREADY_UNDONE}\")"},
+        500: {"model": ApiError,
+              "description": f"Undo failed and nothing was removed: \"{NOT_UNDONE}: <error>\""},
+    },
+)
+async def undo_paste_import(
+    user: CurrentUser,
+    batch: Annotated[str, Path(description="The import's id, as the list gives it")],
+) -> ImportUndone | JSONResponse:
+    """Undo an earlier import: its time entries are removed; the customers
+    and projects it created stay."""
+    with one_replace(user.key) as mine:
+        if not mine:
+            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
+        frame = await user.call("get_imports")
+        listed = next((row for row in frame.itertuples(index=False)
+                       if row.import_batch == batch), None)
+        if listed is None:
+            return JSONResponse({"detail": NO_IMPORT}, status_code=404)
+        if not int(listed.entries):
+            return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
+        try:
+            removed = await user.call("undo_import", listed.import_batch)
+        except Exception as e:
+            logger.exception(NOT_UNDONE)
+            return JSONResponse({"detail": f"{NOT_UNDONE}: {str(e) or type(e).__name__}"},
+                                status_code=500)
+        if not removed:  # undone meanwhile, in another tab
+            return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
+    return ImportUndone(removed=removed)
+
+
+class _BadPaste(Exception):
+    """A paste that cannot be read as asked: 422 with its message."""
+
+
+@dataclass(frozen=True)
+class _Paste:
+    """The pasted table as read, and its rows as entries."""
+
+    rows: list[list[str]]
+    header: bool
+    columns: list[str]
+    entries: list[paste_import.Entry]
+    problems: list[paste_import.Problem]
+    without_time: int
+
+
+def _read_paste(body: CheckPaste) -> _Paste:
+    """The paste read and parsed as NiceGUI's Excel card reads it, with the
+    header and the columns as asked, or guessed where null. _BadPaste for
+    more than paste_import.MAX_ROWS rows, or columns that are not one per
+    column of the paste. Blocking: a big paste takes a while."""
+    try:
+        rows = paste_import.read_table(body.text)
+    except ValueError as e:
+        raise _BadPaste(str(e)) from None
+    if not rows:  # nothing pasted: nothing to read, as NiceGUI shows it
+        return _Paste([], bool(body.header), [], [], [], 0)
+    header, columns = body.header, body.columns
+    if header is None or columns is None:
+        guessed_header, guessed_columns = paste_import.guess_columns(rows)
+        header = guessed_header if header is None else header
+        columns = guessed_columns if columns is None else columns
+    width = len(rows[0])
+    if len(columns) != width:
+        raise _BadPaste(WRONG_COLUMNS.format(n=width))
+    entries, problems, without_time = paste_import.parse(rows, header, list(columns))
+    return _Paste(rows, header, list(columns), entries, problems, without_time)
+
+
+def _name_key(name: str) -> str:
+    """A customer's name as the data layer matches it (PgDatabase._name_key):
+    case and extra spaces aside."""
+    return " ".join(str(name).split()).casefold()
+
+
+def _problems(problems: list[paste_import.Problem]) -> list[PasteProblem]:
+    """The first PROBLEMS_SHOWN problems."""
+    return [PasteProblem(row=p.row, message=p.message) for p in problems[:PROBLEMS_SHOWN]]
+
+
+def _checked(paste: _Paste, check: dict, today: date) -> PasteChecked:
+    """The check's answer: paste_import.by_customer's numbers per customer,
+    with check_pasted_entries' answer for it; `today` on the user's
+    calendar."""
+    body = paste.rows[1:] if paste.header else paste.rows
+    recent = today - ACTIVE_WITHIN
+    customers = []
+    for group in paste_import.by_customer(paste.entries):
+        info = check[group["customer"]]
+        new = not info["exists"]
+        customers.append(PasteCustomer(
+            name=info["name"],
+            status="new" if new else "here" if info["enabled"] else "here_disabled",
+            entries=group["entries"], hours=round(float(group["hours"]), 2),
+            first=group["first"], last=group["last"],
+            projects=[PasteProject(name=p, new=p in info["new_projects"])
+                      for p in group["projects"]],
+            already_here=info["already_here"], needs_rate=new,
+            active=group["last"] >= recent if new else bool(info["enabled"])))
+    already = sum(c.already_here for c in customers)
+    return PasteChecked(
+        header=paste.header, columns=paste.columns,
+        preview=PastePreview(header_row=paste.rows[0] if paste.header and paste.rows else None,
+                             rows=body[:PREVIEW_ROWS], more=max(len(body) - PREVIEW_ROWS, 0)),
+        problems=_problems(paste.problems), problems_total=len(paste.problems),
+        customers=customers, to_import=len(paste.entries) - already, already_here=already,
+        without_time=paste.without_time)
+
+
+def _earlier(row, zone: ZoneInfo) -> EarlierImport:
+    """One of get_imports' rows (pandas stays here), made in the user's zone."""
+    entries = int(row.entries)
+    return EarlierImport(batch=row.import_batch,
+                         imported=row.imported_at.to_pydatetime().astimezone(zone),
+                         entries=entries, first=_day(row.first_day), last=_day(row.last_day),
+                         customers=int(row.customers), undone=not entries)
+
+
+def _day(key) -> date:
+    """A YYYYMMDD date key as a date."""
+    key = int(key)
+    return date(key // 10000, key // 100 % 100, key % 100)

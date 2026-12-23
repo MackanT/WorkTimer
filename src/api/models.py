@@ -1565,3 +1565,172 @@ class AccountImported(BaseModel):
         None, description="The data is imported, but writing the zip's notes and settings "
                           "failed: \"The data is imported, but its notes and settings failed: "
                           "<error>\"; null otherwise")
+
+
+# ── Data: the Excel paste import (/api/data/paste, spec next-ui-build-6 D4) ──
+
+PasteColumn = Literal["date", "customer", "project", "hours", "start", "end", "comment", "ignore"]
+"""What a pasted column holds (src/paste_import.py's FIELDS), or ignore: left
+out."""
+
+PasteCustomerStatus = Literal["new", "here", "here_disabled"]
+"""A pasted customer: not here yet (the import creates it), here, or here and
+disabled."""
+
+
+class CheckPaste(BaseModel):
+    """A time report pasted from Excel, and how to read it (POST
+    /api/data/paste/check). The server reads the text every time: nothing
+    from an earlier check is kept or trusted."""
+
+    text: str = Field(
+        description="The pasted cells: tab-separated rows, as Excel and Google Sheets copy "
+                    "them. More than 20 000 rows get 422 \"More than 20 000 rows — import them "
+                    "in parts\"")
+    header: bool | None = Field(
+        None, description="The first row is a header; null: guessed from the paste")
+    columns: list[PasteColumn] | None = Field(
+        None, description="What each column holds, one per column of the paste (else 422), "
+                          "each field in one column at most; null: guessed from the headers "
+                          "and the cells")
+
+    @field_validator("columns")
+    @classmethod
+    def _each_field_once(cls, columns: list[str] | None) -> list[str] | None:
+        twice = sorted({c for c in columns or [] if c != "ignore" and columns.count(c) > 1})
+        if twice:
+            raise ValueError(f"Choose each field for one column only: {', '.join(twice)}")
+        return columns
+
+
+class PastePreview(BaseModel):
+    """The paste's first rows, as read: one cell per column."""
+
+    header_row: list[str] | None = Field(
+        description="The header row's cells; null without a header")
+    rows: list[list[str]] = Field(
+        description="The first 5 rows under the header (from the top without one)")
+    more: int = Field(description="How many rows the paste has after those")
+
+
+class PasteProblem(BaseModel):
+    """Something in the paste to fix in Excel before it can be imported."""
+
+    row: int = Field(
+        description="The row in the paste, the header row counted (1-based); 0 for the whole "
+                    "paste, such as a field no column is chosen for")
+    message: str = Field(description="What is wrong, such as \"“32/13” is not a date\"")
+
+
+class PasteProject(BaseModel):
+    """One of a pasted customer's projects."""
+
+    name: str = Field(description="As pasted; General for rows without a project")
+    new: bool = Field(description="Not here yet: the import creates it")
+
+
+class PasteCustomer(BaseModel):
+    """One customer in the paste, as the import would bring it."""
+
+    name: str = Field(
+        description="The customer: its name here when it is here (names match ignoring case "
+                    "and extra spaces), else as pasted. ImportPaste's `customers`, `rates` and "
+                    "`inactive` name it so")
+    status: PasteCustomerStatus = Field(
+        description="new: the import creates it; here; here_disabled: here and disabled")
+    entries: int = Field(description="Its rows with time, those already here included")
+    hours: float = Field(description="Their hours, to 2 decimals")
+    first: date = Field(description="Its first pasted day")
+    last: date = Field(description="Its last pasted day")
+    projects: list[PasteProject] = Field(
+        description="Its projects in the paste, in the order they first appear")
+    already_here: int = Field(
+        description="Its entries already here (the same day, project, minutes and comment, "
+                    "as often as here): the import skips them")
+    needs_rate: bool = Field(
+        description="A new customer: its hourly rate is asked for (ImportPaste's `rates`), "
+                    "from its first imported day. A customer here keeps its own rates")
+    active: bool = Field(
+        description="Active after the import, as it starts: a new customer when its last day "
+                    "is within 90 days of today on the user's calendar (untick it with "
+                    "`inactive`); a customer here keeps its state, enabled or not")
+
+
+class PasteChecked(BaseModel):
+    """What importing the paste would do (POST /api/data/paste/check).
+    Nothing is written."""
+
+    header: bool = Field(description="The first row is a header: as asked, or guessed")
+    columns: list[PasteColumn] = Field(
+        description="What each column holds, one per column: as asked, or guessed; empty for "
+                    "an empty paste")
+    preview: PastePreview
+    problems: list[PasteProblem] = Field(
+        description="The first 15 problems, in the paste's order: the import answers 409 "
+                    "while there are any")
+    problems_total: int = Field(description="How many problems there are in all")
+    customers: list[PasteCustomer] = Field(
+        description="Each customer in the paste, in the order they first appear")
+    to_import: int = Field(
+        description="The entries an import of every customer would add: those already here "
+                    "left out")
+    already_here: int = Field(description="The entries already here: skipped")
+    without_time: int = Field(description="The rows without time (empty or 0 hours): skipped")
+
+
+class ImportPaste(CheckPaste):
+    """Import the paste's ticked customers (POST /api/data/paste/import). The
+    paste is read and checked again, as for a check."""
+
+    customers: list[str] = Field(
+        description="The ticked customers, by name as the check gives them (case and extra "
+                    "spaces aside): only their entries are imported")
+    rates: dict[str, Wage] = Field(
+        default_factory=dict,
+        description="A new customer's hourly rate, by name, from its first imported day; 0 for "
+                    "one left out. A customer here keeps its rates")
+    inactive: list[str] = Field(
+        default_factory=list,
+        description="The new customers to create disabled (Active unticked), by name: their "
+                    "time still counts in Reports. A customer here keeps its state")
+
+
+class PasteImported(BaseModel):
+    """An import that is done (POST /api/data/paste/import): what NiceGUI's
+    toast says."""
+
+    batch: str = Field(description="The import's id, as Earlier imports list it")
+    imported: int = Field(description="The time entries added")
+    already_here: int = Field(description="The ticked customers' entries already here: skipped")
+    without_time: int = Field(description="The paste's rows without time: skipped")
+    customers: list[str] = Field(description="The customers the import created, by name")
+
+
+class PasteRefused(ApiError):
+    """A paste import that was not run (409): another import or restore is
+    running, the paste has problems, or nothing is left to import."""
+
+    problems: list[PasteProblem] | None = Field(
+        None, description="The first 15 problems, when they refused it; left out otherwise")
+    problems_total: int | None = Field(
+        None, description="How many problems there are in all, with `problems`")
+
+
+class EarlierImport(BaseModel):
+    """One of the user's earlier Excel imports (GET /api/data/paste/imports)."""
+
+    batch: str = Field(description="The import's id, as in /api/data/paste/imports/{batch}/undo")
+    imported: AwareDatetime = Field(description="When it was made, in the user's zone")
+    entries: int = Field(description="Its time entries still here: 0 once it is undone")
+    first: date = Field(description="Its first day")
+    last: date = Field(description="Its last day")
+    customers: int = Field(description="The customers it brought time for")
+    undone: bool = Field(description="None of its entries is left: Undo removed them")
+
+
+class ImportUndone(BaseModel):
+    """An Excel import that is undone (POST
+    /api/data/paste/imports/{batch}/undo): its entries are removed, the
+    customers and projects it created stay."""
+
+    removed: int = Field(description="The time entries removed")

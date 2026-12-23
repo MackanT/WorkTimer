@@ -375,6 +375,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data/paste/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Paste
+         * @description What importing the paste would do: its header and columns (guessed
+         *     where null), its first rows, its problems and its customers. Nothing is
+         *     written.
+         */
+        post: operations["check_paste"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Paste
+         * @description Import the ticked customers' entries of the paste, read and checked
+         *     again: new customers and projects are created, entries already here
+         *     skipped.
+         */
+        post: operations["import_paste"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Earlier Imports
+         * @description The user's earlier Excel imports, newest first.
+         */
+        get: operations["earlier_imports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/imports/{batch}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Paste Import
+         * @description Undo an earlier import: its time entries are removed; the customers
+         *     and projects it created stay.
+         */
+        post: operations["undo_paste_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -1686,6 +1771,29 @@ export interface components {
             valid_from: string;
         };
         /**
+         * CheckPaste
+         * @description A time report pasted from Excel, and how to read it (POST
+         *     /api/data/paste/check). The server reads the text every time: nothing
+         *     from an earlier check is kept or trusted.
+         */
+        CheckPaste: {
+            /**
+             * Columns
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells
+             */
+            columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
+            /**
+             * Header
+             * @description The first row is a header; null: guessed from the paste
+             */
+            header?: boolean | null;
+            /**
+             * Text
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 "More than 20 000 rows — import them in parts"
+             */
+            text: string;
+        };
+        /**
          * ConfirmImport
          * @description Import the waiting file (POST /api/data/import/confirm).
          */
@@ -2012,6 +2120,50 @@ export interface components {
             project_id: number;
         };
         /**
+         * EarlierImport
+         * @description One of the user's earlier Excel imports (GET /api/data/paste/imports).
+         */
+        EarlierImport: {
+            /**
+             * Batch
+             * @description The import's id, as in /api/data/paste/imports/{batch}/undo
+             */
+            batch: string;
+            /**
+             * Customers
+             * @description The customers it brought time for
+             */
+            customers: number;
+            /**
+             * Entries
+             * @description Its time entries still here: 0 once it is undone
+             */
+            entries: number;
+            /**
+             * First
+             * Format: date
+             * @description Its first day
+             */
+            first: string;
+            /**
+             * Imported
+             * Format: date-time
+             * @description When it was made, in the user's zone
+             */
+            imported: string;
+            /**
+             * Last
+             * Format: date
+             * @description Its last day
+             */
+            last: string;
+            /**
+             * Undone
+             * @description None of its entries is left: Undo removed them
+             */
+            undone: boolean;
+        };
+        /**
          * EditEntry
          * @description Change a finished entry's times and comment (PUT /api/entries/{id}):
          *     Manage entries' Edit. Its project and work item stay as they are.
@@ -2242,6 +2394,45 @@ export interface components {
             markdown: string;
         };
         /**
+         * ImportPaste
+         * @description Import the paste's ticked customers (POST /api/data/paste/import). The
+         *     paste is read and checked again, as for a check.
+         */
+        ImportPaste: {
+            /**
+             * Columns
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells
+             */
+            columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
+            /**
+             * Customers
+             * @description The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported
+             */
+            customers: string[];
+            /**
+             * Header
+             * @description The first row is a header; null: guessed from the paste
+             */
+            header?: boolean | null;
+            /**
+             * Inactive
+             * @description The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state
+             */
+            inactive?: string[];
+            /**
+             * Rates
+             * @description A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates
+             */
+            rates?: {
+                [key: string]: number;
+            };
+            /**
+             * Text
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 "More than 20 000 rows — import them in parts"
+             */
+            text: string;
+        };
+        /**
          * ImportPreview
          * @description The file waiting in the user's upload slot, checked (POST
          *     /api/data/import): nothing is written until confirm.
@@ -2288,6 +2479,19 @@ export interface components {
              * @description The settings files a zip brings (earlier ones are kept aside); 0 for any other file
              */
             settings_files: number;
+        };
+        /**
+         * ImportUndone
+         * @description An Excel import that is undone (POST
+         *     /api/data/paste/imports/{batch}/undo): its entries are removed, the
+         *     customers and projects it created stay.
+         */
+        ImportUndone: {
+            /**
+             * Removed
+             * @description The time entries removed
+             */
+            removed: number;
         };
         /**
          * ImportedCustomer
@@ -2433,6 +2637,217 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * PasteChecked
+         * @description What importing the paste would do (POST /api/data/paste/check).
+         *     Nothing is written.
+         */
+        PasteChecked: {
+            /**
+             * Already Here
+             * @description The entries already here: skipped
+             */
+            already_here: number;
+            /**
+             * Columns
+             * @description What each column holds, one per column: as asked, or guessed; empty for an empty paste
+             */
+            columns: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[];
+            /**
+             * Customers
+             * @description Each customer in the paste, in the order they first appear
+             */
+            customers: components["schemas"]["PasteCustomer"][];
+            /**
+             * Header
+             * @description The first row is a header: as asked, or guessed
+             */
+            header: boolean;
+            preview: components["schemas"]["PastePreview"];
+            /**
+             * Problems
+             * @description The first 15 problems, in the paste's order: the import answers 409 while there are any
+             */
+            problems: components["schemas"]["PasteProblem"][];
+            /**
+             * Problems Total
+             * @description How many problems there are in all
+             */
+            problems_total: number;
+            /**
+             * To Import
+             * @description The entries an import of every customer would add: those already here left out
+             */
+            to_import: number;
+            /**
+             * Without Time
+             * @description The rows without time (empty or 0 hours): skipped
+             */
+            without_time: number;
+        };
+        /**
+         * PasteCustomer
+         * @description One customer in the paste, as the import would bring it.
+         */
+        PasteCustomer: {
+            /**
+             * Active
+             * @description Active after the import, as it starts: a new customer when its last day is within 90 days of today on the user's calendar (untick it with `inactive`); a customer here keeps its state, enabled or not
+             */
+            active: boolean;
+            /**
+             * Already Here
+             * @description Its entries already here (the same day, project, minutes and comment, as often as here): the import skips them
+             */
+            already_here: number;
+            /**
+             * Entries
+             * @description Its rows with time, those already here included
+             */
+            entries: number;
+            /**
+             * First
+             * Format: date
+             * @description Its first pasted day
+             */
+            first: string;
+            /**
+             * Hours
+             * @description Their hours, to 2 decimals
+             */
+            hours: number;
+            /**
+             * Last
+             * Format: date
+             * @description Its last pasted day
+             */
+            last: string;
+            /**
+             * Name
+             * @description The customer: its name here when it is here (names match ignoring case and extra spaces), else as pasted. ImportPaste's `customers`, `rates` and `inactive` name it so
+             */
+            name: string;
+            /**
+             * Needs Rate
+             * @description A new customer: its hourly rate is asked for (ImportPaste's `rates`), from its first imported day. A customer here keeps its own rates
+             */
+            needs_rate: boolean;
+            /**
+             * Projects
+             * @description Its projects in the paste, in the order they first appear
+             */
+            projects: components["schemas"]["PasteProject"][];
+            /**
+             * Status
+             * @description new: the import creates it; here; here_disabled: here and disabled
+             * @enum {string}
+             */
+            status: "new" | "here" | "here_disabled";
+        };
+        /**
+         * PasteImported
+         * @description An import that is done (POST /api/data/paste/import): what NiceGUI's
+         *     toast says.
+         */
+        PasteImported: {
+            /**
+             * Already Here
+             * @description The ticked customers' entries already here: skipped
+             */
+            already_here: number;
+            /**
+             * Batch
+             * @description The import's id, as Earlier imports list it
+             */
+            batch: string;
+            /**
+             * Customers
+             * @description The customers the import created, by name
+             */
+            customers: string[];
+            /**
+             * Imported
+             * @description The time entries added
+             */
+            imported: number;
+            /**
+             * Without Time
+             * @description The paste's rows without time: skipped
+             */
+            without_time: number;
+        };
+        /**
+         * PastePreview
+         * @description The paste's first rows, as read: one cell per column.
+         */
+        PastePreview: {
+            /**
+             * Header Row
+             * @description The header row's cells; null without a header
+             */
+            header_row: string[] | null;
+            /**
+             * More
+             * @description How many rows the paste has after those
+             */
+            more: number;
+            /**
+             * Rows
+             * @description The first 5 rows under the header (from the top without one)
+             */
+            rows: string[][];
+        };
+        /**
+         * PasteProblem
+         * @description Something in the paste to fix in Excel before it can be imported.
+         */
+        PasteProblem: {
+            /**
+             * Message
+             * @description What is wrong, such as "“32/13” is not a date"
+             */
+            message: string;
+            /**
+             * Row
+             * @description The row in the paste, the header row counted (1-based); 0 for the whole paste, such as a field no column is chosen for
+             */
+            row: number;
+        };
+        /**
+         * PasteProject
+         * @description One of a pasted customer's projects.
+         */
+        PasteProject: {
+            /**
+             * Name
+             * @description As pasted; General for rows without a project
+             */
+            name: string;
+            /**
+             * New
+             * @description Not here yet: the import creates it
+             */
+            new: boolean;
+        };
+        /**
+         * PasteRefused
+         * @description A paste import that was not run (409): another import or restore is
+         *     running, the paste has problems, or nothing is left to import.
+         */
+        PasteRefused: {
+            /** Detail */
+            detail: string;
+            /**
+             * Problems
+             * @description The first 15 problems, when they refused it; left out otherwise
+             */
+            problems?: components["schemas"]["PasteProblem"][] | null;
+            /**
+             * Problems Total
+             * @description How many problems there are in all, with `problems`
+             */
+            problems_total?: number | null;
         };
         /**
          * Project
@@ -4960,6 +5375,201 @@ export interface operations {
                 };
             };
             /** @description The before-import backup could not be written ("Backup failed: <error>") and nothing was imported, or the import failed ("Import failed: <error>") and the account is as it was; the file still waits */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_paste: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckPaste"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteChecked"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The paste cannot be read as asked: more than 20 000 rows ("More than 20 000 rows — import them in parts"), columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"), or a field chosen for two columns */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_paste: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPaste"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteImported"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the paste has problems ("The paste can't be imported: fix its rows in Excel, then copy and paste again", with `problems`), or the ticked customers have no time that is not here yet ("Nothing to import: tick a customer with time that is not here yet") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteRefused"];
+                };
+            };
+            /** @description The paste cannot be read as asked: more than 20 000 rows ("More than 20 000 rows — import them in parts"), columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"), or a field chosen for two columns */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The import failed and nothing was written: "Import failed: <error>" */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    earlier_imports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EarlierImport"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    undo_paste_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The import's id, as the list gives it */
+                batch: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportUndone"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's earlier imports: "No such import" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was removed: another import or restore of the user's is running ("An import or restore is already running"), or the import is undone already ("This import is already undone") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Undo failed and nothing was removed: "Undo failed: <error>" */
             500: {
                 headers: {
                     [name: string]: unknown;

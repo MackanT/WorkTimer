@@ -4111,15 +4111,19 @@ class PgDatabase:
 
     def get_imports(self) -> pd.DataFrame:
         """The pasted-time imports, newest first: import_batch, imported_at,
-        entries (still there), first_day and last_day (YYYYMMDD)."""
+        entries (still there), first_day and last_day (YYYYMMDD), and
+        customers: how many it brought time for, its removed entries counted
+        (spec next-ui-build-6 D4: "· 1 customer")."""
         return self.fetch_query(
             """
-            select import_batch::text as import_batch, min(created_at) as imported_at,
-                   count(*) filter (where deleted_at is null) as entries,
-                   min(fk_date) as first_day, max(fk_date) as last_day
-            from time_entries
-            where import_batch is not null
-            group by import_batch
+            select te.import_batch::text as import_batch, min(te.created_at) as imported_at,
+                   count(*) filter (where te.deleted_at is null) as entries,
+                   min(te.fk_date) as first_day, max(te.fk_date) as last_day,
+                   count(distinct p.fk_customer) as customers
+            from time_entries te
+            join projects p on p.key_project = te.fk_project
+            where te.import_batch is not null
+            group by te.import_batch
             order by imported_at desc
             """)
 
