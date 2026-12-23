@@ -43,6 +43,8 @@ MAX_EXPORT_BYTES = 200 * 1024 * 1024  # a v6 export, unpacked
 # The file both apps' Import take: under Cloudflare's 100 MB request limit.
 UPLOAD_MAX_BYTES = 95 * 1024 * 1024
 TOO_LARGE = "The file is over 95 MB — leave out data\\backups"
+# PgDatabase.import_export refuses an account with data in these words too:
+# load_with_backup tells that refusal by them.
 HAS_DATA = ("This account already has data — import into an empty account, or choose to "
             "replace everything")
 
@@ -257,21 +259,29 @@ def load_with_backup(prepared: Prepared, db: PgDatabase, db_file: str,
     it is; into one with data only with `replace` (NeedsReplace otherwise),
     after a before-import backup of what it holds in the user's backups
     folder (services/backups.py; it counts in the KEEP). An empty account
-    takes none: there is nothing to save. A backup that cannot be written is
-    BackupFailed, and nothing is imported. `db_file` is the settings'
+    takes none: there is nothing to save, so it is loaded without replace,
+    whatever `replace` says. The data layer then checks again inside the
+    import's own transaction, and data written since the check here is
+    NeedsReplace too, never deleted unsaved. A backup that cannot be written
+    is BackupFailed, and nothing is imported. `db_file` is the settings'
     db_path, which names the data folder. Blocking."""
     from .services import backups  # the package imports the app: not for the command line
 
     _refuse_problems(prepared)
-    backup = None
-    if not db.account_is_empty():
-        if not replace:
-            raise NeedsReplace(HAS_DATA)
+    if db.account_is_empty():
         try:
-            backup = backups.create_backup(db, db_file, "before-import")
-        except Exception as e:
-            raise BackupFailed(f"Backup failed: {str(e) or type(e).__name__}") from e
-    return Loaded(load(prepared, db, replace), backup)
+            return Loaded(load(prepared, db, replace=False), None)
+        except ValueError as e:  # import_export's own check: data arrived meanwhile
+            if str(e) == HAS_DATA:
+                raise NeedsReplace(HAS_DATA) from e
+            raise
+    if not replace:
+        raise NeedsReplace(HAS_DATA)
+    try:
+        backup = backups.create_backup(db, db_file, "before-import")
+    except Exception as e:
+        raise BackupFailed(f"Backup failed: {str(e) or type(e).__name__}") from e
+    return Loaded(load(prepared, db, replace=True), backup)
 
 
 def main(argv=None) -> int:

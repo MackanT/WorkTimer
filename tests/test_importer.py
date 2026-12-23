@@ -504,6 +504,46 @@ def test_an_account_with_data_is_not_replaced_unless_asked_and_gets_no_backup(db
     assert not _backups(tmp_path).exists()
 
 
+def test_an_empty_account_is_loaded_without_replace_even_when_asked(db, v5_file, tmp_path,
+                                                                    monkeypatch):
+    asked = []
+    import_export = db.import_export
+
+    def spy(data, replace=False):
+        asked.append(replace)
+        return import_export(data, replace=replace)
+
+    monkeypatch.setattr(db, "import_export", spy)
+    prepared = importer.prepare(str(v5_file), db)
+
+    loaded = importer.load_with_backup(prepared, db, _db_file(tmp_path), replace=True)
+
+    assert asked == [False]
+    assert loaded.backup is None
+    assert loaded.result["match"].all(), loaded.result.to_string()
+    assert not _backups(tmp_path).exists()
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_data_that_arrives_after_the_emptiness_check_is_kept(db, v5_file, tmp_path,
+                                                             monkeypatch, replace):
+    """Found empty, then written to before the import's transaction (another
+    tab, the API): the data layer's own check refuses, as for an account with
+    data, and nothing is deleted or backed up."""
+    _report(db, v5_file)
+    db.insert_customer("Delta", "2026-01-01", 900)
+    held = db.account_counts()
+    prepared = importer.prepare(str(v5_file), db)
+    monkeypatch.setattr(db, "account_is_empty", lambda: True)  # what it found a moment ago
+
+    with pytest.raises(importer.NeedsReplace) as refused:
+        importer.load_with_backup(prepared, db, _db_file(tmp_path), replace=replace)
+
+    assert str(refused.value) == importer.HAS_DATA
+    assert db.account_counts() == held
+    assert not _backups(tmp_path).exists()
+
+
 def test_problems_stop_the_import_before_any_backup(db, v5_file, tmp_path):
     _report(db, v5_file)
     held = db.account_counts()
