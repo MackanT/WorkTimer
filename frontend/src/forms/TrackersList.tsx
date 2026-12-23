@@ -13,6 +13,10 @@
  * The Demo tracker (development and tests only, C7) is listed with the type
  * "Demo" and no address.
  *
+ * The rows are `TrackerRows`, which Settings › Trackers shows too, in its
+ * Tracker connections card instead of a drawer (spec next-ui-build-5 D12,
+ * ticket 07): one component, the same rows in both places.
+ *
  * Closing it while the customer form behind it has unsaved edits asks first
  * (`closeAsks`, decision 30): "Discard your changes?" in the footer.
  */
@@ -242,6 +246,56 @@ function TrackerRow({
   );
 }
 
+export interface TrackerRowsProps {
+  /** A row: Update tracker for it. */
+  onOpen: (tracker: Tracker) => void;
+}
+
+/**
+ * The user's trackers, a row each (the drawer's and Settings › Trackers'):
+ * "Loading…" until they are in, NO_TRACKERS without any, and what went wrong
+ * when they or the user's zone could not be loaded.
+ */
+export function TrackerRows({ onOpen }: TrackerRowsProps) {
+  const styles = useStyles();
+  const me = useQuery({
+    queryKey: ["me"],
+    queryFn: ({ signal }) => api.get("/api/me", { signal }),
+  });
+  const trackers = useQuery({
+    queryKey: ["trackers"],
+    queryFn: ({ signal }) => api.get("/api/trackers", { signal }),
+  });
+  const today = todayIn(me.data?.timezone);
+  const listed = trackers.data?.trackers;
+  const loadFailure = [trackers, me].find(
+    (query) => query.isError && !(query.error instanceof SignedOutError),
+  );
+  return (
+    <>
+      {trackers.isPending && <Spinner size="tiny" label="Loading…" />}
+      {listed?.length === 0 && <div className={styles.empty}>{NO_TRACKERS}</div>}
+      {listed && listed.length > 0 && (
+        <ul className={styles.list} aria-label={LIST_TITLE}>
+          {listed.map((tracker) => (
+            <TrackerRow
+              key={tracker.name}
+              tracker={tracker}
+              today={today}
+              onOpen={() => onOpen(tracker)}
+            />
+          ))}
+        </ul>
+      )}
+      {loadFailure && (
+        <MessageBar intent="error">
+          <MessageBarBody>{errorMessage(loadFailure.error)}</MessageBarBody>
+        </MessageBar>
+      )}
+    </>
+  );
+}
+
 export interface TrackersListProps {
   onClose: () => void;
   /** Opened from another form (the customer form): its back arrow returns there. */
@@ -265,15 +319,11 @@ export function TrackersList({
   onAdd,
 }: TrackersListProps) {
   const styles = useStyles();
-  const me = useQuery({
-    queryKey: ["me"],
-    queryFn: ({ signal }) => api.get("/api/me", { signal }),
-  });
+  // The footer's count; the rows ask for the same query.
   const trackers = useQuery({
     queryKey: ["trackers"],
     queryFn: ({ signal }) => api.get("/api/trackers", { signal }),
   });
-  const today = todayIn(me.data?.timezone);
   const listed = trackers.data?.trackers;
   // Closing with the customer form's edits behind it: the question waits for an answer.
   const [askingClose, setAskingClose] = useState(false);
@@ -288,10 +338,6 @@ export function TrackersList({
         onConfirm: onClose,
       }
     : null;
-
-  const loadFailure = [trackers, me].find(
-    (query) => query.isError && !(query.error instanceof SignedOutError),
-  );
 
   return (
     <FormDrawer
@@ -315,25 +361,7 @@ export function TrackersList({
       }
     >
       <div className={styles.intro}>{LIST_INTRO}</div>
-      {trackers.isPending && <Spinner size="tiny" label="Loading…" />}
-      {listed?.length === 0 && <div className={styles.empty}>{NO_TRACKERS}</div>}
-      {listed && listed.length > 0 && (
-        <ul className={styles.list} aria-label={LIST_TITLE}>
-          {listed.map((tracker) => (
-            <TrackerRow
-              key={tracker.name}
-              tracker={tracker}
-              today={today}
-              onOpen={() => onOpen(tracker)}
-            />
-          ))}
-        </ul>
-      )}
-      {loadFailure && (
-        <MessageBar intent="error">
-          <MessageBarBody>{errorMessage(loadFailure.error)}</MessageBarBody>
-        </MessageBar>
-      )}
+      <TrackerRows onOpen={onOpen} />
     </FormDrawer>
   );
 }
