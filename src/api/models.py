@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from ..appearance import Accent
+from ..services.backups import BackupTag
 
 
 class ApiError(BaseModel):
@@ -1421,3 +1422,22 @@ class About(BaseModel):
                                      "version")
     feature_url: str = Field(description="GitHub's new-issue page for a feature request, "
                                          "prefilled with the version")
+
+
+# ── Data: the backups (/api/data/backups, spec next-ui-build-6 D1) ──────────
+
+
+class Backup(BaseModel):
+    """One of the user's backups (GET /api/data/backups; POST answers the new
+    one's)."""
+
+    name: str = Field(
+        description="The file's name, as in /api/data/backups/{name}: "
+                    "worktimer_YYYY-MM-DD_HHMMSS.json.gz, with _before-import or "
+                    "_before-restore before .json.gz for one taken before a replace. The "
+                    "stamp is the server's clock")
+    created: AwareDatetime = Field(description="When the file was written, in the user's zone")
+    tag: BackupTag | None = Field(
+        description="before-import or before-restore: taken before an import or a restore "
+                    "replaced the account's data; null for any other backup")
+    size: int = Field(description="The file's size in bytes")

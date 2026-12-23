@@ -460,6 +460,51 @@
         "title": "ApiError",
         "type": "object"
       },
+      "Backup": {
+        "description": "One of the user's backups (GET /api/data/backups; POST answers the new\none's).",
+        "properties": {
+          "created": {
+            "description": "When the file was written, in the user's zone",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name, as in /api/data/backups/{name}: worktimer_YYYY-MM-DD_HHMMSS.json.gz, with _before-import or _before-restore before .json.gz for one taken before a replace. The stamp is the server's clock",
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "description": "The file's size in bytes",
+            "title": "Size",
+            "type": "integer"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "enum": [
+                  "before-import",
+                  "before-restore"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup",
+            "title": "Tag"
+          }
+        },
+        "required": [
+          "name",
+          "created",
+          "tag",
+          "size"
+        ],
+        "title": "Backup",
+        "type": "object"
+      },
       "Bonus": {
         "description": "The user's bonus and its history (GET /api/bonus).",
         "properties": {
@@ -4901,6 +4946,148 @@
         "summary": "Customer Usage",
         "tags": [
           "order"
+        ]
+      }
+    },
+    "/api/data/backups": {
+      "get": {
+        "description": "The user's backups, newest first, at most KEEP (10).",
+        "operationId": "list_backups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Backup"
+                  },
+                  "title": "Response List Backups",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "List Backups",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Back up now: export the user's data into their backups folder, keep the\nnewest KEEP, and answer the new backup's entry.",
+        "operationId": "back_up_now",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backup"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The backup could not be written: \"Backup failed: <error>\""
+          }
+        },
+        "summary": "Back Up Now",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/backups/{name}": {
+      "get": {
+        "description": "One of the user's listed backups, as a download.",
+        "operationId": "download_backup",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The backup's file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Backup",
+        "tags": [
+          "data"
         ]
       }
     },

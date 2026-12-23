@@ -256,6 +256,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Backups
+         * @description The user's backups, newest first, at most KEEP (10).
+         */
+        get: operations["list_backups"];
+        put?: never;
+        /**
+         * Back Up Now
+         * @description Back up now: export the user's data into their backups folder, keep the
+         *     newest KEEP, and answer the new backup's entry.
+         */
+        post: operations["back_up_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/backups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Backup
+         * @description One of the user's listed backups, as a download.
+         */
+        get: operations["download_backup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -1372,6 +1417,34 @@ export interface components {
         ApiError: {
             /** Detail */
             detail: string;
+        };
+        /**
+         * Backup
+         * @description One of the user's backups (GET /api/data/backups; POST answers the new
+         *     one's).
+         */
+        Backup: {
+            /**
+             * Created
+             * Format: date-time
+             * @description When the file was written, in the user's zone
+             */
+            created: string;
+            /**
+             * Name
+             * @description The file's name, as in /api/data/backups/{name}: worktimer_YYYY-MM-DD_HHMMSS.json.gz, with _before-import or _before-restore before .json.gz for one taken before a replace. The stamp is the server's clock
+             */
+            name: string;
+            /**
+             * Size
+             * @description The file's size in bytes
+             */
+            size: number;
+            /**
+             * Tag
+             * @description before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup
+             */
+            tag: ("before-import" | "before-restore") | null;
         };
         /**
          * Bonus
@@ -4179,6 +4252,123 @@ export interface operations {
                 };
             };
             /** @description The user has no such customer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backup"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    back_up_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backup"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The backup could not be written: "Backup failed: <error>" */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup's file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
             404: {
                 headers: {
                     [name: string]: unknown;
