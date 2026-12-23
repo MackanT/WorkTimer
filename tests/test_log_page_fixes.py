@@ -10,6 +10,9 @@
   (core.timezone), not the server's. The page tests run the app as user 1 on
   tests/_smoke.py's seeded Postgres database, with the server's clock in
   Tokyo and the user in New York.
+- New lines (spec next-ui-build-6 D6, mid-build Q14): a line logged while
+  the page is open shows on it, as a loaded line does and only when it
+  matches the filter, and never twice.
 """
 
 import ast
@@ -192,9 +195,9 @@ def log_app(app_url, readonly_url, tmp_path_factory, monkeypatch):  # noqa: F811
         pools.close()
 
 
-def _record(message: str, name: str) -> logging.LogRecord:
+def _record(message: str, name: str, level: int = logging.INFO) -> logging.LogRecord:
     """A record of the logger `name`, made at AT."""
-    record = logging.LogRecord(name, logging.INFO, __file__, 0, message, (), None)
+    record = logging.LogRecord(name, level, __file__, 0, message, (), None)
     record.created = AT.timestamp()
     return record
 
@@ -240,6 +243,109 @@ async def test_the_logs_lines_and_its_download_are_on_the_users_clock(
     lines = download.content.decode("utf-8").splitlines()
     assert f"{USER_TIME} | INFO     | Database  :: Acme saved" in lines
     assert not [line for line in lines if SERVER_TIME in line]
+
+
+# ── new lines while the Log is open (next-ui-build-6 D6, mid-build Q14) ─────
+
+
+def _lines(user, text: str) -> list:
+    """The Log page's lines that read exactly `text`."""
+    from nicegui import ui
+
+    [log] = user.find(kind=ui.log).elements
+    return [line for line in log.default_slot.children if line.text == text]
+
+
+def _filter_by(user, source: str) -> None:
+    """Pick `source` in "Filter by Source" as the browser does: an
+    update:model-value event (to NiceGUI, update:modelValue) with its option,
+    to every listener — the select's own, then the page's."""
+    from nicegui import events, ui
+
+    [select] = user.find(kind=ui.select, content="Filter by Source").elements
+    arguments = events.GenericEventArguments(
+        sender=select, client=user.client,
+        args={"value": select.options.index(source), "label": source})
+    with user.client:
+        for listener in list(select._event_listeners.values()):
+            if listener.type == "update:modelValue":
+                events.handle_event(listener.handler, arguments)
+
+
+@on_a_page
+async def test_a_line_logged_while_the_log_is_open_shows_on_the_users_clock(
+        log_app, server_in_tokyo, user):
+    from src.core import events
+    from src.pg_connection import LOCAL_USER
+
+    events.UserLogHandler(LOCAL_USER).emit(
+        _record("Acme saved", "Database.user1", logging.WARNING))
+    core = await _open_log(user)
+    [loaded] = _lines(user, f"{USER_TIME} | WARNING  | Database  :: Acme saved")
+
+    # Through the tab's logger: its EventBusLogHandler hands the line to the
+    # event bus, which runs the page's handler in a task of its own, outside
+    # every NiceGUI slot.
+    core.logger.handle(_record("Invoice sent", core.logger.name, logging.WARNING))
+    line = f"{USER_TIME} | WARNING  | AppCore   :: Invoice sent"
+    await user.should_see(line)
+    [live] = _lines(user, line)
+    assert list(live.classes) == list(loaded.classes) == ["text-orange"]  # its colour
+    await user.should_not_see(SERVER_TIME)
+
+
+@on_a_page
+async def test_a_new_line_shows_only_when_it_matches_the_filter_and_once(
+        log_app, server_in_tokyo, user):
+    core = await _open_log(user)
+    database = logging.getLogger(f"Database.user{core.user_key}")
+    invoice = f"{USER_TIME} | INFO     | AppCore   :: Invoice sent"
+    saved = f"{USER_TIME} | INFO     | Database  :: Acme saved"
+
+    # The event bus runs its handlers in order: once the later line shows,
+    # the earlier one was handled too.
+    _filter_by(user, "Database")
+    core.logger.handle(_record("Invoice sent", core.logger.name))
+    database.handle(_record("Acme saved", database.name))
+    await user.should_see(saved)
+    assert not _lines(user, invoice)
+    assert len(_lines(user, saved)) == 1
+
+    # Lines pushed live are not pushed again when the filter changes: the
+    # history goes into a cleared log.
+    _filter_by(user, "All")
+    await user.should_see(invoice)
+    assert len(_lines(user, invoice)) == len(_lines(user, saved)) == 1
+
+    # A line logged just before the filter changes is in the history already
+    # when its live push comes: it is shown once.
+    core.logger.handle(_record("Report sent", core.logger.name))
+    _filter_by(user, "AppCore")
+    core.logger.handle(_record("Reminder sent", core.logger.name))
+    await user.should_see(f"{USER_TIME} | INFO     | AppCore   :: Reminder sent")
+    assert len(_lines(user, f"{USER_TIME} | INFO     | AppCore   :: Report sent")) == 1
+    assert len(_lines(user, invoice)) == 1
+    assert not _lines(user, saved)
+
+
+@on_a_page
+async def test_a_new_line_for_a_log_page_left_is_skipped_silently(
+        log_app, server_in_tokyo, user, caplog):
+    import asyncio
+
+    from nicegui import ui
+
+    core = await _open_log(user)
+    [log] = user.find(kind=ui.log).elements
+    with user.client:
+        log.delete()  # what leaving the page in the shell does to it
+    assert log.is_deleted
+
+    core.logger.handle(_record("Invoice sent", core.logger.name))
+    for _ in range(5):
+        await asyncio.sleep(0.02)  # the event bus's task runs
+    assert not [line for line in log.default_slot.children if "Invoice sent" in line.text]
+    assert "Error in handler" not in caplog.text
 
 
 def test_a_lines_time_is_on_the_given_zone_from_either_kind_of_line(server_in_tokyo):

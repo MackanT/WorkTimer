@@ -107,13 +107,18 @@ async def log_page():
             )
         )
 
+        # The (timestamp, logger, message) of each line shown since the history
+        # was last pushed: a line logged just before it was read is in it, and
+        # its live push, which the event bus runs later, is skipped.
+        shown = set()
+
         def push_history(filter_value: str = "All"):
             """Render global + client-local log history (deduped, optionally filtered).
 
             Shared by the initial load and the filter handler so both show the
             same merged set — the old filter re-render dropped local entries.
             """
-            seen_keys = set()
+            shown.clear()
             try:
                 merged = get_recent_logs(core.user_key) + list(core.log_buffer)
             except Exception:
@@ -127,9 +132,9 @@ async def log_page():
                     item.get("logger"),
                     item.get("message"),
                 )
-                if key in seen_keys:
+                if key in shown:
                     continue
-                seen_keys.add(key)
+                shown.add(key)
                 formatted = line_text(item, core.timezone)
                 color = log_colors.get(item.get("level", "INFO"), "white")
                 try:
@@ -147,22 +152,25 @@ async def log_page():
             timestamp: str = "",
             logger: str = "App",
         ):
-            # Check if client still exists before attempting UI update
+            # The event bus runs this in a task of its own, outside every
+            # NiceGUI slot, so `context.client` would raise: whether the tab
+            # is still there comes from the log widget's own client.
             try:
-                from nicegui import context
-
-                if (
-                    not context.client
-                    or context.client.id not in context.client.instances
-                ):
-                    return  # Client disconnected, skip silently
+                client = log_widget.client
+                if log_widget.is_deleted or client.id not in client.instances:
+                    return  # page left or tab closed, skip silently
             except Exception:
-                return  # No context available, skip
+                return  # the client is gone, skip
 
             # Check filter
             if selected_filter["value"] != "All":
                 if selected_filter["value"].lower() not in logger.lower():
                     return  # Skip this log entry
+
+            key = (timestamp, logger, message)
+            if key in shown:
+                return  # in the history pushed already
+            shown.add(key)
 
             formatted = line_text(
                 {"timestamp": timestamp, "level": level, "logger": logger,
