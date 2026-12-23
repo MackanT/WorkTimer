@@ -106,21 +106,22 @@ def _describe_sign_in() -> str:
 
 
 def start_server_log(debug: bool) -> None:
-    """The server's log from startup (spec next-ui-build-5 D8, ticket 22).
+    """The server's log from startup (spec next-ui-build-5 D8, tickets 22 and 23).
 
-    In single-user mode the root logger prints on the console and feeds user
-    1's buffer from here on, at the level a NiceGUI tab sets: a module's or a
-    library's lines (the update check's, src.api.deps' "Unknown time zone")
-    are kept and printed when only /next is used, and a user logger's warnings
-    reach the console before a tab opens. A tab adds neither handler again
-    (AppCore._attach_root_logger_handler). With several users the root logger
-    feeds no one's buffer, and the first tab attaches the console, as before.
+    In both modes the root logger prints on the console from here on, at the
+    level a NiceGUI tab sets: a module's or a library's lines (the update
+    check's, src.api.deps' "Unknown time zone") and a user logger's warnings
+    reach the console (`docker logs`) before a tab opens. A user logger's
+    buffer handler stops Python's last-resort printing, so without this its
+    warnings would reach no console until the first tab. In single-user mode
+    the root logger also feeds user 1's buffer, so those lines are kept when
+    only /next is used; with several users it feeds no one's buffer. A tab
+    adds neither handler again (AppCore._attach_root_logger_handler).
     """
-    if auth_config().multi_user:
-        return
     level = events.log_level(debug)
     events.attach_console_log(level)
-    events.attach_root_log(LOCAL_USER)
+    if not auth_config().multi_user:
+        events.attach_root_log(LOCAL_USER)
     logging.getLogger().setLevel(level)
 
 

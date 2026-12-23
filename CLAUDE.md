@@ -95,9 +95,11 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   whether or not a tab is open. A bare `logging.getLogger` leaves the logger without it until
   something else sets it up. Each tab's `EventBusLogHandler` only feeds that tab's live lines. In
   single-user mode the root logger has one more for user 1 (`attach_root_log`), which skips the
-  records a per-user logger stored already. main.py's `start_server_log` attaches it at startup,
-  with the console's handler, so module and library lines are kept and printed with no tab open;
-  a tab adds neither again. With several users the root logger feeds no buffer.
+  records a per-user logger stored already. main.py's `start_server_log` attaches the console's
+  handler at startup in both modes, and that root buffer handler in single-user mode only, so
+  module and library lines, and a user logger's warnings, are printed (`docker logs`) with no tab
+  open, and in single-user mode kept too; a tab adds neither again. With several users the root
+  logger feeds no buffer.
 - **Browser preferences:** `app.storage.user` belongs to the browser, not the person, so every key
   goes through `user_paths.pref_key(core.user_key, name)`. `app.storage.general` is process-wide.
 

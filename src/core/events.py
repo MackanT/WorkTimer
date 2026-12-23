@@ -135,8 +135,8 @@ def log_level(debug: bool) -> int:
 def attach_console_log(level: int) -> None:
     """Print the root logger's records on the server console, once per
     process: a root logger that has a stream handler already gets none.
-    main.py's start_server_log attaches it at startup in single-user mode,
-    else the first tab does (AppCore._attach_root_logger_handler)."""
+    main.py's start_server_log attaches it at startup in both modes; a tab's
+    AppCore._attach_root_logger_handler then adds none (tickets 22, 23)."""
     root = logging.getLogger()
     with _attach_lock:
         if not any(

@@ -416,8 +416,9 @@ class AppCore:
     def _attach_root_logger_handler(self):
         """Attach EventBus + console handlers to root logger for global log capture
         (single-user mode: also the user's shared buffer's, once per process).
-        In single-user mode main.py attached the console's and the buffer's at
-        startup (ticket 22): their checks keep this tab from adding them twice."""
+        main.py attached the console's at startup in both modes, and in single-user
+        mode the buffer's too (tickets 22, 23): their checks keep this tab from
+        adding them twice."""
         if self._root_logger_attached:
             return
 

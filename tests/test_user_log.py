@@ -6,7 +6,8 @@ or the API (events.user_logger); a tab's EventBusLogHandler feeds only its own
 buffer and live lines. In single-user mode the root logger's lines reach user
 1's buffer once, however many tabs are open, and from startup on (ticket 22:
 main.start_server_log attaches its buffer handler and the console's before any
-tab opens). The buffer keeps 2000 lines.
+tab opens). With several users the console's is attached at startup too, and
+the root logger feeds no buffer (ticket 23). The buffer keeps 2000 lines.
 
 No NiceGUI client and no database: a tab is an AppCore made without its
 __init__ (as tests/test_per_user_files.py does) with a fake event bus, and an
@@ -407,19 +408,63 @@ def test_a_tab_opened_after_startup_adds_no_second_buffer_or_console_handler(mon
             second.detach_log_handlers()
 
 
-def test_with_several_users_the_root_logger_feeds_no_buffer_at_startup_or_later(monkeypatch):
+def _in_no_buffer(message: str) -> bool:
+    return not any(line["message"] == message
+                   for lines in events._RECENT_LOGS.values() for line in lines)
+
+
+def test_with_several_users_the_console_prints_from_startup_and_no_buffer_takes_root_lines(
+        monkeypatch):
+    """Ticket 23: no NiceGUI tab has opened on the hosted server. A user
+    logger's warning (its buffer handler stops Python's last-resort printing)
+    and a module's reach the console once each; the root logger feeds no
+    user's buffer."""
     monkeypatch.setattr(auth, "_config", CONFIG)
+    key = _new_key()
     with _server_root() as root:
         main.start_server_log(debug=False)
+        printed = _printed(root)
+
+        logging.getLogger("src.api.deps").warning("Someone's unknown time zone")
+        events.user_logger("StartupCheck", key).warning("Jira is not reachable")
+
+        text = printed.getvalue()
+        assert text.count("| WARNING  | src.api.deps :: Someone's unknown time zone") == 1
+        assert text.count(f"| WARNING  | StartupCheck.user{key} :: Jira is not reachable") == 1
+        assert _buffer_handlers(root) == []
+        assert _in_no_buffer("Someone's unknown time zone")
+        # The user logger's line enters its own user's buffer, once.
+        assert _messages(key) == ["Jira is not reachable"]
+        assert root.level == _consoles(root)[0].level == logging.INFO
+
+
+def test_with_several_users_debug_mode_logs_from_startup_at_debug(monkeypatch):
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    with _server_root() as root:
+        main.start_server_log(debug=True)
+
+        assert root.level == _consoles(root)[0].level == logging.DEBUG
         assert _buffer_handlers(root) == []
 
-        tab = _tab(_new_key())
+
+def test_with_several_users_a_tab_after_startup_adds_no_console_and_no_buffer(monkeypatch):
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    key = _new_key()
+    with _server_root() as root:
+        main.start_server_log(debug=False)
+        printed = _printed(root)
+
+        tab = _tab(key)
         try:
             tab._attach_root_logger_handler()
             logging.getLogger("src.api.deps").warning("Someone's unknown time zone")
+            events.user_logger("StartupCheck", key).warning("Jira is not reachable")
 
+            assert len(_consoles(root)) == 1
+            for line in ("Someone's unknown time zone", "Jira is not reachable"):
+                assert printed.getvalue().count(line) == 1
             assert _buffer_handlers(root) == []
-            assert not any(line["message"] == "Someone's unknown time zone"
-                           for lines in events._RECENT_LOGS.values() for line in lines)
+            assert _in_no_buffer("Someone's unknown time zone")
+            assert _messages(key) == ["Jira is not reachable"]
         finally:
             tab.detach_log_handlers()
