@@ -12,8 +12,10 @@
  * The token warning (ticket 07): the seed's Company Jira, whose token expires
  * in 5 days, warns on load, at the bottom right (across the screen on a
  * phone); Update tracker opens its form, and once it or Dismiss hid it, a
- * reload that day shows nothing. Every other test starts from global-setup's
- * browser state, where it is hidden today; these start without it.
+ * reload that day shows nothing. The shell holds it (spec next-ui-build-4
+ * D10), so /next/reports warns too and opens the form there. Every other test
+ * starts from global-setup's browser state, where it is hidden today; these
+ * start without it.
  *
  * The specs share one seeded database: the trackers added here are this spec's
  * own (made-up names and sites, none of them on a customer, so no connection is
@@ -336,14 +338,21 @@ test.describe("the token warning", () => {
     return day;
   }
 
-  /** A reload, once the page knows the user: no warning, and the trackers not asked for. */
-  async function reloadShowsNothing(page: Page) {
+  /**
+   * A reload, once the page knows the user: no warning, and the trackers not
+   * asked for. `loaded` is what the page shows once it is there (the Time
+   * Tracker's card by default).
+   */
+  async function reloadShowsNothing(
+    page: Page,
+    loaded: Locator = page.getByRole("region", { name: "Granvik Logistik" }),
+  ) {
     const asked: string[] = [];
     page.on("request", (sent) => asked.push(new URL(sent.url()).pathname));
     const me = page.waitForResponse((answer) => new URL(answer.url()).pathname === "/api/me");
     await page.reload();
     await me;
-    await expect(page.getByRole("region", { name: "Granvik Logistik" })).toBeVisible();
+    await expect(loaded).toBeVisible();
     await expect(page.getByRole("alert", { name: /: the token / })).toHaveCount(0);
     expect(asked).not.toContain("/api/trackers");
   }
@@ -378,6 +387,39 @@ test.describe("the token warning", () => {
     await expect(form).toBeHidden();
 
     await reloadShowsNothing(page);
+  });
+
+  test("on Reports the seed's Jira tracker warns too, and Update tracker opens its form there", async ({
+    page,
+    request,
+  }) => {
+    const day = await companyJiraExpires(request);
+    await page.goto("/next/reports");
+    await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible();
+    const report = page.getByRole("group", { name: "Total hours", exact: true });
+    await expect(report).toBeVisible();
+
+    const warning = page.getByRole("alert", { name: WARNING });
+    await expect(warning).toContainText(
+      `It expires on ${dayText(day)}. ` +
+        "Renew it in Jira, then paste the new token into the tracker.",
+    );
+    await expect(warning).toHaveAttribute("data-level", "critical");
+
+    await warning.getByRole("button", { name: "Update tracker" }).click();
+    const form = page.getByRole("dialog", { name: "Update tracker" });
+    await expect(form.getByRole("textbox", { name: "Name" })).toHaveValue("Company Jira");
+    await expect(form.getByRole("textbox", { name: "Site" })).toHaveValue(
+      "worktimer-made-up.atlassian.invalid",
+    );
+    await expect(warning).toBeHidden();
+    // The form opened on Reports, which stays the page behind it.
+    expect(new URL(page.url()).pathname).toBe("/next/reports");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await expect(form).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible();
+
+    await reloadShowsNothing(page, report);
   });
 
   test("after Dismiss a reload shows nothing; on a phone it spans the screen", async ({

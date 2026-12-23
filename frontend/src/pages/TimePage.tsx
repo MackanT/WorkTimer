@@ -10,26 +10,24 @@
  * the window gets focus (TanStack Query's default, decision 22).
  *
  * The cards' ⋮ menus and "Add project" open forms in a drawer through the
- * page's FormHost (spec next-ui-build-2 C9), one at a time; a form that saves
- * loads the cards again. A dashed "Add customer" card after the last card
- * opens the customer form (decision 29), also when there is no customer yet.
- * Manage entries lists a project's entries in the span and the days the cards
- * show (ticket 08), which the page hands FormHost.
+ * shell's FormHost (spec next-ui-build-2 C9; spec next-ui-build-4 D10), one
+ * at a time, by the `openForm` the page's FormOpener gives it; a form that
+ * saves loads the cards again. A dashed "Add customer" card after the last
+ * card opens the customer form (decision 29), also when there is no customer
+ * yet. Manage entries lists a project's entries in the span and the days the
+ * cards show (ticket 08), which the page hands its FormOpener.
  *
- * The toolbar sits inside the FormHost too (spec next-ui-build-3, ticket 09;
+ * The toolbar opens forms there too (spec next-ui-build-3, ticket 09;
  * decision 42; C11): the "10 %" button beside the Bonus switch, the bonus
  * that covers today (GET /api/bonus, loaded again with the cards at the
- * user's midnight), opens the Bonus drawer there, also before the cards have
- * loaded. A signed-out tab closes the open form, as it hides the cards.
- *
- * The token warning (spec next-ui-build-3, ticket 07; C8) sits inside the
- * FormHost too, so its Update tracker opens the tracker's form there: once a
- * day, the tracker whose token expires soonest within 30 days, or has
- * expired, as a card at the bottom right.
+ * user's midnight), opens the Bonus drawer, also before the cards have
+ * loaded. A signed-out tab closes the open form (FormHost), as it hides the
+ * cards. The token warning, whose Update tracker opens the tracker's form,
+ * is the shell's (C8), on every page.
  *
  * A refresh that fails once the cards have loaded shows its error above them,
- * and the cards and FormHost stay, so an open form keeps what was typed; a
- * signed-out tab shows no cards (its banner says why).
+ * and the cards stay; the open form is the shell's, so it keeps what was
+ * typed. A signed-out tab shows no cards (its banner says why).
  *
  * Edit order (ticket 09, decision 35, C11): the toolbar's "Edit order" keeps
  * the order being edited in this page's state, the keys of the cards and of
@@ -59,7 +57,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { isSignedOut, pollWhileSignedIn, SignedOutError } from "../api/session";
-import { FormHost, type OpenForm } from "../forms/FormHost";
+import { FormOpener, type OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
@@ -74,7 +72,6 @@ import {
   type Step,
 } from "../time/EditOrder";
 import { msUntilNextMidnight, type DayRange } from "../time/format";
-import { TokenWarning } from "../time/TokenWarning";
 import { Toolbar, type Span } from "../time/Toolbar";
 
 type TimeView = components["schemas"]["TimeView"];
@@ -265,7 +262,7 @@ export function TimePage() {
         busy: saveOrder.isPending,
       };
     };
-    // A failed refresh's error above the cards, which stay with FormHost and its open form.
+    // A failed refresh's error above the cards, which stay (the open form is the shell's).
     return (
       <>
         {error}
@@ -293,7 +290,6 @@ export function TimePage() {
             {ADD_CUSTOMER}
           </button>
         </div>
-        <TokenWarning onUpdate={(tracker) => openForm({ kind: "tracker", tracker })} />
       </>
     );
   };
@@ -304,9 +300,8 @@ export function TimePage() {
         <Icon name="clock" size={24} className={styles.icon} />
         <h1 className={styles.heading}>Time Tracker</h1>
       </div>
-      {/* Signed out: a new FormHost, so the open form goes, as the cards do (the banner says why). */}
-      <FormHost
-        key={signedOut ? "signed-out" : "signed-in"}
+      {/* The shell's FormHost opens the forms; signed out, it closes the open one. */}
+      <FormOpener
         span={time.data?.span}
         range={time.data && { start: time.data.start, end: time.data.end }}
       >
@@ -338,7 +333,7 @@ export function TimePage() {
             {body(openForm)}
           </>
         )}
-      </FormHost>
+      </FormOpener>
     </div>
   );
 }

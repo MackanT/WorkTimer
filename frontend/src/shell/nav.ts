@@ -6,9 +6,10 @@
  * The entries are config/config_ui.yml's `navigation` without Data Input: its
  * keys, labels and order (tests/test_api_shell.py reads this file and
  * compares). Data Input stays in NiceGUI's own nav only: the new app covers
- * it on the Time Tracker. Only the Time Tracker has moved to the new front
- * end: its entry is a client-side route to /next/time. Every other entry is
- * today's NiceGUI page, reached with a full page load.
+ * it on the Time Tracker. The Time Tracker and Reports have moved to the new
+ * front end: their entries are client-side routes to /next/time and
+ * /next/reports (spec next-ui-build-4 D10). Every other entry is today's
+ * NiceGUI page, reached with a full page load.
  */
 import { useCallback, useState, useSyncExternalStore } from "react";
 import type { IconName } from "./icons";
@@ -39,7 +40,7 @@ function page(href: string): NavTarget {
 export const NAV: readonly NavItem[] = [
   { key: "home", label: "Time Tracker", icon: "clock", target: route("/time") },
   { key: "board", label: "Board", icon: "board", target: page("/board") },
-  { key: "reports", label: "Reports", icon: "reports", target: page("/reports") },
+  { key: "reports", label: "Reports", icon: "reports", target: route("/reports") },
   { key: "query_editor", label: "Query Editor", icon: "code", target: page("/query_editor") },
   { key: "notepad", label: "Notepad", icon: "note", target: page("/notepad") },
   { key: "log", label: "Log", icon: "terminal", target: page("/log") },

@@ -6,6 +6,7 @@ import App from "../App";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { MIDNIGHT_MARGIN_MS, NEW_DAY_TEXT, RUNNING_REFRESH_MS } from "../pages/TimePage";
 import type { components } from "../api/schema";
+import { markSignedOut } from "../api/session";
 import { NOT_WHILE_EDITING } from "./EditOrder";
 import { TRACKERS_WARNED_KEY, UPDATE_TRACKER } from "./TokenWarning";
 
@@ -358,6 +359,19 @@ describe("the forms", () => {
     expect(name.isConnected).toBe(true); // the same form, never drawn again
     expect(name).toHaveValue("Ops");
     expect(await findOverlay("Add project")).toBe(drawer);
+  });
+
+  it("closes the open form once the tab is signed out, as it hides the cards", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    await renderPage();
+    await user.click(within(card("Globex")).getByRole("button", { name: "Add project" }));
+    await findOverlay("Add project");
+
+    act(() => markSignedOut());
+
+    await waitFor(() => expect(anyOverlay()).toBeNull());
+    expect(await screen.findByText("Signed out — reload")).toBeInTheDocument();
   });
 
   it("loads the cards again after a save", async () => {

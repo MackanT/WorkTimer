@@ -1,14 +1,18 @@
 /**
- * The Time Tracker's one open form (spec next-ui-build-2 C9): FormHost holds
- * which form is open and the item it is for, and renders it (each form draws
- * its own FormDrawer). The page's menus and buttons open forms through the
- * `openForm` it hands its children; opening one closes any other, so one form
- * is open at a time. A form opened with `{ back: true }` from another gets a
- * back arrow that returns to the one it came from, whose own back arrow then
- * returns further: Manage entries' Edit and Add time entry ("Back to the
- * entries"), and the customer form's Trackers drawer (spec next-ui-build-3,
- * ticket 06; decision 39; C11): its list and tracker form ("Back to Add
- * customer" / "Back to Update customer", "Back to Trackers").
+ * The app's one open form (spec next-ui-build-2 C9): FormHost holds which form
+ * is open and the item it is for, and renders it (each form draws its own
+ * FormDrawer). The shell holds it around every page (spec next-ui-build-4
+ * D10, build 3's C8), so any page, and the shell's token warning, can open a
+ * form: a FormOpener inside it hands its children `openForm`, through a
+ * context (the lint rule forbids exporting a hook from a `.tsx`).
+ *
+ * Opening one form closes any other, so one form is open at a time. A form
+ * opened with `{ back: true }` from another gets a back arrow that returns to
+ * the one it came from, whose own back arrow then returns further: Manage
+ * entries' Edit and Add time entry ("Back to the entries"), and the customer
+ * form's Trackers drawer (spec next-ui-build-3, ticket 06; decision 39; C11):
+ * its list and tracker form ("Back to Add customer" / "Back to Update
+ * customer", "Back to Trackers").
  *
  * `back` can also name the form to return to, in place of the one open now:
  * the customer form hands itself over that way with what was typed into it
@@ -22,21 +26,42 @@
  * ("Discard your changes?", decision 30), as closing the customer form would.
  *
  * Manage entries lists the entries in the page's span and range, which the
- * page hands FormHost: what the cards show. The page's toolbar opens forms
- * through it too, before the cards have loaded: the Bonus drawer (spec
- * next-ui-build-3, ticket 09; decision 42; C11), opened by the "10 %" button
- * beside the Bonus switch.
+ * Time Tracker hands its FormOpener: what the cards show. The page's toolbar
+ * opens forms through it too, before the cards have loaded: the Bonus drawer
+ * (spec next-ui-build-3, ticket 09; decision 42; C11), opened by the "10 %"
+ * button beside the Bonus switch.
+ *
+ * The Reports page opens the Export drawer there (spec next-ui-build-4 D11,
+ * ticket 07): its toolbar's Export, with the range the page shows and its
+ * customers, which the drawer starts from.
+ *
+ * The open form goes, as it went with the page that held the host before:
+ * when the tab is signed out (the banner says why), and when another page is
+ * shown (the shell's `page`, e.g. the browser's Back). A form can open again
+ * after either. A page that refreshes keeps the open form and what was typed
+ * into it: the host is not the page's.
  *
  * Each opening is a new form: what was typed into the last one is gone, but
  * for the customer form's edits kept across a back.
  */
-import { useCallback, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import type { components } from "../api/schema";
+import { useSignedOut } from "../api/session";
+import type { ReportRange } from "../reports/format";
 import type { DayRange } from "../time/format";
 import { BonusForm } from "./BonusForm";
 import { CustomerForm, type CustomerDraft } from "./CustomerForm";
 import { EntriesList } from "./EntriesList";
 import { EntryForm } from "./EntryForm";
+import { ExportForm } from "./ExportForm";
 import { PastStartForm } from "./PastStartForm";
 import { ProjectForm } from "./ProjectForm";
 import { TrackerForm, type TrackerChange } from "./TrackerForm";
@@ -76,7 +101,12 @@ export type FormRequest =
   /** Add tracker (no tracker) or Update tracker. */
   | { kind: "tracker"; tracker?: Tracker }
   /** The Bonus drawer: the current bonus, its history and Change bonus. */
-  | { kind: "bonus" };
+  | { kind: "bonus" }
+  /**
+   * The Export drawer, from the Reports page: the range it shows (none before
+   * its first report) and its customers (none: all), which the drawer starts from.
+   */
+  | { kind: "export"; range?: ReportRange; customers?: number[] };
 
 export interface OpenFormOptions {
   /**
@@ -163,19 +193,40 @@ function withChange(open: Open, change: TrackerChange): Open {
   return { ...open, form, from: open.from && withChange(open.from, change) };
 }
 
-export interface FormHostProps {
-  /**
-   * The page's span and its days (what the cards show): Manage entries'
-   * range. None before the cards have loaded, when no card can open it.
-   */
-  span?: ViewSpan;
-  range?: DayRange;
-  /** The page, given the function that opens a form. */
-  children: (openForm: OpenForm) => ReactNode;
+/** The page's span and its days (what the Time Tracker's cards show): Manage entries' range. */
+interface PageRange {
+  span: ViewSpan;
+  range: DayRange;
 }
 
-export function FormHost({ span, range, children }: FormHostProps) {
+/** What a FormOpener reaches of the FormHost around it. */
+interface Host {
+  openForm: OpenForm;
+  /** The page's span and days while it shows them; null once it no longer does. */
+  setPageRange: (range: PageRange | null) => void;
+}
+
+const HostContext = createContext<Host | null>(null);
+
+export interface FormHostProps {
+  /** The page shown (its path): when another is shown, the open form goes. */
+  page?: string;
+  /** The shell and its page: a FormOpener anywhere inside opens forms here. */
+  children: ReactNode;
+}
+
+export function FormHost({ page, children }: FormHostProps) {
   const [open, setOpen] = useState<Open | null>(null);
+  // The span and days of the page shown, from its FormOpener: Manage entries' range.
+  const [pageRange, setPageRange] = useState<PageRange | null>(null);
+
+  // Signed out, or another page shown: the open form goes, as it went with its page.
+  const signedOut = useSignedOut();
+  const [seen, setSeen] = useState({ page, signedOut });
+  if (seen.page !== page || seen.signedOut !== signedOut) {
+    setSeen({ page, signedOut });
+    setOpen(null);
+  }
 
   const openForm = useCallback<OpenForm>((form, options = {}) => {
     setOpen((current) => {
@@ -269,14 +320,14 @@ export function FormHost({ span, range, children }: FormHostProps) {
         break;
       case "entries":
         // Opened from a card: the page has its span and days then.
-        if (!span || !range) break;
+        if (!pageRange) break;
         shown = (
           <EntriesList
             key={open.key}
             customer={form.customer}
             project={form.project}
-            span={span}
-            range={range}
+            span={pageRange.span}
+            range={pageRange.range}
             onClose={close}
             onEdit={(entry) =>
               openForm({ kind: "entry", customer: form.customer, project: form.project, entry }, {
@@ -321,13 +372,51 @@ export function FormHost({ span, range, children }: FormHostProps) {
       case "bonus":
         shown = <BonusForm key={open.key} onClose={close} />;
         break;
+      case "export":
+        shown = (
+          <ExportForm
+            key={open.key}
+            range={form.range}
+            customers={form.customers}
+            onClose={close}
+          />
+        );
+        break;
     }
   }
 
+  const host = useMemo<Host>(() => ({ openForm, setPageRange }), [openForm]);
   return (
-    <>
-      {children(openForm)}
+    <HostContext value={host}>
+      {children}
       {shown}
-    </>
+    </HostContext>
   );
+}
+
+export interface FormOpenerProps {
+  /**
+   * The page's span and its days (what the Time Tracker's cards show), for
+   * Manage entries while this is drawn. None before the cards have loaded,
+   * when no card can open it, and on a page without them.
+   */
+  span?: ViewSpan;
+  range?: DayRange;
+  /** Given the function that opens a form in the FormHost around it. */
+  children: (openForm: OpenForm) => ReactNode;
+}
+
+/** Opens forms in the FormHost around it (the shell's): its children get `openForm`. */
+export function FormOpener({ span, range, children }: FormOpenerProps) {
+  const host = useContext(HostContext);
+  const setRange = host?.setPageRange;
+  const start = range?.start;
+  const end = range?.end;
+  useEffect(() => {
+    if (!setRange || !span || !start || !end) return;
+    setRange({ span, range: { start, end } });
+    return () => setRange(null);
+  }, [setRange, span, start, end]);
+  if (!host) throw new Error("A FormOpener needs a FormHost around it");
+  return children(host.openForm);
 }

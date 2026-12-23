@@ -1203,6 +1203,148 @@
         "title": "EnableProject",
         "type": "object"
       },
+      "ExportCustomer": {
+        "description": "A customer with time in the month, a disabled one too.",
+        "properties": {
+          "currency": {
+            "description": "ISO 4217 code: its files' amounts are in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Its projects with time in the month, in the user's order",
+            "items": {
+              "$ref": "#/components/schemas/ExportProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "projects"
+        ],
+        "title": "ExportCustomer",
+        "type": "object"
+      },
+      "ExportFile": {
+        "description": "The month and the ticked projects to export (POST /api/exports/excel,\nPOST /api/exports/pdf).",
+        "properties": {
+          "month": {
+            "description": "The month, YYYY-MM, on the user's calendar",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+            "title": "Month",
+            "type": "string"
+          },
+          "project_ids": {
+            "description": "The ticked projects' keys; 422 \"Tick at least one project\" when empty",
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "maximum": 2147483647.0,
+              "type": "integer"
+            },
+            "title": "Project Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "month",
+          "project_ids"
+        ],
+        "title": "ExportFile",
+        "type": "object"
+      },
+      "ExportMonthOption": {
+        "description": "A month the Export drawer's Month select offers.",
+        "properties": {
+          "label": {
+            "description": "Its name, \"November 2026\"",
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "description": "The month, YYYY-MM",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "ExportMonthOption",
+        "type": "object"
+      },
+      "ExportProject": {
+        "description": "A project with time in the month: a checkbox of the drawer.",
+        "properties": {
+          "hours": {
+            "description": "Its finished entries' hours dated in the month",
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hours"
+        ],
+        "title": "ExportProject",
+        "type": "object"
+      },
+      "ExportTree": {
+        "description": "The Export drawer's months, and one month's customers and projects\n(GET /api/exports/tree). A running timer has no amount yet, so only\nfinished entries count; a deleted one never does.",
+        "properties": {
+          "customers": {
+            "description": "The customers with time in the month, in the user's order; empty when it has none",
+            "items": {
+              "$ref": "#/components/schemas/ExportCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "month": {
+            "description": "The month answered, YYYY-MM: last month when none was asked for",
+            "title": "Month",
+            "type": "string"
+          },
+          "months": {
+            "description": "The current month back to the first entry's, at least to last month, newest first",
+            "items": {
+              "$ref": "#/components/schemas/ExportMonthOption"
+            },
+            "title": "Months",
+            "type": "array"
+          }
+        },
+        "required": [
+          "months",
+          "month",
+          "customers"
+        ],
+        "title": "ExportTree",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1607,6 +1749,575 @@
           "valid_from"
         ],
         "title": "RemoveRate",
+        "type": "object"
+      },
+      "Report": {
+        "description": "Everything the Reports page shows for one range and choice of\ncustomers (GET /api/reports).",
+        "properties": {
+          "breakdown": {
+            "description": "Most hours first",
+            "items": {
+              "$ref": "#/components/schemas/ReportBreakdownCustomer"
+            },
+            "title": "Breakdown",
+            "type": "array"
+          },
+          "customers": {
+            "description": "Every enabled customer and each disabled one with time in the range, by name",
+            "items": {
+              "$ref": "#/components/schemas/ReportCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "days": {
+            "description": "Every day of the range, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/ReportDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "over_time": {
+            "$ref": "#/components/schemas/ReportOverTime"
+          },
+          "range": {
+            "$ref": "#/components/schemas/ReportRange"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReportTarget"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ReportTotals"
+          },
+          "work_items": {
+            "description": "The top 10 by hours, most first; untagged time left out",
+            "items": {
+              "$ref": "#/components/schemas/ReportWorkItem"
+            },
+            "title": "Work Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "range",
+          "customers",
+          "totals",
+          "target",
+          "days",
+          "over_time",
+          "breakdown",
+          "work_items"
+        ],
+        "title": "Report",
+        "type": "object"
+      },
+      "ReportAmount": {
+        "description": "Money in one currency: never totalled across currencies.",
+        "properties": {
+          "amount": {
+            "description": "To 2 decimals",
+            "title": "Amount",
+            "type": "number"
+          },
+          "currency": {
+            "description": "ISO 4217 code",
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "ReportAmount",
+        "type": "object"
+      },
+      "ReportBreakdownCustomer": {
+        "description": "A customer with entries in the range, and its projects with entries:\nevery one the tiles count, hours of 0 or below too (a timer started\nahead of now), so the tiles add up to the breakdown.",
+        "properties": {
+          "amount": {
+            "description": "Its projects' amounts summed, to 2 decimals",
+            "title": "Amount",
+            "type": "number"
+          },
+          "currency": {
+            "description": "ISO 4217 code: its amounts are in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "projects": {
+            "description": "Most hours first",
+            "items": {
+              "$ref": "#/components/schemas/ReportProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "hours",
+          "amount",
+          "projects"
+        ],
+        "title": "ReportBreakdownCustomer",
+        "type": "object"
+      },
+      "ReportBucket": {
+        "description": "One column of Hours over time, cut to the range.",
+        "properties": {
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "hours": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Hours per customer id",
+            "title": "Hours",
+            "type": "object"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "whole": {
+            "description": "A full week or month inside the range that ended before today; a day column, a day before today",
+            "title": "Whole",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "whole",
+          "hours"
+        ],
+        "title": "ReportBucket",
+        "type": "object"
+      },
+      "ReportCount": {
+        "properties": {
+          "delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The percent change against the comparison range; null when that had none",
+            "title": "Delta"
+          },
+          "value": {
+            "title": "Value",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value",
+          "delta"
+        ],
+        "title": "ReportCount",
+        "type": "object"
+      },
+      "ReportCustomer": {
+        "description": "A customer the selector offers (enabled), or a disabled one with time\nin the range, which the report counts.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb in lower case; null without one",
+            "title": "Color"
+          },
+          "currency": {
+            "description": "ISO 4217 code: its amounts are in it",
+            "title": "Currency",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "The selector offers it",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expected_work_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its share of a full-time target in percent; null without one",
+            "title": "Expected Work Pct"
+          },
+          "id": {
+            "description": "The customer's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color",
+          "currency",
+          "expected_work_pct",
+          "enabled"
+        ],
+        "title": "ReportCustomer",
+        "type": "object"
+      },
+      "ReportDay": {
+        "description": "A day of the range, an empty one too.",
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "hours": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Hours per customer id, for the customers with entries that day",
+            "title": "Hours",
+            "type": "object"
+          },
+          "workday": {
+            "description": "Monday to Friday",
+            "title": "Workday",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "workday",
+          "hours"
+        ],
+        "title": "ReportDay",
+        "type": "object"
+      },
+      "ReportFigure": {
+        "properties": {
+          "delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The percent change against the comparison range; null when that had none",
+            "title": "Delta"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "delta"
+        ],
+        "title": "ReportFigure",
+        "type": "object"
+      },
+      "ReportLabel": {
+        "description": "What the page names the range by.",
+        "properties": {
+          "first_day": {
+            "description": "The period's first day: the range's start",
+            "format": "date",
+            "title": "First Day",
+            "type": "string"
+          },
+          "period": {
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year",
+              "custom"
+            ],
+            "title": "Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "first_day"
+        ],
+        "title": "ReportLabel",
+        "type": "object"
+      },
+      "ReportMoney": {
+        "properties": {
+          "delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The percent change against the comparison range; null unless the two ranges together have one currency, or when the comparison had none",
+            "title": "Delta"
+          },
+          "values": {
+            "description": "Per currency, by its code: each currency with entries in the range",
+            "items": {
+              "$ref": "#/components/schemas/ReportAmount"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "values",
+          "delta"
+        ],
+        "title": "ReportMoney",
+        "type": "object"
+      },
+      "ReportOverTime": {
+        "properties": {
+          "buckets": {
+            "description": "Every column of the range in order, empty ones too: with step day every day, of which the chart draws those with time",
+            "items": {
+              "$ref": "#/components/schemas/ReportBucket"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "step": {
+            "description": "Per day up to 62 days, per ISO week (Monday to Sunday) up to 183, else per month",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "buckets"
+        ],
+        "title": "ReportOverTime",
+        "type": "object"
+      },
+      "ReportProject": {
+        "properties": {
+          "amount": {
+            "description": "In its customer's currency, to 2 decimals",
+            "title": "Amount",
+            "type": "number"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The project's key",
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hours",
+          "amount"
+        ],
+        "title": "ReportProject",
+        "type": "object"
+      },
+      "ReportRange": {
+        "description": "The report's range and the range it is compared with, days inclusive,\non the user's calendar.",
+        "properties": {
+          "current": {
+            "description": "The range runs to today",
+            "title": "Current",
+            "type": "boolean"
+          },
+          "end": {
+            "description": "Today for a current period: it runs to date",
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/ReportLabel"
+          },
+          "prev_end": {
+            "description": "The comparison range's last day: for a current period the same elapsed span of the one before, for a past one the whole one before, for a custom range as many days just before it",
+            "format": "date",
+            "title": "Prev End",
+            "type": "string"
+          },
+          "prev_start": {
+            "description": "The comparison range's first day",
+            "format": "date",
+            "title": "Prev Start",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "today": {
+            "description": "Today on the user's calendar",
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "prev_start",
+          "prev_end",
+          "today",
+          "current",
+          "label"
+        ],
+        "title": "ReportRange",
+        "type": "object"
+      },
+      "ReportTarget": {
+        "description": "The range's target: hours_per_day × workdays × percent / 100.",
+        "properties": {
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "hours_per_day": {
+            "description": "Time settings' target hours per day",
+            "title": "Hours Per Day",
+            "type": "number"
+          },
+          "percent": {
+            "description": "The selected customers' expected work % summed (all enabled customers' when none is selected); time settings' target percent when none has one",
+            "title": "Percent",
+            "type": "number"
+          },
+          "workdays": {
+            "description": "Monday to Friday in the range",
+            "title": "Workdays",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hours_per_day",
+          "percent",
+          "workdays",
+          "hours"
+        ],
+        "title": "ReportTarget",
+        "type": "object"
+      },
+      "ReportTotals": {
+        "description": "The tiles' figures, running timers counted up to now.",
+        "properties": {
+          "active_days": {
+            "$ref": "#/components/schemas/ReportCount",
+            "description": "The days with entries"
+          },
+          "amounts": {
+            "$ref": "#/components/schemas/ReportMoney",
+            "description": "The completed entries' cost, plus each running timer's hours so far at its own rate"
+          },
+          "bonus": {
+            "$ref": "#/components/schemas/ReportMoney",
+            "description": "The completed entries' bonus, plus each running timer's hours so far × its rate × its bonus"
+          },
+          "entries": {
+            "$ref": "#/components/schemas/ReportCount"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/ReportFigure"
+          }
+        },
+        "required": [
+          "hours",
+          "entries",
+          "active_days",
+          "amounts",
+          "bonus"
+        ],
+        "title": "ReportTotals",
+        "type": "object"
+      },
+      "ReportWorkItem": {
+        "description": "A work item's hours for one customer.",
+        "properties": {
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "number"
+          },
+          "id": {
+            "description": "The work item's id on the tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "description": "\"<ref> - <title>\" from the tracker cache; the id alone when the item isn't cached",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "customer_id",
+          "hours"
+        ],
+        "title": "ReportWorkItem",
         "type": "object"
       },
       "RunningTimer": {
@@ -3932,6 +4643,181 @@
         ]
       }
     },
+    "/api/exports/excel": {
+      "post": {
+        "description": "The owner's workbook of the ticked projects' entries in the month:\nevery entry, and totals per customer and project with the bonus.",
+        "operationId": "export_excel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "No project ticked, no time in the ticked projects, or not a month"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file could not be built: nothing downloads"
+          }
+        },
+        "summary": "Export Excel",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/exports/pdf": {
+      "post": {
+        "description": "A PDF per customer of the ticked projects' entries in the month, to\nsend them (no bonus): one customer's is a .pdf, several arrive as one\n.zip.",
+        "operationId": "export_pdf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "No project ticked, no time in the ticked projects, or not a month"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file could not be built: nothing downloads"
+          }
+        },
+        "summary": "Export Pdf",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
+    "/api/exports/tree": {
+      "get": {
+        "description": "The months to pick, and the month's customers with their projects and\nhours: those with finished entries dated in it, in the user's order.",
+        "operationId": "export_tree",
+        "parameters": [
+          {
+            "description": "The month, YYYY-MM, on the user's calendar; last month without one",
+            "in": "query",
+            "name": "month",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The month, YYYY-MM, on the user's calendar; last month without one",
+              "title": "Month"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportTree"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Tree",
+        "tags": [
+          "exports"
+        ]
+      }
+    },
     "/api/me": {
       "get": {
         "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
@@ -4502,6 +5388,135 @@
         "summary": "Project Entries",
         "tags": [
           "entries"
+        ]
+      }
+    },
+    "/api/reports": {
+      "get": {
+        "description": "The report for the period `offset` periods back (the current one runs\nto today and is compared with the same span of the one before, a past\none whole with the whole one before), or for a custom range, compared\nwith as many days just before it; for the customers `customer_id`, all\nwithout one.",
+        "operationId": "reports",
+        "parameters": [
+          {
+            "description": "Day, week (Monday to Sunday), month or year on the user's calendar, or custom with start and end",
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "description": "Day, week (Monday to Sunday), month or year on the user's calendar, or custom with start and end",
+              "enum": [
+                "day",
+                "week",
+                "month",
+                "year",
+                "custom"
+              ],
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Periods back from the current one: 0 the current one, -1 the one before; never above 0. Not for custom",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Periods back from the current one: 0 the current one, -1 the one before; never above 0. Not for custom",
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Custom: the range's first day, YYYY-MM-DD",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's first day, YYYY-MM-DD",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Custom: the range's last day, YYYY-MM-DD; not after today",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Custom: the range's last day, YYYY-MM-DD; not after today",
+              "title": "End"
+            }
+          },
+          {
+            "description": "A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all",
+            "in": "query",
+            "name": "customer_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 2147483647,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "An offset above 0, a custom range without both dates, a start after its end, an end after today, or a customer id outside 1 to 2^31 - 1"
+          }
+        },
+        "summary": "Reports",
+        "tags": [
+          "reports"
         ]
       }
     },

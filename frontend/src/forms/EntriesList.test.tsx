@@ -11,7 +11,7 @@ import { theme } from "../theme";
 import type { DayRange } from "../time/format";
 import { ENTRIES_TITLE, NO_COMMENT_TEXT, NO_ENTRIES_TEXT } from "./EntriesList";
 import { ADD_TITLE, EDIT_TITLE } from "./EntryForm";
-import { BACK_TO_ENTRIES, FormHost } from "./FormHost";
+import { BACK_TO_ENTRIES, FormHost, FormOpener } from "./FormHost";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeEntry = components["schemas"]["TimeEntry"];
@@ -147,22 +147,24 @@ function setup() {
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 }
 
-/** The page's FormHost, with Checkout's Manage entries opened from its "menu". */
+/** The shell's FormHost, with Checkout's Manage entries opened from the page's "menu". */
 async function renderList(span: ViewSpan = "All-Time", range: DayRange = ALL_TIME) {
   const queryClient = createQueryClient();
   const invalidated = vi.spyOn(queryClient, "invalidateQueries");
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={queryClient}>
-        <FormHost span={span} range={range}>
-          {(openForm) => (
-            <button
-              type="button"
-              onClick={() => openForm({ kind: "entries", customer: SHOP, project: CHECKOUT })}
-            >
-              Manage entries
-            </button>
-          )}
+        <FormHost>
+          <FormOpener span={span} range={range}>
+            {(openForm) => (
+              <button
+                type="button"
+                onClick={() => openForm({ kind: "entries", customer: SHOP, project: CHECKOUT })}
+              >
+                Manage entries
+              </button>
+            )}
+          </FormOpener>
         </FormHost>
       </QueryClientProvider>
     </FluentProvider>,

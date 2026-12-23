@@ -42,6 +42,12 @@ export default defineConfig({
               name: "fluent-forms",
               test: /[\\/]node_modules[\\/]@fluentui[\\/]react-(combobox|select|input|textarea|switch|checkbox|field|label)[\\/]/,
             },
+            // ECharts and its renderer, zrender, only the Reports page imports
+            // (spec next-ui-build-4 D9): in vendor, which the entry loads, they
+            // took it past the 500 kB warning. In chunks of their own they load
+            // with the Reports page alone; /next/time never asks for them.
+            { name: "zrender", test: /[\\/]node_modules[\\/]zrender[\\/]/ },
+            { name: "echarts", test: /[\\/]node_modules[\\/]echarts[\\/]/ },
             { name: "fluent", test: /[\\/]node_modules[\\/]@fluentui[\\/]/ },
             { name: "vendor", test: /[\\/]node_modules[\\/]/ },
           ],

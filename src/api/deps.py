@@ -8,6 +8,7 @@ Owner = user 1, as `core.user_key == LOCAL_USER` in the pages.
 """
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated
 from zoneinfo import ZoneInfo
@@ -52,10 +53,45 @@ class ApiUser:
             logger.warning(f"Unknown time zone '{name}' — using {clock.DEFAULT_ZONE}")
             return ZoneInfo(clock.DEFAULT_ZONE)
 
+    def _time_settings(self) -> dict | None:
+        return self.config_loader.get_raw_dict("ui").get("time_settings")
+
     def long_timer_hours(self) -> float:
         """The user's long-timer limit (time_settings.long_timer_hours), as
         the shell's running-timer check reads it."""
-        return long_timer_hours(self.config_loader.get_raw_dict("ui").get("time_settings"))
+        return long_timer_hours(self._time_settings())
+
+    def target_hours_per_day(self) -> float:
+        """The hours of a full workday's target (time_settings.
+        target_hours_per_day), as NiceGUI's Reports reads it: 8 when it is
+        missing or 0, and when it is not a number."""
+        return _report_setting(self._time_settings(), "target_hours_per_day",
+                               TARGET_HOURS_PER_DAY_DEFAULT)
+
+    def target_percent(self) -> float:
+        """The target's percent when no customer has an expected work %
+        (time_settings.target_percent), as NiceGUI's Reports reads it: 100
+        when it is missing or 0, and when it is not a number."""
+        return _report_setting(self._time_settings(), "target_percent",
+                               TARGET_PERCENT_DEFAULT)
+
+
+TARGET_HOURS_PER_DAY_DEFAULT = 8.0
+TARGET_PERCENT_DEFAULT = 100.0
+
+
+def _report_setting(time_settings: dict | None, name: str, default: float) -> float:
+    """A number of time_settings the way NiceGUI's Reports reads it
+    (float(value or default)), with what it cannot read, a value that is
+    not a number, taken as the default too."""
+    value = (time_settings or {}).get(name)
+    if isinstance(value, bool) or not value:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
 
 
 async def api_user(request: Request) -> ApiUser:

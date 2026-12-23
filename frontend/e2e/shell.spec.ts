@@ -2,8 +2,9 @@
  * The B shell around /next/time (spec next-ui-build-1, decisions 9, 21, 24
  * and 25; decision 44 of build 3): the rail collapses and the browser
  * remembers it; it lists config_ui.yml's navigation without Data Input, which
- * only NiceGUI has; the Time Tracker entry stays in the new app while every
- * other entry loads its NiceGUI page; and at a phone's width (390 px) a top
+ * only NiceGUI has; the Time Tracker and Reports entries stay in the new app
+ * (spec next-ui-build-4, D10) while every other entry loads its NiceGUI page;
+ * and at a phone's width (390 px) a top
  * bar with the running timers, the menu as a drawer with the same entries,
  * and the cards in one column.
  */
@@ -13,7 +14,6 @@ import { discardRunningTimers, noUpdateBadge, projectId, startTimer } from "./gl
 /** The rail's NiceGUI entries and the pages they load (config_ui.yml's navigation). */
 const NICEGUI_PAGES = [
   ["Board", "/board"],
-  ["Reports", "/reports"],
   ["Query Editor", "/query_editor"],
   ["Notepad", "/notepad"],
   ["Log", "/log"],
@@ -22,7 +22,16 @@ const NICEGUI_PAGES = [
 ] as const;
 
 /** The rail's entries, in order: config_ui.yml's navigation without Data Input. */
-const ENTRIES = ["Time Tracker", ...NICEGUI_PAGES.map(([label]) => label)];
+const ENTRIES = [
+  "Time Tracker",
+  "Board",
+  "Reports",
+  "Query Editor",
+  "Notepad",
+  "Log",
+  "Documentation",
+  "Settings",
+];
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
@@ -82,7 +91,7 @@ test("the rail collapses to icons, and the browser remembers it", async ({ page 
   await expect(nav.getByText("Time Tracker", { exact: true })).toBeVisible();
 });
 
-test("the Time Tracker stays in the new app; every other entry loads its NiceGUI page", async ({
+test("the Time Tracker and Reports stay in the new app; the rest load NiceGUI pages", async ({
   page,
 }) => {
   await page.goto("/next/somewhere");
@@ -93,6 +102,10 @@ test("the Time Tracker stays in the new app; every other entry loads its NiceGUI
   for (const [label, href] of NICEGUI_PAGES) {
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
   }
+  await expect(nav.getByRole("link", { name: "Reports", exact: true })).toHaveAttribute(
+    "href",
+    "/next/reports",
+  );
 
   // A client-side route: the page is not loaded again.
   const loaded = await page.evaluate(() => performance.timeOrigin);
@@ -106,8 +119,8 @@ test("the Time Tracker stays in the new app; every other entry loads its NiceGUI
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
 
   // A NiceGUI page: a full page load.
-  await nav.getByRole("link", { name: "Reports", exact: true }).click();
-  await expect(page).toHaveURL(/\/reports$/);
+  await nav.getByRole("link", { name: "Board", exact: true }).click();
+  await expect(page).toHaveURL(/\/board$/);
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(loaded);
 });
 

@@ -13,15 +13,23 @@ from ..helpers import UI_STYLES
 
 logger = logging.getLogger(__name__)
 
-# The new front end's Time Tracker (spec next-ui-build-1, decisions 7 and 21):
-# with the switch on (WORKTIMER_NEXT_UI=1), the nav gets one more button after
-# the Time Tracker, to this page of the new front end — another app, so a full
-# page load, never a NiceGUI sub page.
+# The new front end's pages (spec next-ui-build-1, decisions 7 and 21; spec
+# next-ui-build-4 D10): with the switch on (WORKTIMER_NEXT_UI=1), the nav gets
+# one more button after each page that has moved, to its page in the new front
+# end — another app, so a full page load, never a NiceGUI sub page.
 NEXT_TIME_PATH = "/next/time"
 NEXT_TIME_LABEL = "Time Tracker (new)"
-NEXT_TIME_ICON = "fiber_new"
-# The nav item it follows (config/config_ui.yml's navigation).
+NEXT_REPORTS_PATH = "/next/reports"
+NEXT_REPORTS_LABEL = "Reports (new)"
+NEXT_ICON = "fiber_new"
+# The nav items they follow (config/config_ui.yml's navigation).
 TIME_TRACKER_PATH = "/time"
+REPORTS_PATH = "/reports"
+# {NiceGUI page: (the new button's label, its page in the new front end)}.
+NEXT_PAGES = {
+    TIME_TRACKER_PATH: (NEXT_TIME_LABEL, NEXT_TIME_PATH),
+    REPORTS_PATH: (NEXT_REPORTS_LABEL, NEXT_REPORTS_PATH),
+}
 
 
 class NavigationBar:
@@ -122,8 +130,9 @@ class NavigationBar:
                         # Store button reference
                         self.buttons[item["path"]] = button
 
-                        if item["path"] == TIME_TRACKER_PATH and api.enabled():
-                            self._render_next_time_button(nav_text, nav_hover)
+                        if item["path"] in NEXT_PAGES and api.enabled():
+                            label, next_path = NEXT_PAGES[item["path"]]
+                            self._render_next_button(label, next_path, nav_text, nav_hover)
 
                     # Active timers section — right side of nav bar
                     ui.space()
@@ -143,15 +152,15 @@ class NavigationBar:
         except Exception as e:
             logger.exception(f"[Navigation] ERROR creating navigation: {e}")
 
-    def _render_next_time_button(self, nav_text: str, nav_hover: str) -> None:
-        """The new front end's Time Tracker. Its click loads /next/time in the
-        tab (the client's `open`): ui.navigate.to and a plain link would go
-        through ui.sub_pages first, which has no such page. Never the active
-        button, so not in self.buttons."""
+    def _render_next_button(self, label: str, path: str, nav_text: str, nav_hover: str) -> None:
+        """A page of the new front end ("Time Tracker (new)", "Reports (new)").
+        Its click loads `path` in the tab (the client's `open`): ui.navigate.to
+        and a plain link would go through ui.sub_pages first, which has no
+        such page. Never the active button, so not in self.buttons."""
         button = ui.button(
-            NEXT_TIME_LABEL,
-            icon=NEXT_TIME_ICON,
-            on_click=lambda e: e.client.open(NEXT_TIME_PATH),
+            label,
+            icon=NEXT_ICON,
+            on_click=lambda e: e.client.open(path),
         ).props("flat")
         button.classes(f"text-{nav_text} hover:bg-{nav_hover} shrink-0")
 

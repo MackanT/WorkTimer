@@ -21,15 +21,17 @@
  * and for a zone this browser does not know, nothing shows. When the storage
  * is blocked, this page remembers the day for as long as it is open.
  *
- * It lives on the Time Tracker page for now, inside its FormHost (C8), the
- * new app's only page; the first page after it to move takes the warning and
- * the host up into the shell.
+ * It lives in the shell (spec next-ui-build-4 D10; C8), over every page,
+ * inside the shell's FormHost: Update tracker opens the tracker's form on
+ * whichever page is shown. A signed-out tab shows none (its banner says why),
+ * as the Time Tracker showed none once it hid its cards.
  */
 import { Button, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../api/client";
 import type { components } from "../api/schema";
+import { useSignedOut } from "../api/session";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { amber, AMBER } from "../theme";
@@ -189,6 +191,7 @@ export interface TokenWarningProps {
 export function TokenWarning({ onUpdate }: TokenWarningProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
+  const signedOut = useSignedOut();
   const titleId = useId();
   const textId = useId();
   // The user's date it was hidden on here, as stored (also when the storage is blocked).
@@ -208,7 +211,9 @@ export function TokenWarning({ onUpdate }: TokenWarningProps) {
     enabled: userKey !== undefined && today !== "" && !warnedToday,
   });
 
-  if (userKey === undefined || today === "" || warnedToday || !trackers.data) return null;
+  if (signedOut || userKey === undefined || today === "" || warnedToday || !trackers.data) {
+    return null;
+  }
   const due = dueTracker(trackers.data.trackers, today);
   if (!due) return null;
 

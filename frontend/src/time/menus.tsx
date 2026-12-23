@@ -2,8 +2,10 @@
  * The ⋮ menus of the Time Tracker (spec next-ui-build-2 C10, decision 29): a
  * Fluent Menu behind a ⋮ MenuButton on each project row ("<project> menu")
  * and on each card's header ("<customer> menu"); no right-click. Their items
- * open forms through the page's FormHost, and Disable its confirmation, a
- * small dialog of the menu's own (DisableDialog, decision 30), drawn in red.
+ * open forms in the shell's FormHost, by the `onOpenForm` the page's
+ * FormOpener gave it (spec next-ui-build-4 D10), and Disable its
+ * confirmation, a small dialog of the menu's own (DisableDialog, decision
+ * 30), drawn in red.
  *
  * Decision 29's order, as each ticket adds its items — the project's: Add
  * time entry, Start from past time, Manage entries, a divider, Update

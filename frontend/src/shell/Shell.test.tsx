@@ -1,10 +1,23 @@
+import { FluentProvider } from "@fluentui/react-components";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { BrowserRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { createQueryClient } from "../api/client";
+import type { components } from "../api/schema";
+import { markSignedOut } from "../api/session";
+import { FormOpener } from "../forms/FormHost";
+import { LIST_TITLE } from "../forms/TrackersList";
 import { anyOverlay, findOverlay } from "../test/overlays";
+import { theme } from "../theme";
+import { TRACKERS_WARNED_KEY, UPDATE_TRACKER } from "../time/TokenWarning";
 import { NAV, PHONE_QUERY, RAIL_COLLAPSED_KEY } from "./nav";
 import { notify } from "./notify";
+import { Shell } from "./Shell";
+
+type Tracker = components["schemas"]["Tracker"];
 
 function me(userKey: number) {
   return {
@@ -182,7 +195,7 @@ describe("the rail", () => {
     expect(within(rail()).getByText("Settings")).toBeInTheDocument();
   });
 
-  it("goes to /next/time in place, and to every other page with a page load", async () => {
+  it("goes to the new pages in place, and to every other page with a page load", async () => {
     renderAt("/next/nowhere");
     const time = within(rail()).getByRole("link", { name: "Time Tracker" });
     expect(time).not.toHaveAttribute("aria-current");
@@ -195,9 +208,17 @@ describe("the rail", () => {
     expect(window.location.pathname).toBe("/next/time");
     expect(time).toHaveAttribute("aria-current", "page"); // the amber bar
 
+    // Reports is the new page too (spec next-ui-build-4, D10).
+    const reports = within(rail()).getByRole("link", { name: "Reports" });
+    expect(reports).toHaveAttribute("href", "/next/reports");
+    expect(clickLoadsPage(reports)).toBe(false);
+    expect(await screen.findByRole("heading", { level: 1, name: "Reports" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/next/reports");
+    expect(reports).toHaveAttribute("aria-current", "page");
+    expect(time).not.toHaveAttribute("aria-current");
+
     const pages = [
       ["Board", "/board"],
-      ["Reports", "/reports"],
       ["Query Editor", "/query_editor"],
       ["Notepad", "/notepad"],
       ["Log", "/log"],
@@ -210,7 +231,7 @@ describe("the rail", () => {
       expect(link).not.toHaveAttribute("aria-current");
       expect(clickLoadsPage(link)).toBe(true);
     }
-    expect(window.location.pathname).toBe("/next/time");
+    expect(window.location.pathname).toBe("/next/reports");
   });
 });
 
@@ -305,5 +326,135 @@ describe("notifications", () => {
     renderAt("/next/time");
 
     expect(await screen.findByText("Sent early")).toBeInTheDocument();
+  });
+});
+
+describe("the form host and the token warning, on a page that is not the Time Tracker", () => {
+  const ZONE = "Europe/Stockholm";
+
+  /** The user's today, YYYY-MM-DD, `days` on. */
+  function dayFromToday(days: number): string {
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: ZONE }).format(new Date());
+    const date = new Date(`${today}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
+
+  /** A tracker whose token expires in 5 days. */
+  const JIRA: Tracker = {
+    name: "Kestrel Jira",
+    type: "jira",
+    address: "kestrel.atlassian.net",
+    has_token: true,
+    token_expires: dayFromToday(5),
+    customers: ["Acme"],
+    disabled_customers: [],
+    email: "you@example.com",
+  };
+  const WARNING = "Kestrel Jira: the token expires in 5 days";
+  const OPEN_TRACKERS = "Open the trackers";
+
+  /** A page of the shell's own: a test route, whose button opens the Trackers list. */
+  function TestPage() {
+    return (
+      <FormOpener>
+        {(openForm) => (
+          <>
+            <h1>Test page</h1>
+            <button type="button" onClick={() => openForm({ kind: "trackers" })}>
+              {OPEN_TRACKERS}
+            </button>
+          </>
+        )}
+      </FormOpener>
+    );
+  }
+
+  /** The shell at /next/test, a route only this test has (/next/other is another one). */
+  function renderTestRoute() {
+    mockApi({ "/api/me": me(3), "/api/trackers": { trackers: [JIRA] } });
+    window.history.pushState({}, "", "/next/test");
+    render(
+      <FluentProvider theme={theme}>
+        <QueryClientProvider client={createQueryClient()}>
+          <BrowserRouter basename="/next">
+            <Shell>
+              <Routes>
+                <Route path="test" element={<TestPage />} />
+                <Route path="other" element={<h1>Other page</h1>} />
+              </Routes>
+            </Shell>
+          </BrowserRouter>
+        </QueryClientProvider>
+      </FluentProvider>,
+    );
+  }
+
+  /** The Trackers list, opened from the test page's button. */
+  async function openTrackers(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: OPEN_TRACKERS }));
+    return findOverlay(LIST_TITLE);
+  }
+
+  it("shows the warning there, and its Update tracker opens the tracker's form", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+
+    const warning = await screen.findByRole("alert", { name: WARNING });
+    expect(screen.getByRole("heading", { level: 1, name: "Test page" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Time Tracker" })).not.toBeInTheDocument();
+    // A card over the page, not inside it.
+    expect(screen.getByRole("main")).not.toContainElement(warning);
+
+    await user.click(within(warning).getByRole("button", { name: UPDATE_TRACKER }));
+
+    const form = await findOverlay("Update tracker");
+    expect(within(form).getByRole("textbox", { name: "Name", hidden: true })).toHaveValue(
+      "Kestrel Jira",
+    );
+    expect(warning).not.toBeInTheDocument();
+    // Hidden for the day, under the user's own key (/api/me's user_key 3), as on the Time Tracker.
+    expect(window.localStorage.getItem(`${TRACKERS_WARNED_KEY}.3`)).toBe(dayFromToday(0));
+  });
+
+  it("opens a form the page asks for, one at a time", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+
+    const list = await openTrackers(user);
+
+    expect(
+      await within(list).findByRole("list", { name: LIST_TITLE, hidden: true }),
+    ).toHaveTextContent("Kestrel Jira");
+    expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
+  });
+
+  it("closes the open form when the tab is signed out, and shows no warning then", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+    await screen.findByRole("alert", { name: WARNING });
+    await openTrackers(user);
+
+    act(() => markSignedOut());
+
+    await waitFor(() => expect(anyOverlay()).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Test page" })).toBeInTheDocument();
+  });
+
+  it("closes the open form when another page is shown (the browser's Back)", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+    await openTrackers(user);
+
+    act(() => {
+      window.history.pushState({}, "", "/next/other");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Other page", hidden: true }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(anyOverlay()).toBeNull());
   });
 });

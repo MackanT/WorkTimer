@@ -7,6 +7,12 @@
  * origin with its cookies (the Access session) and never follow a redirect, so
  * session.ts can tell an ended session from an answer. An error answer
  * becomes an ApiError whose message is fit for a notification.
+ *
+ * `api.file.post("/api/exports/excel", { body })` asks for a file (spec
+ * next-ui-build-4 D1, ticket 07): only a path whose answer is
+ * `application/octet-stream` takes it, and it answers the file's bytes with
+ * the name Content-Disposition gives it, which `saveFile` downloads. An
+ * error answer is JSON, as any other.
  */
 import { QueryClient } from "@tanstack/react-query";
 import type { paths } from "./schema";
@@ -69,7 +75,38 @@ type Call<Paths, M extends Method> = <P extends PathsWith<Paths, M>>(
   ...options: OptionsArg<Operation<Paths, P, M>>
 ) => Promise<ResponseData<Operation<Paths, P, M>>>;
 
-export type Client<Paths> = { [M in Method]: Call<Paths, M> };
+/** Whether a successful answer of the operation is a file (application/octet-stream). */
+type AnswersFile<O> =
+  ResponsesOf<O>[SuccessStatus & keyof ResponsesOf<O>] extends {
+    content: { "application/octet-stream": unknown };
+  }
+    ? true
+    : false;
+
+/** The paths whose `method` answers a file. */
+export type FilePathsWith<Paths, M extends Method> = {
+  [P in keyof Paths]: [Operation<Paths, P, M>] extends [never]
+    ? never
+    : AnswersFile<Operation<Paths, P, M>> extends true
+      ? P
+      : never;
+}[keyof Paths];
+
+/** A file an answer carries: its bytes, and the name Content-Disposition gives it. */
+export interface ApiFile {
+  name: string;
+  blob: Blob;
+}
+
+type FileCall<Paths, M extends Method> = <P extends FilePathsWith<Paths, M>>(
+  path: P,
+  ...options: OptionsArg<Operation<Paths, P, M>>
+) => Promise<ApiFile>;
+
+export type Client<Paths> = { [M in Method]: Call<Paths, M> } & {
+  /** Requests whose answer is a file. */
+  file: { [M in Method]: FileCall<Paths, M> };
+};
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -170,9 +207,43 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-async function request(method: Method, path: string, options: RawOptions = {}): Promise<unknown> {
+/** What a request takes from a successful answer: its JSON, or the file it carries. */
+type Answer = "json" | "file";
+
+/** A name for a file that Content-Disposition does not name. */
+export const UNNAMED_FILE = "download";
+
+/**
+ * The file name in a Content-Disposition header (RFC 6266): `filename*`
+ * first, UTF-8 and percent-encoded ("Łódź_2026-09.pdf"), else the ASCII
+ * stand-in in `filename`, quoted or not; UNNAMED_FILE without either.
+ */
+export function fileName(disposition: string | null): string {
+  if (!disposition) return UNNAMED_FILE;
+  const extended = /(?:^|;)\s*filename\*\s*=\s*([^']*)'[^']*'([^;\s]+)/i.exec(disposition);
+  if (extended && extended[1].trim().toLowerCase() === "utf-8") {
+    try {
+      const name = decodeURIComponent(extended[2]);
+      if (name) return name;
+    } catch {
+      // not percent-encoded UTF-8: the stand-in below
+    }
+  }
+  const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(disposition);
+  const name = plain ? (plain[1]?.replace(/\\(.)/g, "$1") ?? plain[2]) : "";
+  return name || UNNAMED_FILE;
+}
+
+async function request(
+  method: Method,
+  path: string,
+  options: RawOptions = {},
+  answer: Answer = "json",
+): Promise<unknown> {
   if (isSignedOut()) throw new SignedOutError();
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = {
+    Accept: answer === "file" ? "application/octet-stream, application/json" : "application/json",
+  };
   const init: RequestInit = {
     method: method.toUpperCase(),
     headers,
@@ -198,6 +269,13 @@ async function request(method: Method, path: string, options: RawOptions = {}): 
     throw new SignedOutError();
   }
 
+  if (answer === "file" && response.ok) {
+    const file: ApiFile = {
+      name: fileName(response.headers.get("content-disposition")),
+      blob: await response.blob(),
+    };
+    return file;
+  }
   const body = await readJson(response);
   if (!response.ok) {
     const json = body === NO_JSON ? undefined : body;
@@ -212,20 +290,41 @@ async function request(method: Method, path: string, options: RawOptions = {}): 
 
 /** A client over the API described by `Paths` (schema.d.ts's `paths`). */
 export function createClient<Paths>(): Client<Paths> {
-  const call = (method: Method) => (path: string, options?: RawOptions) =>
-    request(method, path, options);
-  const client = {
-    get: call("get"),
-    post: call("post"),
-    put: call("put"),
-    patch: call("patch"),
-    delete: call("delete"),
+  const calls = (answer: Answer) => {
+    const call = (method: Method) => (path: string, options?: RawOptions) =>
+      request(method, path, options, answer);
+    return {
+      get: call("get"),
+      post: call("post"),
+      put: call("put"),
+      patch: call("patch"),
+      delete: call("delete"),
+    };
   };
+  const client = { ...calls("json"), file: calls("file") };
   return client as unknown as Client<Paths>;
 }
 
 /** WorkTimer's API. */
 export const api = createClient<paths>();
+
+/** How long a saved file's URL lives after the click, in ms. */
+export const REVOKE_FILE_AFTER_MS = 30_000;
+
+/** Downloads `file` in the browser under its name. */
+export function saveFile(file: ApiFile): void {
+  const url = URL.createObjectURL(file.blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  link.style.display = "none";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // Later, once the browser has taken the file: some drop a download whose
+  // URL is revoked at once.
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_FILE_AFTER_MS);
+}
 
 // ── Queries ─────────────────────────────────────────────────────────────────
 

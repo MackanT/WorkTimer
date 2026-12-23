@@ -332,6 +332,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exports/excel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Excel
+         * @description The owner's workbook of the ticked projects' entries in the month:
+         *     every entry, and totals per customer and project with the bonus.
+         */
+        post: operations["export_excel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Pdf
+         * @description A PDF per customer of the ticked projects' entries in the month, to
+         *     send them (no bonus): one customer's is a .pdf, several arrive as one
+         *     .zip.
+         */
+        post: operations["export_pdf"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exports/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Tree
+         * @description The months to pick, and the month's customers with their projects and
+         *     hours: those with finished entries dated in it, in the user's order.
+         */
+        get: operations["export_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -488,6 +552,30 @@ export interface paths {
          *     before it starts.
          */
         get: operations["project_entries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reports
+         * @description The report for the period `offset` periods back (the current one runs
+         *     to today and is compared with the same span of the one before, a past
+         *     one whole with the whole one before), or for a custom range, compared
+         *     with as many days just before it; for the customers `customer_id`, all
+         *     without one.
+         */
+        get: operations["reports"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1528,6 +1616,103 @@ export interface components {
              */
             request_id?: string | null;
         };
+        /**
+         * ExportCustomer
+         * @description A customer with time in the month, a disabled one too.
+         */
+        ExportCustomer: {
+            /**
+             * Currency
+             * @description ISO 4217 code: its files' amounts are in it
+             */
+            currency: string;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Projects
+             * @description Its projects with time in the month, in the user's order
+             */
+            projects: components["schemas"]["ExportProject"][];
+        };
+        /**
+         * ExportFile
+         * @description The month and the ticked projects to export (POST /api/exports/excel,
+         *     POST /api/exports/pdf).
+         */
+        ExportFile: {
+            /**
+             * Month
+             * @description The month, YYYY-MM, on the user's calendar
+             */
+            month: string;
+            /**
+             * Project Ids
+             * @description The ticked projects' keys; 422 "Tick at least one project" when empty
+             */
+            project_ids: number[];
+        };
+        /**
+         * ExportMonthOption
+         * @description A month the Export drawer's Month select offers.
+         */
+        ExportMonthOption: {
+            /**
+             * Label
+             * @description Its name, "November 2026"
+             */
+            label: string;
+            /**
+             * Value
+             * @description The month, YYYY-MM
+             */
+            value: string;
+        };
+        /**
+         * ExportProject
+         * @description A project with time in the month: a checkbox of the drawer.
+         */
+        ExportProject: {
+            /**
+             * Hours
+             * @description Its finished entries' hours dated in the month
+             */
+            hours: number;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * ExportTree
+         * @description The Export drawer's months, and one month's customers and projects
+         *     (GET /api/exports/tree). A running timer has no amount yet, so only
+         *     finished entries count; a deleted one never does.
+         */
+        ExportTree: {
+            /**
+             * Customers
+             * @description The customers with time in the month, in the user's order; empty when it has none
+             */
+            customers: components["schemas"]["ExportCustomer"][];
+            /**
+             * Month
+             * @description The month answered, YYYY-MM: last month when none was asked for
+             */
+            month: string;
+            /**
+             * Months
+             * @description The current month back to the first entry's, at least to last month, newest first
+             */
+            months: components["schemas"]["ExportMonthOption"][];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1785,6 +1970,350 @@ export interface components {
              * @description The first day of the rate period to remove: not the first period's, which has no earlier rate
              */
             valid_from: string;
+        };
+        /**
+         * Report
+         * @description Everything the Reports page shows for one range and choice of
+         *     customers (GET /api/reports).
+         */
+        Report: {
+            /**
+             * Breakdown
+             * @description Most hours first
+             */
+            breakdown: components["schemas"]["ReportBreakdownCustomer"][];
+            /**
+             * Customers
+             * @description Every enabled customer and each disabled one with time in the range, by name
+             */
+            customers: components["schemas"]["ReportCustomer"][];
+            /**
+             * Days
+             * @description Every day of the range, oldest first
+             */
+            days: components["schemas"]["ReportDay"][];
+            over_time: components["schemas"]["ReportOverTime"];
+            range: components["schemas"]["ReportRange"];
+            target: components["schemas"]["ReportTarget"];
+            totals: components["schemas"]["ReportTotals"];
+            /**
+             * Work Items
+             * @description The top 10 by hours, most first; untagged time left out
+             */
+            work_items: components["schemas"]["ReportWorkItem"][];
+        };
+        /**
+         * ReportAmount
+         * @description Money in one currency: never totalled across currencies.
+         */
+        ReportAmount: {
+            /**
+             * Amount
+             * @description To 2 decimals
+             */
+            amount: number;
+            /**
+             * Currency
+             * @description ISO 4217 code
+             */
+            currency: string;
+        };
+        /**
+         * ReportBreakdownCustomer
+         * @description A customer with entries in the range, and its projects with entries:
+         *     every one the tiles count, hours of 0 or below too (a timer started
+         *     ahead of now), so the tiles add up to the breakdown.
+         */
+        ReportBreakdownCustomer: {
+            /**
+             * Amount
+             * @description Its projects' amounts summed, to 2 decimals
+             */
+            amount: number;
+            /**
+             * Currency
+             * @description ISO 4217 code: its amounts are in it
+             */
+            currency: string;
+            /** Hours */
+            hours: number;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+            /**
+             * Projects
+             * @description Most hours first
+             */
+            projects: components["schemas"]["ReportProject"][];
+        };
+        /**
+         * ReportBucket
+         * @description One column of Hours over time, cut to the range.
+         */
+        ReportBucket: {
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /**
+             * Hours
+             * @description Hours per customer id
+             */
+            hours: {
+                [key: string]: number;
+            };
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * Whole
+             * @description A full week or month inside the range that ended before today; a day column, a day before today
+             */
+            whole: boolean;
+        };
+        /** ReportCount */
+        ReportCount: {
+            /**
+             * Delta
+             * @description The percent change against the comparison range; null when that had none
+             */
+            delta: number | null;
+            /** Value */
+            value: number;
+        };
+        /**
+         * ReportCustomer
+         * @description A customer the selector offers (enabled), or a disabled one with time
+         *     in the range, which the report counts.
+         */
+        ReportCustomer: {
+            /**
+             * Color
+             * @description Its colour, #rrggbb in lower case; null without one
+             */
+            color: string | null;
+            /**
+             * Currency
+             * @description ISO 4217 code: its amounts are in it
+             */
+            currency: string;
+            /**
+             * Enabled
+             * @description The selector offers it
+             */
+            enabled: boolean;
+            /**
+             * Expected Work Pct
+             * @description Its share of a full-time target in percent; null without one
+             */
+            expected_work_pct: number | null;
+            /**
+             * Id
+             * @description The customer's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * ReportDay
+         * @description A day of the range, an empty one too.
+         */
+        ReportDay: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /**
+             * Hours
+             * @description Hours per customer id, for the customers with entries that day
+             */
+            hours: {
+                [key: string]: number;
+            };
+            /**
+             * Workday
+             * @description Monday to Friday
+             */
+            workday: boolean;
+        };
+        /** ReportFigure */
+        ReportFigure: {
+            /**
+             * Delta
+             * @description The percent change against the comparison range; null when that had none
+             */
+            delta: number | null;
+            /** Value */
+            value: number;
+        };
+        /**
+         * ReportLabel
+         * @description What the page names the range by.
+         */
+        ReportLabel: {
+            /**
+             * First Day
+             * Format: date
+             * @description The period's first day: the range's start
+             */
+            first_day: string;
+            /**
+             * Period
+             * @enum {string}
+             */
+            period: "day" | "week" | "month" | "year" | "custom";
+        };
+        /** ReportMoney */
+        ReportMoney: {
+            /**
+             * Delta
+             * @description The percent change against the comparison range; null unless the two ranges together have one currency, or when the comparison had none
+             */
+            delta: number | null;
+            /**
+             * Values
+             * @description Per currency, by its code: each currency with entries in the range
+             */
+            values: components["schemas"]["ReportAmount"][];
+        };
+        /** ReportOverTime */
+        ReportOverTime: {
+            /**
+             * Buckets
+             * @description Every column of the range in order, empty ones too: with step day every day, of which the chart draws those with time
+             */
+            buckets: components["schemas"]["ReportBucket"][];
+            /**
+             * Step
+             * @description Per day up to 62 days, per ISO week (Monday to Sunday) up to 183, else per month
+             * @enum {string}
+             */
+            step: "day" | "week" | "month";
+        };
+        /** ReportProject */
+        ReportProject: {
+            /**
+             * Amount
+             * @description In its customer's currency, to 2 decimals
+             */
+            amount: number;
+            /** Hours */
+            hours: number;
+            /**
+             * Id
+             * @description The project's key
+             */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /**
+         * ReportRange
+         * @description The report's range and the range it is compared with, days inclusive,
+         *     on the user's calendar.
+         */
+        ReportRange: {
+            /**
+             * Current
+             * @description The range runs to today
+             */
+            current: boolean;
+            /**
+             * End
+             * Format: date
+             * @description Today for a current period: it runs to date
+             */
+            end: string;
+            label: components["schemas"]["ReportLabel"];
+            /**
+             * Prev End
+             * Format: date
+             * @description The comparison range's last day: for a current period the same elapsed span of the one before, for a past one the whole one before, for a custom range as many days just before it
+             */
+            prev_end: string;
+            /**
+             * Prev Start
+             * Format: date
+             * @description The comparison range's first day
+             */
+            prev_start: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * Today
+             * Format: date
+             * @description Today on the user's calendar
+             */
+            today: string;
+        };
+        /**
+         * ReportTarget
+         * @description The range's target: hours_per_day × workdays × percent / 100.
+         */
+        ReportTarget: {
+            /** Hours */
+            hours: number;
+            /**
+             * Hours Per Day
+             * @description Time settings' target hours per day
+             */
+            hours_per_day: number;
+            /**
+             * Percent
+             * @description The selected customers' expected work % summed (all enabled customers' when none is selected); time settings' target percent when none has one
+             */
+            percent: number;
+            /**
+             * Workdays
+             * @description Monday to Friday in the range
+             */
+            workdays: number;
+        };
+        /**
+         * ReportTotals
+         * @description The tiles' figures, running timers counted up to now.
+         */
+        ReportTotals: {
+            /** @description The days with entries */
+            active_days: components["schemas"]["ReportCount"];
+            /** @description The completed entries' cost, plus each running timer's hours so far at its own rate */
+            amounts: components["schemas"]["ReportMoney"];
+            /** @description The completed entries' bonus, plus each running timer's hours so far × its rate × its bonus */
+            bonus: components["schemas"]["ReportMoney"];
+            entries: components["schemas"]["ReportCount"];
+            hours: components["schemas"]["ReportFigure"];
+        };
+        /**
+         * ReportWorkItem
+         * @description A work item's hours for one customer.
+         */
+        ReportWorkItem: {
+            /** Customer Id */
+            customer_id: number;
+            /** Hours */
+            hours: number;
+            /**
+             * Id
+             * @description The work item's id on the tracker
+             */
+            id: number;
+            /**
+             * Label
+             * @description "<ref> - <title>" from the tracker cache; the id alone when the item isn't cached
+             */
+            label: string;
         };
         /**
          * RunningTimer
@@ -3331,6 +3860,145 @@ export interface operations {
             };
         };
     };
+    export_excel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportFile"];
+            };
+        };
+        responses: {
+            /** @description The file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No project ticked, no time in the ticked projects, or not a month */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file could not be built: nothing downloads */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    export_pdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportFile"];
+            };
+        };
+        responses: {
+            /** @description The file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No project ticked, no time in the ticked projects, or not a month */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file could not be built: nothing downloads */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    export_tree: {
+        parameters: {
+            query?: {
+                /** @description The month, YYYY-MM, on the user's calendar; last month without one */
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportTree"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -3762,6 +4430,53 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    reports: {
+        parameters: {
+            query?: {
+                /** @description Day, week (Monday to Sunday), month or year on the user's calendar, or custom with start and end */
+                period?: "day" | "week" | "month" | "year" | "custom";
+                /** @description Periods back from the current one: 0 the current one, -1 the one before; never above 0. Not for custom */
+                offset?: number;
+                /** @description Custom: the range's first day, YYYY-MM-DD */
+                start?: string | null;
+                /** @description Custom: the range's last day, YYYY-MM-DD; not after today */
+                end?: string | null;
+                /** @description A customer's key to show, 1 to 2^31 - 1, repeated for more; none means all */
+                customer_id?: number[] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Report"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description An offset above 0, a custom range without both dates, a start after its end, an end after today, or a customer id outside 1 to 2^31 - 1 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
