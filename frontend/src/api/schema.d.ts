@@ -301,6 +301,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data/backups/{name}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Restore Preview
+         * @description What restoring the backup would do: the account now beside the backup,
+         *     its running timers, notes and problems. Nothing is written.
+         */
+        get: operations["restore_preview"];
+        put?: never;
+        /**
+         * Restore Backup
+         * @description Restore the backup: a before-restore backup of the account first, then
+         *     the backup replaces the account's data and the tracker engine restarts.
+         *     Notes, settings files and the time zone stay as they are.
+         */
+        post: operations["restore_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -1750,6 +1777,36 @@ export interface components {
             customers: components["schemas"]["ListedCustomer"][];
         };
         /**
+         * DataCounts
+         * @description An account's rows, or a file's as the account will hold them, by the
+         *     five the Restore and Import dialogs compare (PgDatabase.account_counts,
+         *     importer.export_counts).
+         */
+        DataCounts: {
+            /**
+             * Customers
+             * @description Every customer, disabled ones too
+             */
+            customers: number;
+            /**
+             * Projects
+             * @description Every project, disabled ones too
+             */
+            projects: number;
+            /**
+             * Saved Queries
+             * @description The user's own saved queries: the defaults and deleted ones left out
+             */
+            saved_queries: number;
+            /**
+             * Time Entries
+             * @description The time entries, deleted ones left out
+             */
+            time_entries: number;
+            /** Trackers */
+            trackers: number;
+        };
+        /**
          * DeleteEntry
          * @description Delete a finished entry (POST /api/entries/{id}/delete): Manage
          *     entries' Delete. A running timer's entry is the stop dialog's to discard.
@@ -2741,6 +2798,56 @@ export interface components {
              * @description "<ref> - <title>" from the tracker cache; the id alone when the item isn't cached
              */
             label: string;
+        };
+        /**
+         * RestorePreview
+         * @description What restoring a backup would do (GET /api/data/backups/{name}/restore):
+         *     the account now beside the backup. Nothing is written.
+         */
+        RestorePreview: {
+            /** @description The backup, as the account will hold it */
+            backup: components["schemas"]["DataCounts"];
+            /**
+             * Notes
+             * @description What the restore leaves out or cannot bring back (tracker tokens this server cannot read, an older backup's tasks)
+             */
+            notes: string[];
+            /** @description The account now */
+            now: components["schemas"]["DataCounts"];
+            /**
+             * Problems
+             * @description What stops the restore: POST answers 409 while there are any
+             */
+            problems: string[];
+            /**
+             * Running
+             * @description The backup's timers with no end: each runs again from its start
+             */
+            running: number;
+        };
+        /**
+         * RestoreRefused
+         * @description A restore or import that was not run (409): another one is running,
+         *     the backup cannot be read, or it has problems.
+         */
+        RestoreRefused: {
+            /** Detail */
+            detail: string;
+            /**
+             * Problems
+             * @description The backup's problems, when they refused it; left out otherwise
+             */
+            problems?: string[] | null;
+        };
+        /**
+         * Restored
+         * @description A restore that is done (POST /api/data/backups/{name}/restore).
+         */
+        Restored: {
+            /** @description The before-restore backup of what the account held, taken first */
+            before_restore: components["schemas"]["Backup"];
+            /** @description The account after the restore */
+            counts: components["schemas"]["DataCounts"];
         };
         /**
          * RunningTimer
@@ -4384,6 +4491,133 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestorePreview"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The backup cannot be read: "This backup can't be read: <error>" */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restored"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the backup cannot be read ("This backup can't be read: <error>"), or it has problems ("This backup can't be restored: <problems>", with `problems`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRefused"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The before-restore backup could not be written ("Backup failed: <error>") and nothing was restored, or the restore failed ("Restore failed: <error>") and the account is as it was */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

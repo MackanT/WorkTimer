@@ -1441,3 +1441,50 @@ class Backup(BaseModel):
         description="before-import or before-restore: taken before an import or a restore "
                     "replaced the account's data; null for any other backup")
     size: int = Field(description="The file's size in bytes")
+
+
+# ── Data: restore (/api/data/backups/{name}/restore, spec next-ui-build-6 D2) ─
+
+
+class DataCounts(BaseModel):
+    """An account's rows, or a file's as the account will hold them, by the
+    five the Restore and Import dialogs compare (PgDatabase.account_counts,
+    importer.export_counts)."""
+
+    customers: int = Field(description="Every customer, disabled ones too")
+    projects: int = Field(description="Every project, disabled ones too")
+    time_entries: int = Field(description="The time entries, deleted ones left out")
+    trackers: int
+    saved_queries: int = Field(
+        description="The user's own saved queries: the defaults and deleted ones left out")
+
+
+class RestorePreview(BaseModel):
+    """What restoring a backup would do (GET /api/data/backups/{name}/restore):
+    the account now beside the backup. Nothing is written."""
+
+    now: DataCounts = Field(description="The account now")
+    backup: DataCounts = Field(description="The backup, as the account will hold it")
+    running: int = Field(
+        description="The backup's timers with no end: each runs again from its start")
+    notes: list[str] = Field(
+        description="What the restore leaves out or cannot bring back (tracker tokens this "
+                    "server cannot read, an older backup's tasks)")
+    problems: list[str] = Field(
+        description="What stops the restore: POST answers 409 while there are any")
+
+
+class Restored(BaseModel):
+    """A restore that is done (POST /api/data/backups/{name}/restore)."""
+
+    counts: DataCounts = Field(description="The account after the restore")
+    before_restore: Backup = Field(
+        description="The before-restore backup of what the account held, taken first")
+
+
+class RestoreRefused(ApiError):
+    """A restore or import that was not run (409): another one is running,
+    the backup cannot be read, or it has problems."""
+
+    problems: list[str] | None = Field(
+        None, description="The backup's problems, when they refused it; left out otherwise")

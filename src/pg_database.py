@@ -4137,7 +4137,10 @@ class PgDatabase:
     # Loads data in the export shape (tables of rows with their source keys):
     # a v6 export, or a 5.x file turned into one by src/importer_v5.py. Keys
     # are new — every reference is remapped. Tracker tokens arrive as
-    # plaintext (or None) and are encrypted with this server's key.
+    # plaintext (or None) and are encrypted with this server's key. A time
+    # entry's import_batch comes along (spec next-ui-build-6 D2), so a
+    # restore, or a v6 export's import, lists Excel's earlier imports and can
+    # undo them; a file without it (5.x, an older export) imports as before.
 
     _IMPORT_TABLES = {  # parents first; table → (key, columns written, references)
         "trackers": ("key_tracker", ["tracker_name", "integration_type", "org_url", "pat_token",
@@ -4155,7 +4158,8 @@ class PgDatabase:
         "time_entries": ("key_time_entry", ["fk_project", "started_at", "ended_at", "fk_date",
                                             "duration_hours", "wage_snapshot", "bonus_pct_snapshot",
                                             "cost", "user_bonus", "bk_work_item", "comment",
-                                            "created_at", "updated_at", "deleted_at"],
+                                            "created_at", "updated_at", "deleted_at",
+                                            "import_batch"],
                          {"fk_project": "projects"}),
         "saved_queries": ("key_saved_query", ["query_name", "query_sql", "created_at",
                                               "deleted_at"], {}),
@@ -4185,6 +4189,8 @@ class PgDatabase:
             return stamp
         if column == "pat_token":
             return encrypt_pat(value, self.db_file, self.log_engine)
+        if column == "import_batch":  # Excel's earlier import, its Undo kept
+            return uuid.UUID(str(value))
         return value
 
     @staticmethod
@@ -4200,6 +4206,27 @@ class PgDatabase:
     def account_is_empty(self) -> bool:
         with self._tx() as conn:
             return self._account_is_empty(conn)
+
+    # The rows a restore or an import compares the account with the file by
+    # (spec next-ui-build-6 D2): src/importer.py's export_counts counts a
+    # file's the same way.
+    ACCOUNT_COUNTED = ("customers", "projects", "time_entries", "trackers", "saved_queries")
+
+    def account_counts(self) -> dict[str, int]:
+        """This user's rows by ACCOUNT_COUNTED: every customer, project and
+        tracker (disabled ones too), the time entries not deleted, and the
+        user's own saved queries not deleted (the defaults left out: an
+        import keeps this server's)."""
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                select (select count(*) from customers), (select count(*) from projects),
+                       (select count(*) from time_entries where deleted_at is null),
+                       (select count(*) from trackers),
+                       (select count(*) from saved_queries
+                        where deleted_at is null and not is_default)
+                """).fetchone()
+        return dict(zip(self.ACCOUNT_COUNTED, map(int, row)))
 
     def import_export(self, data: dict, replace: bool = False) -> dict:
         """Load export-shaped `data` into this user's account in one

@@ -1008,6 +1008,44 @@
         "title": "Customers",
         "type": "object"
       },
+      "DataCounts": {
+        "description": "An account's rows, or a file's as the account will hold them, by the\nfive the Restore and Import dialogs compare (PgDatabase.account_counts,\nimporter.export_counts).",
+        "properties": {
+          "customers": {
+            "description": "Every customer, disabled ones too",
+            "title": "Customers",
+            "type": "integer"
+          },
+          "projects": {
+            "description": "Every project, disabled ones too",
+            "title": "Projects",
+            "type": "integer"
+          },
+          "saved_queries": {
+            "description": "The user's own saved queries: the defaults and deleted ones left out",
+            "title": "Saved Queries",
+            "type": "integer"
+          },
+          "time_entries": {
+            "description": "The time entries, deleted ones left out",
+            "title": "Time Entries",
+            "type": "integer"
+          },
+          "trackers": {
+            "title": "Trackers",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "customers",
+          "projects",
+          "time_entries",
+          "trackers",
+          "saved_queries"
+        ],
+        "title": "DataCounts",
+        "type": "object"
+      },
       "DeleteEntry": {
         "description": "Delete a finished entry (POST /api/entries/{id}/delete): Manage\nentries' Delete. A running timer's entry is the stop dialog's to discard.",
         "properties": {
@@ -2579,6 +2617,97 @@
           "hours"
         ],
         "title": "ReportWorkItem",
+        "type": "object"
+      },
+      "RestorePreview": {
+        "description": "What restoring a backup would do (GET /api/data/backups/{name}/restore):\nthe account now beside the backup. Nothing is written.",
+        "properties": {
+          "backup": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The backup, as the account will hold it"
+          },
+          "notes": {
+            "description": "What the restore leaves out or cannot bring back (tracker tokens this server cannot read, an older backup's tasks)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "now": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account now"
+          },
+          "problems": {
+            "description": "What stops the restore: POST answers 409 while there are any",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "running": {
+            "description": "The backup's timers with no end: each runs again from its start",
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "now",
+          "backup",
+          "running",
+          "notes",
+          "problems"
+        ],
+        "title": "RestorePreview",
+        "type": "object"
+      },
+      "RestoreRefused": {
+        "description": "A restore or import that was not run (409): another one is running,\nthe backup cannot be read, or it has problems.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "problems": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The backup's problems, when they refused it; left out otherwise",
+            "title": "Problems"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "RestoreRefused",
+        "type": "object"
+      },
+      "Restored": {
+        "description": "A restore that is done (POST /api/data/backups/{name}/restore).",
+        "properties": {
+          "before_restore": {
+            "$ref": "#/components/schemas/Backup",
+            "description": "The before-restore backup of what the account held, taken first"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account after the restore"
+          }
+        },
+        "required": [
+          "counts",
+          "before_restore"
+        ],
+        "title": "Restored",
         "type": "object"
       },
       "RunningTimer": {
@@ -5086,6 +5215,164 @@
           }
         },
         "summary": "Download Backup",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/backups/{name}/restore": {
+      "get": {
+        "description": "What restoring the backup would do: the account now beside the backup,\nits running timers, notes and problems. Nothing is written.",
+        "operationId": "restore_preview",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The backup cannot be read: \"This backup can't be read: <error>\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Preview",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Restore the backup: a before-restore backup of the account first, then\nthe backup replaces the account's data and the tracker engine restarts.\nNotes, settings files and the time zone stay as they are.",
+        "operationId": "restore_backup",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Restored"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the backup cannot be read (\"This backup can't be read: <error>\"), or it has problems (\"This backup can't be restored: <problems>\", with `problems`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The before-restore backup could not be written (\"Backup failed: <error>\") and nothing was restored, or the restore failed (\"Restore failed: <error>\") and the account is as it was"
+          }
+        },
+        "summary": "Restore Backup",
         "tags": [
           "data"
         ]

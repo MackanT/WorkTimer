@@ -58,6 +58,42 @@ class Prepared:
             counts["settings_files"] = len(self.setting_files)
         return counts
 
+    @property
+    def account_counts(self) -> dict[str, int]:
+        """The file's rows as the account will count them once it is loaded
+        (export_counts): what a restore or an import shows beside
+        PgDatabase.account_counts."""
+        return export_counts(self.export)
+
+    @property
+    def running(self) -> int:
+        """The file's timers with no end (deleted entries left out): once it
+        is loaded, each runs again from its start."""
+        return sum(1 for e in self.export.get("tables", {}).get("time_entries") or []
+                   if e.get("ended_at") is None and not e.get("deleted_at"))
+
+
+def export_counts(export: dict) -> dict[str, int]:
+    """Export-shaped data's rows by PgDatabase.ACCOUNT_COUNTED, counted as
+    PgDatabase.account_counts counts an account (spec next-ui-build-6 D2):
+    every customer, project and tracker, the time entries not deleted, and
+    the saved queries that are neither defaults (an import keeps the
+    server's own) nor deleted."""
+    tables = export.get("tables", {})
+
+    def rows(table: str) -> list:
+        return tables.get(table) or []
+
+    counts = {
+        "customers": len(rows("customers")),
+        "projects": len(rows("projects")),
+        "time_entries": sum(1 for e in rows("time_entries") if not e.get("deleted_at")),
+        "trackers": len(rows("trackers")),
+        "saved_queries": sum(1 for q in rows("saved_queries")
+                             if not q.get("is_default") and not q.get("deleted_at")),
+    }
+    return {table: counts[table] for table in PgDatabase.ACCOUNT_COUNTED}
+
 
 def _export_totals(export: dict) -> pd.DataFrame:
     """Per customer from export-shaped data (deleted entries excluded)."""

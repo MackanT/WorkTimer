@@ -365,3 +365,77 @@ def test_a_zipped_data_folder_brings_its_notes_tokens_and_settings(db, v5_file, 
     assert (prepared.counts["notes"], prepared.counts["note_images"],
             prepared.counts["settings_files"]) == (1, 1, 1)
     assert prepared.note_files["plan.md"] == b"# Plan"
+
+
+def _paste(db, *rows, rates=None) -> str:
+    """An Excel paste import of (day, customer, project, hours) rows; its batch."""
+    from datetime import date as day_of
+    from decimal import Decimal
+
+    from src.paste_import import Entry
+
+    entries = [Entry(n, day_of.fromisoformat(d), c, p, Decimal(str(h)), None, None, "")
+               for n, (d, c, p, h) in enumerate(rows, start=2)]
+    return db.import_pasted_entries(entries, rates=rates)["import_batch"]
+
+
+def test_excels_earlier_imports_come_along_in_a_v6_export(db, v5_file, pg_schema_db, tmp_path):
+    """Spec next-ui-build-6 D2: a restore, or a v6 export's import, lists
+    Excel's earlier imports and can undo them."""
+    _report(db, v5_file)
+    first = _paste(db, ("2026-10-05", "Acme", "Build", 2), ("2026-10-06", "Delta", "Ops", 1),
+                   rates={"Delta": 900})
+    second = _paste(db, ("2026-10-07", "Beta", "Ops", 3))
+    db.undo_import(second)
+    export = db.backup_to(str(tmp_path / "export.json.gz"))
+    with psycopg.connect(pg_schema_db) as admin:
+        user2 = admin.execute("insert into users (bk_user) values ('two') returning key_user").fetchone()[0]
+    other = PgDatabase(db.pools, db.log_engine, user_key=user2, secrets_dir=str(tmp_path))
+
+    prepared, result = _report(other, export)
+
+    assert result["match"].all(), result.to_string()
+    imports = other.get_imports()
+    assert imports.equals(db.get_imports())
+    assert imports.import_batch.tolist() == [second, first]
+    assert imports.entries.tolist() == [0, 2]  # the undone one stays undone
+    assert other.undo_import(first) == 2
+    assert other.undo_import(second) == 0
+    assert db.get_imports().entries.tolist() == [0, 2]  # the export's account keeps its own
+
+
+def test_a_file_without_import_batches_imports_as_before(db, v5_file):
+    prepared, result = _report(db, v5_file)
+
+    assert not any("import_batch" in e for e in prepared.export["tables"]["time_entries"])
+    assert result["match"].all(), result.to_string()
+    assert db.get_imports().empty
+
+
+def test_a_files_counts_are_the_accounts_once_it_is_loaded(db, v5_file, pg_schema_db, tmp_path):
+    """The Restore and Import dialogs' five rows (spec next-ui-build-6 D2):
+    importer.export_counts counts a file as PgDatabase.account_counts counts
+    the account it is loaded into: deleted entries and saved queries, and the
+    default saved queries, left out."""
+    prepared, _ = _report(db, v5_file)
+
+    assert prepared.account_counts == db.account_counts() == {
+        "customers": 3, "projects": 4, "time_entries": 8, "trackers": 1, "saved_queries": 1}
+    assert prepared.running == 1  # Beta's timer started in 5.x
+
+    _paste(db, ("2026-10-05", "Acme", "Build", 2))
+    db.undo_import(_paste(db, ("2026-10-06", "Acme", "Build", 1)))
+    db.insert_saved_query("gone", "select 2")
+    db.delete_saved_query("gone")
+    export = db.backup_to(str(tmp_path / "export.json.gz"))
+    with psycopg.connect(pg_schema_db) as admin:
+        user2 = admin.execute("insert into users (bk_user) values ('two') returning key_user").fetchone()[0]
+    other = PgDatabase(db.pools, db.log_engine, user_key=user2, secrets_dir=str(tmp_path))
+    exported = importer.prepare(str(export), other)
+
+    assert len(exported.export["tables"]["time_entries"]) == 10  # the undone one too
+    assert exported.account_counts == db.account_counts() == {
+        "customers": 3, "projects": 4, "time_entries": 9, "trackers": 1, "saved_queries": 1}
+    assert exported.running == 1
+    importer.load(exported, other)
+    assert other.account_counts() == exported.account_counts
