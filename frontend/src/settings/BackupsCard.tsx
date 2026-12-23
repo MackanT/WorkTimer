@@ -113,6 +113,15 @@ function backupSize(bytes: number): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
+/**
+ * A file's size as the backups list writes it (backupSize), for the account
+ * import's preview (ImportCard.tsx). A component, as this file may export only
+ * components and constants (react-refresh's lint rule).
+ */
+export function FileSize({ bytes }: { bytes: number }) {
+  return <>{backupSize(bytes)}</>;
+}
+
 /** A tag's chip text. */
 function tagLabel(tag: NonNullable<Backup["tag"]>): string {
   return tag === "before-import" ? BEFORE_IMPORT : BEFORE_RESTORE;
