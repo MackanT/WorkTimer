@@ -1,18 +1,36 @@
 /**
- * Help's Markdown (spec next-ui-build-5 D14; ticket 09): the ids its headings
- * get and where its links go. HelpSection.tsx renders the docs with
- * react-markdown; this holds what it decides, without React.
+ * Help's Markdown (spec next-ui-build-5 D14; ticket 09): the ids and levels
+ * its headings get and where its links go. HelpSection.tsx renders the docs
+ * with react-markdown; this holds what it decides, without React.
  *
  * - **Heading ids** are GitHub's, so the docs' `#…` links, written for
  *   GitHub, land on their heading: the heading's text in lower case, its
  *   punctuation and symbols dropped and each space a hyphen ("Board &
  *   Hierarchy": board--hierarchy), a repeat numbered -1, -2 (github-slugger's
  *   rules). `remarkHeadingIds` gives each heading of a doc its id.
+ * - **Heading levels** (`headingLevel`, spec next-ui-build-6 D6): a doc's
+ *   headings sit under the heading of the section showing it, so its `#` is
+ *   one level below that heading, `##` one below that, and so on, h6 at most.
  * - **Links** (`docLink`): `#…` is a heading of the doc; the two NiceGUI
  *   links the docs use for Settings › Data and the Excel import's doc go to
  *   their place in the new app; any other `/…` link loads that page (a
  *   NiceGUI page); `http…` opens in a new tab.
  */
+
+/** HTML's deepest heading: h6. */
+const DEEPEST_HEADING = 6;
+
+/**
+ * The level a doc's heading is drawn at: `depth` is its depth in the doc (1
+ * for `#`, 6 for `######`) and `under` the level of the heading the doc sits
+ * under. The doc's `#` is one level below that heading and each deeper
+ * heading one more, h6 at most: under an h2, `#` is an h3 and `####` and
+ * deeper are h6.
+ */
+export function headingLevel(depth: number, under: number): number {
+  const inDoc = Math.min(Math.max(Math.trunc(depth) || 1, 1), DEEPEST_HEADING);
+  return Math.min(under + inDoc, DEEPEST_HEADING);
+}
 
 /**
  * The NiceGUI links the docs use whose page the new app has, and where they

@@ -17,8 +17,9 @@
  *   note that they still describe the old pages.
  *
  * The docs are rendered with react-markdown and remark-gfm (tables,
- * strikethrough), raw HTML dropped. Their headings sit under the cards' h3
- * in the page's outline (a doc's # is an h4) and carry GitHub's ids, and
+ * strikethrough), raw HTML dropped. Their headings sit under the section's
+ * h2 in the page's outline (a doc's # is an h3, ## an h4 and so on, h6 at
+ * most; spec next-ui-build-6 D6) and carry GitHub's ids, and
  * their links go where markdown.ts says: a `#…` link scrolls to its heading,
  * as an address with a hash does once its doc is shown; the NiceGUI links to
  * Settings › Data and the Excel import's doc stay in the app; other `/…`
@@ -48,7 +49,7 @@ import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { NOT_FOUND_TEXT } from "../shell/nav";
 import { slate } from "../theme";
-import { docLink, hashId, remarkHeadingIds } from "./markdown";
+import { docLink, hashId, headingLevel, remarkHeadingIds } from "./markdown";
 
 type HelpDoc = components["schemas"]["HelpDoc"];
 
@@ -574,16 +575,24 @@ function DocTable({ children }: ComponentProps<"table">) {
 }
 
 /**
- * The element a doc's heading of each depth is: in the page's outline under
- * the section's h2 and the cards' h3, so the doc's # is an h4 (h6 at most).
+ * The level of the heading the docs sit under in the page's outline: the open
+ * section's title, SettingsPage.tsx's h2 ("Help"). A doc's # is one level
+ * below it (D6).
  */
-const HEADING_TAGS = ["h4", "h5", "h6", "h6", "h6", "h6"] as const;
+const SECTION_HEADING_LEVEL = 2;
 
-/** A doc's heading, with its GitHub id, sized by its depth in the doc. */
+/** HTML's heading elements, h1 to h6. */
+const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
+
+/**
+ * A doc's heading, with its GitHub id, at the level markdown.ts's
+ * headingLevel gives it under the section's heading, sized by its depth in
+ * the doc.
+ */
 function DocHeading({ node, id, children }: ComponentProps<"h1"> & ExtraProps) {
   const styles = useStyles();
   const depth = Math.min(Math.max(Number(node?.tagName.slice(1)) || 1, 1), 6);
-  const Tag = HEADING_TAGS[depth - 1];
+  const Tag = HEADING_TAGS[headingLevel(depth, SECTION_HEADING_LEVEL) - 1];
   const size = [styles.depth1, styles.depth2, styles.depth3][depth - 1] ?? styles.depthMore;
   return (
     <Tag id={id} className={size} data-depth={depth}>
