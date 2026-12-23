@@ -2,11 +2,12 @@
  * Settings at /next/settings (spec next-ui-build-5, D10; ticket 05): the
  * rail's one Settings entry opens it in place, on General; each section opens
  * from the list, each in a chunk of its own; an unknown section does not
- * exist; Data's card loads the old Settings on its Data tab; on a desktop the
- * list shows the names alone, in 40 px rows (ticket 13, the mockup's); and at
- * a phone's width the list stands alone, in 64 px rows with each name and
- * description, and a section has "‹ Settings" back to it, with nothing wider
- * than the screen.
+ * exist; Data shows its three cards in the mockup's order (spec
+ * next-ui-build-6 D5, ticket 05), one under another at a phone's width too;
+ * on a desktop the list shows the names alone, in 40 px rows (ticket 13, the
+ * mockup's); and at a phone's width the list stands alone, in 64 px rows with
+ * each name and description, and a section has "‹ Settings" back to it, with
+ * nothing wider than the screen.
  *
  * What each section shows is its own spec's (settings-general.spec.ts and the
  * others).
@@ -28,6 +29,9 @@ const NAMES = SECTIONS.map(([, name]) => name);
 
 /** A phone list's rows: each section's name and description. */
 const ROWS = SECTIONS.map(([, name, description]) => `${name}${description}`);
+
+/** Data's cards, in the mockup's order: each a region its title names. */
+const DATA_CARDS = ["Backups", "Import an account", "Import time from Excel"] as const;
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
@@ -138,21 +142,43 @@ test("a section's address opens it, and an unknown one does not exist", async ({
   }
 });
 
-test("Data's link loads the old Settings on its Data tab", async ({ page }) => {
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Where each of Data's cards lies on the page, in the mockup's order; each named by its h3. */
+async function dataCards(page: Page): Promise<Box[]> {
+  const data = section(page, "Data");
+  const cards: Box[] = [];
+  for (const name of DATA_CARDS) {
+    const card = data.getByRole("region", { name, exact: true });
+    await expect(card.getByRole("heading", { level: 3 })).toHaveText(name);
+    cards.push((await card.boundingBox())!);
+  }
+  return cards;
+}
+
+/** Expects the cards one under another, in that order, each as wide as the first. */
+function expectStacked(cards: Box[]): void {
+  for (const [i, card] of cards.entries()) {
+    if (i === 0) continue;
+    expect(card.y).toBeGreaterThanOrEqual(cards[i - 1].y + cards[i - 1].height);
+    expect(card.x).toBe(cards[0].x);
+    expect(card.width).toBe(cards[0].width);
+  }
+}
+
+test("Data shows its three cards, in the mockup's order", async ({ page }) => {
   await page.goto("/next/settings/data");
-  const card = section(page, "Data").getByRole("region", { name: "Backups and imports" });
-  await expect(card).toContainText(
-    "Backups, importing an account and importing time from Excel move here in the next " +
-      "release, 6.10.0. Until then they're in the old Settings.",
-  );
-  const link = card.getByRole("link", { name: "Open the old Settings" });
-  await expect(link).toHaveAttribute("href", "/settings?tab=data");
-  const loaded = await page.evaluate(() => performance.timeOrigin);
 
-  await link.click();
-
-  await expect(page).toHaveURL(/\/settings\?tab=data$/);
-  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(loaded);
+  const data = section(page, "Data");
+  await expect(data.getByRole("heading", { level: 2 })).toHaveText("Data");
+  await expect(data).toContainText("Backups and imports");
+  expectStacked(await dataCards(page));
+  await expect(data.getByRole("link", { name: "Open the old Settings" })).toHaveCount(0);
 });
 
 test.describe("at a phone's width", () => {
@@ -193,5 +219,20 @@ test.describe("at a phone's width", () => {
     await expect(page).toHaveURL(/\/next\/settings$/);
     await expect(sectionList(page)).toBeVisible();
     await expect(page.getByRole("region")).toHaveCount(0);
+  });
+
+  test("Data's three cards stack, each within the screen", async ({ page }) => {
+    await page.goto("/next/settings/data");
+
+    await expect(section(page, "Data").getByRole("heading", { level: 2 })).toHaveText("Data");
+    const cards = await dataCards(page);
+    expectStacked(cards);
+    for (const card of cards) {
+      expect(card.x).toBeGreaterThanOrEqual(0);
+      expect(card.x + card.width).toBeLessThanOrEqual(390);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
   });
 });
