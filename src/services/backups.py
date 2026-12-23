@@ -30,6 +30,21 @@ def _backups_in(folder: Path) -> list[Path]:
     return list(folder.glob(_PATTERN))
 
 
+# "worktimer_YYYY-MM-DD_HHMMSS": the part of a name that says when it was taken.
+_STAMP_LENGTH = len("worktimer_2026-01-01_000000")
+
+
+def _taken(path: Path) -> tuple[str, float]:
+    """When a backup was taken, to sort by: its name's stamp, then the file's
+    time, for two taken in the same second (a tagged one and Back up now),
+    which the name alone would order by the tag."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return path.name[:_STAMP_LENGTH], mtime
+
+
 def backups_dir(db_file: str, user_key: int = LOCAL_USER) -> Path:
     """The user's backups/ in the data folder (data/backups for user 1,
     data/users/<key>/backups otherwise) — under Docker inside the mounted
@@ -55,7 +70,7 @@ def prune_backups(folder: Path, keep: int = KEEP) -> None:
 def list_backups(db_file: str, user_key: int = LOCAL_USER) -> list[Path]:
     """The user's backups, newest first."""
     folder = backups_dir(db_file, user_key)
-    return sorted(_backups_in(folder), key=lambda f: f.name, reverse=True) if folder.exists() else []
+    return sorted(_backups_in(folder), key=_taken, reverse=True) if folder.exists() else []
 
 
 def backup_tag(name: str) -> BackupTag | None:

@@ -171,6 +171,23 @@ def test_tagged_backups_are_listed_newest_first_with_the_rest(tmp_path):
     assert [f.name for f in list_backups(str(tmp_path / "data" / "worktimer.db"))] == names[::-1]
 
 
+def test_two_backups_of_one_second_are_listed_by_when_they_were_taken(tmp_path):
+    """A Back up now in the same second as a before-restore backup comes
+    first when it was taken later, whatever the tag does to the name."""
+    folder = tmp_path / "data" / "backups"
+    folder.mkdir(parents=True)
+    tagged = folder / "worktimer_2026-01-02_000000_before-restore.json.gz"
+    plain = folder / "worktimer_2026-01-02_000000.json.gz"
+    older = folder / "worktimer_2026-01-01_235959.json.gz"
+    for i, f in enumerate([older, tagged, plain]):
+        f.write_bytes(b"x")
+        os.utime(f, (1000 + i, 1000 + i))
+
+    assert list_backups(str(tmp_path / "data" / "worktimer.db")) == [plain, tagged, older]
+    os.utime(tagged, (2000, 2000))
+    assert list_backups(str(tmp_path / "data" / "worktimer.db")) == [tagged, plain, older]
+
+
 def test_pruning_keeps_ten_tagged_ones_included(tmp_path):
     """Tagged backups count in the KEEP and go when they are the oldest."""
     data = tmp_path / "data"
