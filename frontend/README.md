@@ -59,7 +59,14 @@ as any other.
 Each page is a chunk of its own (`lazy` in `App.tsx`), loaded when it is first shown, inside the
 shell (`src/shell/Shell.tsx`: the rail, or the top bar on a phone). The Time Tracker is
 `pages/TimePage.tsx` with its parts in `src/time/`, at `/next/time`; Reports is
-`pages/ReportsPage.tsx` with its parts in `src/reports/`, at `/next/reports`.
+`pages/ReportsPage.tsx` with its parts in `src/reports/`, at `/next/reports`; Settings is
+`pages/SettingsPage.tsx` with its sections in `src/settings/`, at `/next/settings`.
+
+The rail's entries (`NAV` in `src/shell/nav.ts`) are config_ui.yml's navigation without Data
+Input, Log and Documentation, which only NiceGUI's nav has: the Time Tracker's forms cover Data
+Input, and Settings holds the Log and the docs. The Time Tracker, Reports and Settings are routes
+in the app; every other entry loads its NiceGUI page. tests/test_api_shell.py compares the rail
+with config_ui.yml.
 
 **Reports** shows one range and choice of customers: the toolbar (`ReportToolbar.tsx`: the
 customers, Day to Custom with ‹ › to step a period, CSV and Export), six tiles (`Tiles.tsx`), the
@@ -79,13 +86,75 @@ components the page uses, so a new kind of chart or component is registered ther
 Reports page's chunk imports it, and `vite.config.ts` puts `echarts` and `zrender` in chunks of
 their own: `/next/time` never loads them (`reports-charts.spec.ts` checks).
 
+**Settings** is a list of five sections and the open one: General, Trackers, Data, Log and Help
+(`SECTIONS` in `SettingsPage.tsx`). Its routes are `/next/settings` (General),
+`/next/settings/<section>` and `/next/settings/help/<doc>`; a section it does not have shows "This
+page does not exist.". On a desktop the list, 210 px, has each section's name, beside the open
+section under its title and description. At phone width (`usePhoneLayout`) `/next/settings` is
+the list alone, in 64 px rows with each name and description, and a section has "‹ Settings" back
+to it. Each section is a lazy chunk of its own (`lazy()` in `SettingsPage.tsx`), so what one
+section needs loads with it alone.
+
+- **General** (`GeneralSection.tsx`) reads `GET /api/settings/general`. The time zone and the
+  accent are saved the moment they are picked (`PUT /api/settings/timezone`, `/accent`), the
+  three time settings with Save (`PUT /api/settings/time`). Each write answers the general
+  settings, which go into `/api/me`'s cache too (the zone, Warn after, the accent); a zone or
+  time save also refreshes the other queries, so every page follows at once. Behind them are
+  `src/time_settings.py` and `src/appearance.py` (CLAUDE.md).
+- **Trackers** (`TrackersSection.tsx`) shows the tracker list's rows in a card: `TrackerRows`,
+  from `TrackersList.tsx`, one component in both places. A row, or Add tracker, opens the tracker
+  drawer in the shell's `FormHost` with no back arrow. `GET /api/tracker/sync` is the sync's
+  status, asked every 2 s while a sync runs or the trackers connect; `POST /api/tracker/sync`
+  (`{full}`) answers 202 at once, and the outcome of the sync started here is a toast.
+- **Data** (`DataSection.tsx`) is a card linking to the old Settings' Data tab until 6.10.0.
+- **Log** (`LogSection.tsx`, its pure functions in `logLines.ts`) asks `GET /api/log?after=<seq>`
+  at once, then every 3 s while the section is shown, not paused and the browser tab visible. An
+  answer whose `last` is below `after` comes from a server that restarted: the page starts again
+  from 0. It keeps at most 2,000 lines, as the server does, shows them newest first, and filters
+  them by level, source and text. Download builds `worktimer_log_<YYYY-MM-DD>_<HHMM>.txt` in the
+  browser, on the user's clock; Clear empties the view only.
+- **Help** (`HelpSection.tsx`, with `markdown.ts`) has About, from `GET /api/help/about` and, for
+  the owner, `/api/update` (`checked: false` reads "Update check unavailable"), and the five docs,
+  from `GET /api/help/docs` and `/api/help/docs/{key}`. They are rendered with `react-markdown`
+  and `remark-gfm`, raw HTML dropped. Headings get GitHub's ids (`githubSlug`,
+  `remarkHeadingIds`), so the docs' `#…` links, written for GitHub, land on their heading.
+  NiceGUI's Documentation gives markdown2's ids, which differ from GitHub's for a few headings
+  ("Board & Hierarchy" among them): tests/test_info_docs.py fails a `#…` link to one of those.
+  `docLink` decides where a link goes: `#…` scrolls to its heading, `/settings?tab=data` and
+  `/info?tab=excel_import` stay in the app (Data, and the Excel import's doc), any other `/…` link
+  loads that NiceGUI page, and `http…` opens a new tab.
+
+`react-markdown`, `remark-gfm` and the packages they bring are a chunk of their own, the
+`markdown` group in `vite.config.ts` (`MARKDOWN_PACKAGES`), which only Help imports:
+`settings-help.spec.ts` checks the Time Tracker never loads it. A package they come to depend on
+must be added to that list, else it lands in `vendor`, which every page loads.
+
+## The accent
+
+The user picks one of seven accents in Settings › General: amber (the default), orange, rose,
+violet, sky, teal and lime (`ACCENTS` in `theme.ts`; the keys are `src/appearance.py`'s `Accent`,
+which the API's types carry). Each is a 16-step `BrandVariants` ramp with its colour at step 100,
+and `themeFor(accent)` builds the app's theme on it, one theme object per accent. `App.tsx`'s
+`FluentProvider` takes the accent from `/api/me`. While that loads, it takes the one this browser
+showed last (`localStorage` `worktimer.accent`), else amber, so a page load does not flash amber.
+A pick saves at once and puts the answer into `/api/me`'s cache, so the whole app changes colour.
+
+The accent colours buttons, selected states, focus rings, links, the rail's selected marker and the
+pages' heading icons. Components take it from Fluent's brand tokens (`tokens.colorBrandBackground`,
+`tokens.colorBrandForeground1`, …), never by importing `AMBER`. `AMBER` and the `amber` ramp stay
+amber whatever the accent, for the status colours: the token warning, a token's expiry in the
+tracker list and the rate forms' repricing notes. Customer colours and chart series never follow
+the accent; their fallback stays amber. `theme.test.ts` checks every accent's contrast: dark text
+(`#0f172a`) on its button colour, and its link colour on the slate grounds, each at least 4.5 : 1.
+
 ## The forms
 
 The forms live in `src/forms/`, one per item, Add and Update sharing one: `ProjectForm`,
 `CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time entry, and Edit
 from Manage entries), `PastStartForm` (Start from past time), `EntriesList` (Manage entries),
-`TrackersList` (the Trackers drawer's list), `TrackerForm` (Add tracker and Update tracker),
-`BonusForm` (the Bonus drawer) and `ExportForm` (the Export drawer, from Reports).
+`TrackersList` (the Trackers drawer's list; its rows, `TrackerRows`, are Settings › Trackers' list
+too), `TrackerForm` (Add tracker and Update tracker), `BonusForm` (the Bonus drawer) and
+`ExportForm` (the Export drawer, from Reports).
 
 - **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
   for the customer form, Manage entries and the Trackers list, full screen on a phone, the page
@@ -94,7 +163,7 @@ from Manage entries), `PastStartForm` (Start from past time), `EntriesList` (Man
   arrow or ✕, so the keyboard stays down. Each form draws its own: a header (title, a sub-line
   with the customer's dot, a back arrow when it was opened from another form), a body that
   scrolls and a footer with the form's buttons. A question the form asks takes the footer's
-  place, under an amber line, so nothing stacks; closing with changes asks "Discard your
+  place, under a line in the accent, so nothing stacks; closing with changes asks "Discard your
   changes?" there.
 - **The host**, `FormHost.tsx`, holds the one open form and the item it is for. The shell holds it
   around every page, so any page, and the shell's token warning, opens forms there. A page reaches
@@ -114,8 +183,9 @@ from Manage entries), `PastStartForm` (Start from past time), `EntriesList` (Man
   `Menu`s behind a ⋮ button named "<name> menu"); a card's Add project and the Add customer card;
   the customer form's Tracker section; the toolbar's "10 %" button beside the Bonus switch
   ("Bonus <percent>: change it"), which opens the Bonus drawer; Reports' Export, which opens the
-  Export drawer; and the token warning's Update tracker. Disable is no form but a small Fluent
-  `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
+  Export drawer; Settings › Trackers' rows and Add tracker; and the token warning's Update
+  tracker. Disable is no form but a small Fluent `Dialog`, `DisableDialog.tsx`, as is the stop
+  dialog.
 - **The Export drawer**, `ExportForm.tsx`: a month's customers and projects to tick
   (`GET /api/exports/tree`), then Excel or PDF (`POST /api/exports/excel` and `/pdf`), which
   download through `api.file.post` and `saveFile` under the API's name, the drawer staying open.
@@ -182,7 +252,7 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 
 | Spec | What it covers |
 |---|---|
-| `shell.spec.ts` | The rail's collapse remembered, its entries (config_ui.yml's navigation without Data Input) and where each leads, the owner's update badge, a 390 px phone: top bar, drawer, one column |
+| `shell.spec.ts` | The rail's collapse remembered, its entries (config_ui.yml's navigation without Data Input, Log and Documentation) and where each leads (the Time Tracker, Reports and Settings in the app, the rest their NiceGUI pages), the owner's update badge, a 390 px phone: top bar, drawer, one column |
 | `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency, each card's colour dot (none without a colour) |
 | `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
 | `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, a disabled project's name enabled again, Add project's list of disabled projects and its Enable, the cursor in the first field, closing the drawer (Esc and a click beside it: at once, or "Discard your changes?" with a change), the drawer at phone width |
@@ -195,6 +265,11 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `reports.spec.ts` | Reports from the rail, in place, on this month, in a chunk of its own; the customers chosen kept past a reload; ‹ › stepping the period, to the current one and no further; Custom's two dates, never past today; the breakdown sorted by its headers; CSV downloading the table as sorted, under the report's name; a 390 px phone: the tiles two by two, nothing wider than the screen |
 | `reports-charts.spec.ts` | ECharts loaded with Reports, never with the Time Tracker; Hours over time and Cumulative vs target for this month (a column per day with time) and a custom 100 days (a column per week), a column's tooltip with each customer's hours; the three bar charts in the customers' colours, a click on a customer's bar showing only that customer; at phone width the charts inside the screen, the bar charts one under the other |
 | `exports.spec.ts` | The Export drawer: from Month with one customer chosen, that month with that customer's projects ticked; from Week, last month, all ticked; Excel and PDF (one customer's PDF, several in a zip) downloading under the API's names, the drawer staying open; the drawer covering the screen at phone width |
+| `settings.spec.ts` | Settings from the rail, in place, on General; each section from the list, in a chunk of its own; a section's address, and an unknown one that does not exist; Data's link to the old Settings on its Data tab; on a desktop the list's names alone in 40 px rows; at phone width the list alone in 64 px rows with each name and description, a section with "‹ Settings" back to it, nothing wider than the screen |
+| `settings-general.spec.ts` | General: a time zone picked saved at once and the Time Tracker following it; a target of 0 saved and Reports showing No target; Warn after saved and a running timer past it warning at once; an accent picked kept past a reload, also before `/api/me` answers, with the rail's marker in it; at phone width the three cards inside the screen, the swatches wrapping |
+| `settings-trackers.spec.ts` | Trackers: the list, a row opening its drawer and Add tracker an empty one, each closing back to the section, a tracker added showing in the list; Sync now and Full sync on the Demo tracker, each reading "Syncing…" or "Syncing everything…" while it runs, then a toast and its time updated; Work item settings' link to the old Settings on its Trackers tab; the cards at phone width |
+| `settings-log.spec.ts` | Log: the user's lines newest first, as `/api/log` answers them; a line an action logs arriving on top while the section is shown; Pause holding new lines back and Resume bringing them; Clear emptying the view while new lines keep coming; the level, source and search filters; Download named by now on the user's clock; at phone width a long message wrapping |
+| `settings-help.spec.ts` | Help: About's version, the owner's update status (a newer version, or the check unavailable) and GitHub's pages in a new tab; each doc at its address, under its tab; a Guide anchor scrolling to its heading, as an address with a hash does; the Guide's Excel import link landing on its doc, and that doc's link on Data; react-markdown loading with Help, never with the Time Tracker; at phone width every doc inside the screen, its tables and code scrolling sideways |
 | `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
 
 The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:

@@ -111,8 +111,13 @@ describe("the tiles", () => {
     expect(tile("Of target")).toBe("Of target|75|%|30.0 h behind|Target 120 h");
   });
 
-  it("show 0 % of a range without a target, and no pace", () => {
+  it("say No target when the target is 0 hours, without a percent, a pace or a target line", () => {
     renderTiles(report({}, 0));
-    expect(tile("Of target")).toBe("Of target|0|%|Target 0 h");
+    expect(tile("Of target")).toBe("Of target|No target");
+  });
+
+  it("show 0 % of a target with no hours yet", () => {
+    renderTiles(report({ hours: { value: 0, delta: null } }));
+    expect(tile("Of target")).toBe("Of target|0|%|120.0 h behind|Target 120 h");
   });
 });

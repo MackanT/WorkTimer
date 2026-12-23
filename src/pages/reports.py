@@ -26,7 +26,7 @@ from nicegui import ui, app
 
 from ..core.app import AppCore
 from ..user_paths import pref_key
-from .. import exports, helpers
+from .. import exports, helpers, time_settings
 from ..helpers import UI_STYLES
 from ..ui.elements import datetime_input, toolbar, toolbar_group, page_card, segmented_chips
 
@@ -132,6 +132,25 @@ def _count_workdays(start, end):
     if not a or not b or b < a:
         return 0
     return sum(1 for i in range((b - a).days + 1) if (a + timedelta(days=i)).weekday() < 5)
+
+
+# Of target's percent without a target (next-ui-build-5 D4).
+NO_TARGET_PCT = "—"
+
+
+def _target_figures(hours, target_hours):
+    """Of target's figures: the target's hours and the hours as a percent of
+    it. A target of 0 is no target (a time setting of 0, or a range without
+    workdays): its percent is None, which the tile shows as "—"."""
+    return {
+        "hours": target_hours,
+        "pct": (hours / target_hours * 100.0) if target_hours > 0 else None,
+    }
+
+
+def _target_pct_text(pct):
+    """Of target's figure: "87%", or "—" without a target."""
+    return NO_TARGET_PCT if pct is None else f"{pct:.0f}%"
 
 
 def _pct_change(cur, prev):
@@ -351,12 +370,13 @@ async def reports_page():
         if not customers_df.empty else []
     )
 
-    tset = core.ui_config.get("time_settings", {})
+    # The loader's current settings, never this tab's core.ui_config copy;
+    # the targets are read again on each load, so a save counts at once
+    # (next-ui-build-5 D3).
+    tset = time_settings.block(core.config_loader)
     default_round = int(tset.get("rounding_minutes", 0) or 0)
     mode = tset.get("rounding_mode", "up")  # billing convention: round up
     currency = tset.get("currency", "")
-    hours_per_day = float(tset.get("target_hours_per_day", 8) or 8)
-    default_target = float(tset.get("target_percent", 100) or 100)
 
     # git_id → work-item title, for the "Top work items" chart.
     id2name = {}
@@ -375,7 +395,7 @@ async def reports_page():
                 "color": (r["color"] or None),
             }
 
-    def _effective_target_pct(sel):
+    def _effective_target_pct(sel, default_target):
         # Sum of the selected customers' expected % (empty selection = all
         # customers); falls back to the global default when nothing is set.
         targets = sel if sel else list(cust_meta.keys())
@@ -415,7 +435,7 @@ async def reports_page():
         "range": ("", ""),
         "tiles": {"hours": 0.0, "amounts": [], "entries": 0, "days": 0},
         "deltas": {"hours": None, "amount": None, "entries": None},
-        "target": {"hours": 0.0, "pct": 0.0},
+        "target": _target_figures(0.0, 0.0),
         "by_project": ([], []),
         "by_project_colors": [],
         "by_customer": ([], []),
@@ -474,7 +494,7 @@ async def reports_page():
         if not (start and end):
             state["tiles"] = {"hours": 0.0, "amounts": [], "entries": 0, "days": 0}
             state["deltas"] = {"hours": None, "amount": None, "entries": None}
-            state["target"] = {"hours": 0.0, "pct": 0.0}
+            state["target"] = _target_figures(0.0, 0.0)
             state["by_project"] = state["by_customer"] = state["over_time"] = ([], [])
             state["by_project_colors"] = []
             state["by_customer_colors"] = []
@@ -519,12 +539,12 @@ async def reports_page():
 
         # Utilisation target: 100% = hours_per_day × workdays; the % comes from
         # the customer's expected work % (summed across customers for "All").
-        eff_target_pct = _effective_target_pct(sel)
-        target_h = hours_per_day * _count_workdays(start, end) * (eff_target_pct / 100.0)
-        state["target"] = {
-            "hours": target_h,
-            "pct": (raw_h / target_h * 100.0) if target_h else 0.0,
-        }
+        # A setting of 0 stays 0: no target.
+        targets = time_settings.read(core.config_loader)
+        eff_target_pct = _effective_target_pct(sel, targets.target_percent)
+        target_h = (targets.target_hours_per_day * _count_workdays(start, end)
+                    * (eff_target_pct / 100.0))
+        state["target"] = _target_figures(raw_h, target_h)
 
         proj = await QE.function_db("report_hours_by_project", start, end, sel)
         if not proj.empty:
@@ -616,7 +636,7 @@ async def reports_page():
                 _stat_tile("Amount", amount, "", d["amount"])
                 _stat_tile("Entries", f"{t['entries']:,}", "", d["entries"])
                 _stat_tile("Active days", f"{t['days']:,}")
-                _stat_tile(f"of target ({tg['hours']:.0f} h)", f"{tg['pct']:.0f}%")
+                _stat_tile(f"of target ({tg['hours']:.0f} h)", _target_pct_text(tg["pct"]))
 
             _chart_card(
                 "Hours over time", _area_option(dts, dvs, accent=acc),

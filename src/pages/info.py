@@ -11,6 +11,29 @@ from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
 from pathlib import Path
 
+DOCS_DIR = Path(__file__).resolve().parents[2] / "docs"
+
+# ui.markdown's own extras, plus header ids, so the Guide's "#…" links (written
+# for GitHub) land on their heading. markdown2's id is GitHub's (lower case,
+# punctuation dropped, spaces as hyphens), except that it makes one hyphen of a
+# run of them ("Board & Hierarchy": board-hierarchy, GitHub board--hierarchy),
+# drops accents (å → a) and numbers a repeated heading from -2 (GitHub: -1).
+# tests/test_info_docs.py fails a link to a heading where the two differ.
+MARKDOWN_EXTRAS = ["fenced-code-blocks", "tables", "header-ids"]
+
+
+def doc_file(key: str, section: dict) -> str:
+    """The docs/ file a tab of config_ui.yml's `info_page` shows."""
+    return section.get("meta", {}).get("file", f"{key}.md")
+
+
+def read_doc(markdown_file: str) -> str:
+    """docs/<markdown_file>'s text, or why it could not be read."""
+    try:
+        return (DOCS_DIR / markdown_file).read_text(encoding="utf-8")
+    except Exception as e:
+        return f"Error loading content: {e}"
+
 
 async def info_page(tab: str = None):
     """Documentation page - renders the docs/ markdown files as tabs; `tab`
@@ -57,13 +80,7 @@ async def info_page(tab: str = None):
         with ui.card().props("flat").classes("w-full h-full rounded-md overflow-hidden"):
             with ui.scroll_area().classes("w-full h-full"):
                 with ui.column().classes("w-full p-4"):
-                    try:
-                        content = (
-                            Path(__file__).parent.parent.parent / "docs" / markdown_file
-                        ).read_text(encoding="utf-8")
-                    except Exception as e:
-                        content = f"Error loading content: {e}"
-                    ui.markdown(content=content)
+                    ui.markdown(content=read_doc(markdown_file), extras=MARKDOWN_EXTRAS)
 
     with (
         ui.tab_panels(main_tabs, value=start_tab)
@@ -74,7 +91,5 @@ async def info_page(tab: str = None):
         )
     ):
         for page_dict, page_section in info_page_config.items():
-            p_data = page_section.get("meta", {})
-            filename = p_data.get("file", f"{page_dict}.md")
             with ui.tab_panel(page_dict).classes("p-0 h-full"):
-                render_info_text(filename)
+                render_info_text(doc_file(page_dict, page_section))

@@ -8,6 +8,7 @@ This is the main file doing the following work:
 4. Clear separation: skeleton → populate → notify pattern
 """
 
+import logging
 import os
 import secrets
 import tempfile
@@ -18,8 +19,8 @@ from dotenv import load_dotenv
 
 # Import only what we need for startup
 from src.auth import auth_config
-from src.core import get_config_loader
-from src.pg_connection import ConfigError, database_url, describe_database
+from src.core import events, get_config_loader
+from src.pg_connection import LOCAL_USER, ConfigError, database_url, describe_database
 from src.pages import root_page  # noqa: F401 — importing registers all @ui.page routes
 
 
@@ -104,6 +105,26 @@ def _describe_sign_in() -> str:
     return "none (single user)"
 
 
+def start_server_log(debug: bool) -> None:
+    """The server's log from startup (spec next-ui-build-5 D8, tickets 22 and 23).
+
+    In both modes the root logger prints on the console from here on, at the
+    level a NiceGUI tab sets: a module's or a library's lines (the update
+    check's, src.api.deps' "Unknown time zone") and a user logger's warnings
+    reach the console (`docker logs`) before a tab opens. A user logger's
+    buffer handler stops Python's last-resort printing, so without this its
+    warnings would reach no console until the first tab. In single-user mode
+    the root logger also feeds user 1's buffer, so those lines are kept when
+    only /next is used; with several users it feeds no one's buffer. A tab
+    adds neither handler again (AppCore._attach_root_logger_handler).
+    """
+    level = events.log_level(debug)
+    events.attach_console_log(level)
+    if not auth_config().multi_user:
+        events.attach_root_log(LOCAL_USER)
+    logging.getLogger().setLevel(level)
+
+
 def _get_storage_secret() -> str:
     """Return a per-installation random storage secret, generated on first run.
 
@@ -148,6 +169,8 @@ def main():
 
     # Initialize app (loads .env, so the switch is read after it)
     initialize_app()
+    # Before anything serves: the root logger's lines from the start.
+    start_server_log(get_config_loader().load_all()["settings"].debug_mode)
     from nicegui import app
 
     install_routes(app)

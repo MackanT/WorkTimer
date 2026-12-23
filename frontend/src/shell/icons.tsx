@@ -45,6 +45,16 @@ const PATHS = {
   export: "M12 15V4M7 9l5-5l5 5M5 14v6h14v-6",
   sheet: "M5 4h14v16H5zM5 9h14M5 14h14M10 4v16",
   pdf: "M6 3h9l4 4v14H6zM15 3v4h4M9 13h6M9 17h4",
+  // Spec next-ui-build-5, ticket 13: the mockup's paths for the Settings
+  // list's Trackers (two arrows round) and Data (a database), the links that
+  // load the old Settings (an arrow out of a box), and the Log's Pause,
+  // Resume and search field.
+  sync: "M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5M5 3v4h4M19 21v-4h-4",
+  data: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3s-3.6 3-8 3s-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+  pause: "M8 5v14M16 5v14",
+  play: "M7 5l12 7l-12 7z",
+  search: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-4-4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

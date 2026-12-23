@@ -31,8 +31,6 @@ from ..ui.elements import (
     entity_card_content,
 )
 
-from ..ui.keyboard_handlers import setup_debug_keyboard_handlers
-
 # ============================================================================
 # Constants
 # ============================================================================
@@ -227,7 +225,6 @@ async def time_tracking_page():
     """
 
     core = await AppCore.get_or_initialize()
-    setup_debug_keyboard_handlers(core)
 
     # Per-customer indicator colours (a dot next to each customer card's name).
     cust_colors: dict = {}

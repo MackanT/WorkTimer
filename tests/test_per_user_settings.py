@@ -82,6 +82,36 @@ def test_settings_writes_into_the_users_folder(data, config):
     assert settings._template_path(Core, "devops_tags.yml") == config / "devops_tags.yml.template"
 
 
+def test_the_accent_is_per_user_and_travels_with_the_zip_import(data, config, tmp_path, capsys):
+    """appearance.yml (the new front end's accent, next-ui-build-5 D2) is one
+    of the files Settings writes: the user's own, and the zip import places
+    it in their folder as it does the others."""
+    import zipfile
+
+    from src import appearance, import_bundle
+
+    assert "appearance.yml" in ConfigLoader.USER_FILES
+    ada = ConfigLoader(str(config), user_key=2)
+    assert ada.user_path("appearance.yml") == data / "users" / "2" / "config" / "appearance.yml"
+    bundle_zip = tmp_path / "wt.zip"
+    with zipfile.ZipFile(bundle_zip, "w") as zf:
+        zf.writestr("data/worktimer.db", b"SQLite format 3\x00the-rest")
+        zf.writestr("config/appearance.yml", b"accent: violet\n")
+
+    with import_bundle.opened(bundle_zip) as bundle:
+        assert bundle.settings == {"appearance.yml": b"accent: violet\n"}
+        names = import_bundle.place_settings(bundle.settings, ada.user_folder)
+    # Settings → Import reloads each file it placed; this one is read when used.
+    capsys.readouterr()
+    for name in names:
+        ada.reload_config(name)
+
+    assert names == ["appearance.yml"]
+    assert appearance.read_accent(ada) == "violet"
+    assert appearance.read_accent(ConfigLoader(str(config), user_key=3)) == "amber"
+    assert "WARNING" not in capsys.readouterr().out
+
+
 def test_tracker_defaults_are_per_user(data, config):
     ada, bob = ConfigLoader(str(config), user_key=2), ConfigLoader(str(config), user_key=3)
 

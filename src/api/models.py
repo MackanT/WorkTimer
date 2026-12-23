@@ -18,6 +18,8 @@ from pydantic import (
     field_validator,
 )
 
+from ..appearance import Accent
+
 
 class ApiError(BaseModel):
     """An error answer, FastAPI's shape: {"detail": "..."}."""
@@ -34,13 +36,20 @@ class Me(BaseModel):
     long_timer_hours: float = Field(
         description="A timer running longer turns red and warns once; 0 = off")
     version: str = Field(description="WorkTimer's version (pyproject's project.version)")
+    accent: Accent = Field(
+        description="The user's accent colour, by key (spec next-ui-build-5 D6): the app's "
+                    "theme; amber unless they picked another")
 
 
 class UpdateInfo(BaseModel):
     """The owner's update badge (GET /api/update). Everyone else, and the owner
-    while nothing newer is on main, gets {"available": false} alone."""
+    while nothing newer is on main, gets {"available": false} alone; the owner
+    gets {"available": false, "checked": false} when the check failed."""
 
     available: bool = Field(description="A newer version is on main: the badge shows")
+    checked: bool | None = Field(
+        None, description="False when the check could not tell (GitHub unreachable, its answer "
+                          "unreadable): the owner's update status is unknown. Left out otherwise")
     latest: str | None = Field(None, description="The newer version on main")
     current: str | None = Field(None, description="The version running here")
     whats_new: str | None = Field(
@@ -283,6 +292,71 @@ class TrackerOptions(BaseModel):
     default_id: int | None = Field(
         description="The project's default work item, listed or not: the dialog's "
                     "\"Store to tracker\" starts on when there is one")
+
+
+# ── The tracker sync (GET/POST /api/tracker/sync, spec next-ui-build-5 D7) ──
+
+SyncState = Literal["none", "connecting", "ready"]
+"""Where the user's trackers are: no customer uses one, the engine is
+connecting (or waits out its pause after a connect that failed), or ready."""
+
+
+class SyncResult(BaseModel):
+    """How the user's last Sync now or Full sync ended, since the server
+    started."""
+
+    id: int = Field(
+        description="Which of the user's syncs it was: one above the one before it, since the "
+                    "server started (the start's result_id). Tells two results apart that "
+                    "ended in the same second")
+    full: bool = Field(description="A Full sync; false: Sync now")
+    ok: bool = Field(
+        description="It finished; false when it ended without a status (no connection) or "
+                    "with an error")
+    message: str = Field(
+        description="What to show: that it is done, \"The sync did not finish: see the Log\", "
+                    "or the error's text")
+    finished_at: AwareDatetime = Field(description="When it ended, in the user's zone")
+
+
+class SyncStatus(BaseModel):
+    """The sync card of Settings → Trackers (GET /api/tracker/sync; a sync
+    started answers it with its result's id, SyncStarted)."""
+
+    state: SyncState = Field(
+        description="none: no customer of the user's uses a tracker; connecting: the "
+                    "trackers are connecting, or wait out a minute's pause after a connect "
+                    "that failed (asking starts them); ready: they can be synced")
+    running: bool = Field(
+        description="A sync is under way, whoever started it: the first one after "
+                    "connecting, the hourly and nightly ones, or Sync now. Poll every 2 s "
+                    "meanwhile")
+    last_sync: AwareDatetime | None = Field(
+        description="When the last sync (incremental) ended, in the user's zone; null for none "
+                    "since the trackers connected")
+    last_full_sync: AwareDatetime | None = Field(
+        description="When the last full sync ended, in the user's zone; null for none since "
+                    "the trackers connected")
+    last_result: SyncResult | None = Field(
+        description="How the user's last Sync now or Full sync ended, since the server "
+                    "started; null for none")
+
+
+class SyncStarted(SyncStatus):
+    """The answer of a sync started (POST /api/tracker/sync): the status,
+    and the id the sync's result gets."""
+
+    result_id: int = Field(
+        description="The id of this sync's result: last_result.id once it has ended. A "
+                    "last_result with another id is not this sync's")
+
+
+class StartSync(BaseModel):
+    """Start a sync (POST /api/tracker/sync): it runs in the background."""
+
+    full: bool = Field(
+        description="Fetch every work item again (Full sync); false: the latest changes only "
+                    "(Sync now)")
 
 
 # ── Projects (GET /api/projects, POST /api/projects, PUT /api/projects/{id}) ─
@@ -1234,3 +1308,116 @@ class ExportFile(BaseModel):
     month: ExportMonth = Field(description="The month, YYYY-MM, on the user's calendar")
     project_ids: list[ProjectKey] = Field(
         description="The ticked projects' keys; 422 \"Tick at least one project\" when empty")
+
+
+# ── General settings (/api/settings, spec next-ui-build-5 D1–D3, D5, D6) ────
+
+MAX_TARGET_HOURS_PER_DAY = 24
+"""The most hours a day's target can be (the mockup's bounds)."""
+
+MAX_TARGET_PERCENT = 1000
+"""The largest target %, of a full workday's hours."""
+
+MAX_LONG_TIMER_HOURS = 24
+"""The longest a timer may run before it warns."""
+
+
+class GeneralSettings(BaseModel):
+    """Settings → General: the user's time zone, time settings and accent
+    (GET /api/settings/general, and every write's answer)."""
+
+    timezone: str = Field(description="The user's IANA time zone: calendar time is theirs")
+    timezones: list[str] = Field(
+        description="The zones the user can pick, in the data layer's order")
+    target_hours_per_day: float = Field(
+        description="The hours of a full workday's target; 0 = no target")
+    target_percent: float = Field(
+        description="The target's percent of those hours when no customer has an expected "
+                    "work %; 0 = no target")
+    long_timer_hours: float = Field(
+        description="A timer running longer turns red and warns once; 0 = off")
+    accent: Accent = Field(description="The user's accent colour, by key: amber by default")
+
+
+class SaveTimezone(BaseModel):
+    """The user's time zone (PUT /api/settings/timezone): one of
+    GeneralSettings.timezones, else 422 "Unknown time zone"."""
+
+    timezone: str = Field(description="An IANA name, such as Europe/Stockholm")
+
+
+class SaveTimeSettings(BaseModel):
+    """The user's time settings (PUT /api/settings/time), all three: saved into
+    their time_settings.yml, its other keys (the rounding, the currency) kept."""
+
+    target_hours_per_day: float = Field(
+        ge=0, le=MAX_TARGET_HOURS_PER_DAY,
+        description="The hours of a full workday's target, 0 to 24; 0 = no target")
+    target_percent: float = Field(
+        ge=0, le=MAX_TARGET_PERCENT,
+        description="The target's percent of those hours when no customer has an expected "
+                    "work %, 0 to 1000; 0 = no target")
+    long_timer_hours: float = Field(
+        ge=0, le=MAX_LONG_TIMER_HOURS,
+        description="A timer running longer turns red and warns once, 0 to 24; 0 = off")
+
+
+class SaveAccent(BaseModel):
+    """The user's accent colour (PUT /api/settings/accent)."""
+
+    accent: Accent = Field(description="One of the seven accents, by key")
+
+
+# ── The log (GET /api/log, spec next-ui-build-5 D8) ─────────────────────────
+
+
+class LogLine(BaseModel):
+    """One of the user's log lines."""
+
+    seq: int = Field(description="The line's number: rises across the server, never repeats "
+                                 "while it runs")
+    time: AwareDatetime = Field(description="When it was logged, in the user's zone")
+    level: str = Field(description="The logging level's name: DEBUG, INFO, WARNING, ERROR or "
+                                   "CRITICAL")
+    source: str = Field(description="Where it comes from: the logger's name, such as AppCore, "
+                                    "DevOps or Database")
+    message: str
+
+
+class LogLines(BaseModel):
+    """The user's log lines after a seq (GET /api/log)."""
+
+    lines: list[LogLine] = Field(description="The lines after `after`, oldest first")
+    last: int = Field(
+        description="The newest seq the server keeps for the user; 0 for none. Below the "
+                    "`after` asked with, the server restarted: ask again from 0")
+    boot: str = Field(
+        description="An id the server drew when it started: the same in every answer while "
+                    "it runs, another after a restart. Not the last answer's: the server "
+                    "restarted, ask again from 0")
+
+
+# ── Help (GET /api/help/docs, /docs/{key} and /about; next-ui-build-5 D9) ───
+
+
+class HelpDoc(BaseModel):
+    """One of the docs Settings → Help lists (config_ui.yml's info_page)."""
+
+    key: str = Field(description="The doc's key, as in /api/help/docs/{key}: info is the Guide")
+    label: str = Field(description="Its name in the list")
+
+
+class HelpDocText(HelpDoc):
+    """A doc and its text (GET /api/help/docs/{key})."""
+
+    markdown: str = Field(description="The doc's Markdown, from docs/ as written")
+
+
+class About(BaseModel):
+    """Settings → Help's About (GET /api/help/about)."""
+
+    version: str = Field(description="WorkTimer's version (pyproject's project.version)")
+    bug_url: str = Field(description="GitHub's new-issue page for a bug, prefilled with the "
+                                     "version")
+    feature_url: str = Field(description="GitHub's new-issue page for a feature request, "
+                                         "prefilled with the version")

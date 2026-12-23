@@ -17,7 +17,8 @@
  *   MAX_STACKED_COLUMNS columns the chart is one area in one colour.
  * - Cumulative vs target: each customer's hours so far on each day with
  *   time, and the pace line: the target counted from the range's start to
- *   that day, rising on each workday (D4).
+ *   that day, rising on each workday (D4). A report without a target has no
+ *   pace line (next-ui-build-5 D4).
  * - The bar charts (D7): Hours by project, the top 12 projects of the
  *   breakdown; Hours by customer, its top 12 customers; Top work items, the
  *   top 10 of `work_items`. Each bar is in its customer's colour, and with
@@ -33,7 +34,7 @@
 import type { components } from "../../api/schema";
 import { AMBER, slate } from "../../theme";
 import type { IsoDay } from "../../time/format";
-import { dayNumber, formatNumber, isoWeek, weekday } from "../format";
+import { dayNumber, formatNumber, hasTarget, isoWeek, weekday } from "../format";
 
 type Report = components["schemas"]["Report"];
 
@@ -384,23 +385,38 @@ export interface CumulativePoint {
   /** Hours so far per group, in the groups' order. */
   hours: number[];
   total: number;
-  /** The pace line: the target from the range's start to this day (D4). */
-  target: number;
+}
+
+/** Cumulative vs target's dashed pace line (D4). */
+export interface PaceLine {
+  /** The target from the range's start to each point's day, in the points' order. */
+  values: number[];
+  /** Its label at the right: "Target 120 h", the Of target tile's. */
+  label: string;
 }
 
 export interface CumulativeSeries {
   groups: SeriesGroup[];
   points: CumulativePoint[];
-  /** The pace line's label at the right: "Target 120 h", the Of target tile's. */
-  targetLabel: string;
-  /** "Dashed: the target, rising each workday (8 h × 100 %)". */
+  /**
+   * The pace line, or null without a target: a report whose `target.hours`
+   * is 0 (next-ui-build-5 D4). A real target draws it even where it is 0 on
+   * every day shown, as when the days with time all come before the range's
+   * first workday.
+   */
+  pace: PaceLine | null;
+  /**
+   * What the card says beside its title, and the chart's name for a screen
+   * reader: "Dashed: the target, rising each workday (8 h × 100 %)". Empty
+   * without a target: no dashed line is drawn then.
+   */
   subtitle: string;
 }
 
 /**
  * Cumulative vs target: on each day with time, each customer's hours so far
- * and the target by then, hours per day × the workdays from the range's
- * start to that day × the percent (D4).
+ * and, with a target, the target by then: hours per day × the workdays from
+ * the range's start to that day × the percent (D4).
  */
 export function cumulative(report: Report): CumulativeSeries {
   const groups = customerGroups(report);
@@ -408,6 +424,7 @@ export function cumulative(report: Report): CumulativeSeries {
   const { hours_per_day: perDay, percent } = report.target;
   const sums = new Array<number>(groups.length).fill(0);
   const points: CumulativePoint[] = [];
+  const targets: number[] = [];
   let workdays = 0;
   for (const day of report.days) {
     if (day.workday) workdays += 1;
@@ -420,13 +437,14 @@ export function cumulative(report: Report): CumulativeSeries {
       title: dayTitle(day.date),
       hours: [...sums],
       total: sums.reduce((sum, value) => sum + value, 0),
-      target: (perDay * workdays * percent) / 100,
     });
+    targets.push((perDay * workdays * percent) / 100);
   }
+  if (!hasTarget(report.target.hours)) return { groups, points, pace: null, subtitle: "" };
   return {
     groups,
     points,
-    targetLabel: `Target ${formatNumber(report.target.hours, 0)} h`,
+    pace: { values: targets, label: `Target ${formatNumber(report.target.hours, 0)} h` },
     subtitle: `Dashed: the target, rising each workday (${plainNumber(perDay)} h × ${plainNumber(
       percent,
     )} %)`,

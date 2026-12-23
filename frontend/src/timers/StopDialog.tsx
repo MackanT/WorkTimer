@@ -52,7 +52,6 @@ import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
-import { AMBER } from "../theme";
 import { endInstantOf, wallClockAt, type WallClock } from "../time/clock";
 import { TrackerSection } from "./TrackerSection";
 import { elapsedSince, TIMERS_KEY, useNow, useRequestId, type RunningTimer } from "./useTimers";
@@ -85,9 +84,9 @@ const useStyles = makeStyles({
   headerButtons: { display: "flex", gap: "2px" },
   toggle: { color: tokens.colorNeutralForeground2 },
   toggleOn: {
-    color: AMBER,
-    ":hover": { color: AMBER },
-    ":hover:active": { color: AMBER },
+    color: tokens.colorBrandForeground1,
+    ":hover": { color: tokens.colorBrandForeground1 },
+    ":hover:active": { color: tokens.colorBrandForeground1 },
   },
   stopLine: {
     display: "flex",

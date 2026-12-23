@@ -21,7 +21,6 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import { AMBER } from "../theme";
 import { Icon } from "./icons";
 
 /** The server checks GitHub once a day: asking again within the hour is enough. */
@@ -33,21 +32,21 @@ const useStyles = makeStyles({
     width: "100%",
     minWidth: 0,
     justifyContent: "flex-start",
-    color: AMBER,
+    color: tokens.colorBrandForeground1,
     border: `${tokens.strokeWidthThin} solid ${tokens.colorBrandBackgroundPressed}`,
-    ":hover": { color: AMBER },
-    ":hover:active": { color: AMBER },
+    ":hover": { color: tokens.colorBrandForeground1 },
+    ":hover:active": { color: tokens.colorBrandForeground1 },
   },
-  // Collapsed: the icon, with an amber dot at its top right.
+  // Collapsed: the icon, with a dot in the accent at its top right.
   iconWrap: { position: "relative", display: "inline-flex" },
   iconOnly: {
     width: "44px",
     minWidth: "44px",
     maxWidth: "44px",
     height: "40px",
-    color: AMBER,
-    ":hover": { color: AMBER },
-    ":hover:active": { color: AMBER },
+    color: tokens.colorBrandForeground1,
+    ":hover": { color: tokens.colorBrandForeground1 },
+    ":hover:active": { color: tokens.colorBrandForeground1 },
   },
   dot: {
     position: "absolute",
@@ -56,7 +55,7 @@ const useStyles = makeStyles({
     width: "7px",
     height: "7px",
     borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: AMBER,
+    backgroundColor: tokens.colorBrandBackground,
     pointerEvents: "none",
   },
   surface: { maxWidth: "min(720px, 92vw)" },

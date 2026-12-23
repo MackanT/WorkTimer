@@ -281,7 +281,10 @@ const useStyles = makeStyles({
   },
   first: { paddingLeft: "12px" },
   last: { width: "30px", paddingLeft: 0, paddingRight: "4px" },
-  marked: { backgroundColor: "rgba(251, 191, 36, 0.10)" },
+  // A NEW or CHANGED row: the accent, see-through.
+  marked: {
+    backgroundColor: `color-mix(in srgb, ${tokens.colorBrandBackground} 10%, transparent)`,
+  },
   from: {
     display: "flex",
     alignItems: "center",
@@ -291,7 +294,7 @@ const useStyles = makeStyles({
   badge: {
     padding: "0 6px",
     borderRadius: "8px",
-    backgroundColor: AMBER,
+    backgroundColor: tokens.colorBrandBackground,
     color: slate[900],
     fontSize: "11px",
     lineHeight: "16px",
@@ -332,6 +335,7 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase300,
     color: slate[300],
   },
+  // What a save re-prices: a status colour, amber whatever the accent (D6).
   repricing: { color: AMBER },
   failed: { color: tokens.colorPaletteRedForeground1 },
   rows: {
@@ -342,6 +346,7 @@ const useStyles = makeStyles({
   },
   rowLabel: { color: tokens.colorNeutralForeground3 },
   rowValue: { margin: 0, fontVariantNumeric: "tabular-nums" },
+  // The note about invoiced time: a status colour, amber whatever the accent (D6).
   note: {
     marginTop: "10px",
     color: AMBER,

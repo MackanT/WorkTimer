@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
@@ -8,7 +8,15 @@ import type { components } from "../api/schema";
 import { findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import { NO_TRACKERS } from "./TrackerFields";
-import { ADD_TRACKER, LIST_INTRO, LIST_SUB, LIST_TITLE, NO_EXPIRY, TrackersList } from "./TrackersList";
+import {
+  ADD_TRACKER,
+  LIST_INTRO,
+  LIST_SUB,
+  LIST_TITLE,
+  NO_EXPIRY,
+  TrackerRows,
+  TrackersList,
+} from "./TrackersList";
 
 type Tracker = components["schemas"]["Tracker"];
 
@@ -74,7 +82,8 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function mockApi(trackers: Tracker[] = TRACKERS) {
+/** The API: the user in ZONE and `trackers`, unless `answers.trackers` answers in their place. */
+function mockApi(trackers: Tracker[] = TRACKERS, answers: { trackers?: () => Response } = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input) => {
@@ -82,12 +91,34 @@ function mockApi(trackers: Tracker[] = TRACKERS) {
       if (path === "/api/me") {
         return json({ is_owner: true, long_timer_hours: 0, timezone: ZONE, user_key: 1 });
       }
-      if (path === "/api/trackers") return json({ trackers });
+      if (path === "/api/trackers") return answers.trackers?.() ?? json({ trackers });
       return json({ detail: "Not found" }, 404);
     }),
   );
 }
 
+/** What the tests reach in either place the rows are shown. */
+interface Shown {
+  /** The drawer, or the element the rows are drawn in. */
+  root: HTMLElement;
+  onOpen: ReturnType<typeof vi.fn<(tracker: Tracker) => void>>;
+  /** A tracker's row, once the list is in. */
+  row: (name: string) => Promise<HTMLElement>;
+  /** A row's expiry line. */
+  expiry: (row: HTMLElement) => HTMLElement;
+}
+
+function shown(root: HTMLElement, onOpen: Shown["onOpen"]): Shown {
+  const q = within(root);
+  return {
+    root,
+    onOpen,
+    row: (name) => q.findByRole("button", { name, hidden: true }),
+    expiry: (row) => row.querySelector("[data-level]") as HTMLElement,
+  };
+}
+
+/** The drawer (Manage trackers): the rows, under its intro, with its footer. */
 async function renderList(options: { onBack?: () => void; closeAsks?: boolean } = {}) {
   const onClose = vi.fn();
   const onOpen = vi.fn<(tracker: Tracker) => void>();
@@ -109,27 +140,42 @@ async function renderList(options: { onBack?: () => void; closeAsks?: boolean } 
   const drawer = await findOverlay(LIST_TITLE);
   const q = within(drawer);
   return {
+    ...shown(drawer, onOpen),
     drawer,
     onClose,
-    onOpen,
     onAdd,
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
-    /** A tracker's row, once the list is in. */
-    row: (name: string) => q.findByRole("button", { name, hidden: true }),
-    /** A row's expiry line. */
-    expiry: (row: HTMLElement) => row.querySelector("[data-level]") as HTMLElement,
   };
 }
 
-describe("the Trackers list", () => {
-  it("says what a tracker is, and lists each tracker with its type, address and customers", async () => {
-    mockApi();
-    const list = await renderList();
+/** The rows on their own, as Settings › Trackers shows them in its card. */
+async function renderRows(): Promise<Shown> {
+  const onOpen = vi.fn<(tracker: Tracker) => void>();
+  render(
+    <FluentProvider theme={theme}>
+      <QueryClientProvider client={createQueryClient()}>
+        <div data-testid="card">
+          <TrackerRows onOpen={onOpen} />
+        </div>
+      </QueryClientProvider>
+    </FluentProvider>,
+  );
+  return shown(screen.getByTestId("card"), onOpen);
+}
 
-    expect(list.drawer).toHaveTextContent(LIST_SUB);
-    expect(list.drawer).toHaveTextContent(LIST_INTRO);
+/** The rows' tests run in both places: one component draws them. */
+const PLACES: [string, () => Promise<Shown>][] = [
+  ["in the drawer", () => renderList()],
+  ["on their own (Settings › Trackers)", renderRows],
+];
+
+describe.each(PLACES)("the Trackers rows %s", (_, place) => {
+  it("list each tracker with its type, address and customers", async () => {
+    mockApi();
+    const list = await place();
+
     const rows = within(
-      await within(list.drawer).findByRole("list", { name: LIST_TITLE, hidden: true }),
+      await within(list.root).findByRole("list", { name: LIST_TITLE, hidden: true }),
     ).getAllByRole("listitem", { hidden: true });
     expect(rows.map((row) => within(row).getByRole("button", { hidden: true }))).toEqual([
       await list.row("Board"),
@@ -146,12 +192,11 @@ describe("the Trackers list", () => {
     expect(await list.row("Demo tracker")).toHaveAccessibleDescription(
       `Demo · 1 customer ${NO_EXPIRY}`,
     );
-    expect(list.drawer).toHaveTextContent("3 trackers");
   });
 
-  it("says when each token expires, amber within 30 days and red within 7", async () => {
+  it("say when each token expires, amber within 30 days and red within 7", async () => {
     mockApi();
-    const list = await renderList();
+    const list = await place();
 
     const board = list.expiry(await list.row("Board"));
     await waitFor(() =>
@@ -178,21 +223,50 @@ describe("the Trackers list", () => {
     [31, "ok", (day: string) => `Token expires ${day}`],
   ])("a token %i days from today is %s, as NiceGUI's levels", async (days, level, text) => {
     mockApi([tracker("Board", days)]);
-    const list = await renderList();
+    const list = await place();
 
     const line = list.expiry(await list.row("Board"));
     await waitFor(() => expect(line).toHaveAttribute("data-level", level));
     expect(line).toHaveTextContent(text(dayText(addDays(NOW, days))));
   });
 
-  it("opens a row's tracker form", async () => {
+  it("open a row's tracker form", async () => {
     const user = userEvent.setup();
     mockApi();
-    const list = await renderList();
+    const list = await place();
 
     await user.click(await list.row("Jira"));
 
     expect(list.onOpen).toHaveBeenCalledExactlyOnceWith(TRACKERS[2]);
+  });
+
+  it("say so when there are no trackers", async () => {
+    mockApi([]);
+    const list = await place();
+
+    await waitFor(() => expect(list.root).toHaveTextContent(NO_TRACKERS));
+    expect(within(list.root).queryByRole("list", { hidden: true })).toBeNull();
+  });
+
+  it("say what went wrong when the trackers could not be loaded", async () => {
+    // A refusal: not retried (a 5xx is, twice, before it shows).
+    mockApi(TRACKERS, { trackers: () => json({ detail: "Your trackers could not be read" }, 400) });
+    const list = await place();
+
+    await waitFor(() => expect(list.root).toHaveTextContent("Your trackers could not be read"));
+    expect(within(list.root).queryByRole("list", { hidden: true })).toBeNull();
+  });
+});
+
+describe("the Trackers drawer", () => {
+  it("says what a tracker is, and counts the trackers in its footer", async () => {
+    mockApi();
+    const list = await renderList();
+
+    expect(list.drawer).toHaveTextContent(LIST_SUB);
+    expect(list.drawer).toHaveTextContent(LIST_INTRO);
+    await list.row("Board");
+    expect(list.drawer).toHaveTextContent("3 trackers");
   });
 
   it("opens an empty tracker form with Add tracker", async () => {
@@ -205,12 +279,11 @@ describe("the Trackers list", () => {
     expect(list.onAdd).toHaveBeenCalledOnce();
   });
 
-  it("says so when there are no trackers", async () => {
+  it("counts no trackers, and Add tracker stays", async () => {
     mockApi([]);
     const list = await renderList();
 
     await waitFor(() => expect(list.drawer).toHaveTextContent(NO_TRACKERS));
-    expect(within(list.drawer).queryByRole("list", { hidden: true })).toBeNull();
     expect(list.drawer).toHaveTextContent("0 trackers");
     expect(list.button(ADD_TRACKER)).toBeEnabled();
   });

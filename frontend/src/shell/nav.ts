@@ -1,15 +1,16 @@
 /**
  * The shell's navigation (spec next-ui-build-1, decisions 7 and 21; decision
- * 44 of build 3): its entries and where each goes, and the two layout states
- * the shell keeps (the rail collapsed, the phone layout).
+ * 44 of build 3; decision 53): its entries and where each goes, and the two
+ * layout states the shell keeps (the rail collapsed, the phone layout).
  *
- * The entries are config/config_ui.yml's `navigation` without Data Input: its
- * keys, labels and order (tests/test_api_shell.py reads this file and
- * compares). Data Input stays in NiceGUI's own nav only: the new app covers
- * it on the Time Tracker. The Time Tracker and Reports have moved to the new
- * front end: their entries are client-side routes to /next/time and
- * /next/reports (spec next-ui-build-4 D10). Every other entry is today's
- * NiceGUI page, reached with a full page load.
+ * The entries are config/config_ui.yml's `navigation` without Data Input, Log
+ * and Documentation: its keys, labels and order (tests/test_api_shell.py reads
+ * this file and compares). Those three stay in NiceGUI's own nav only: the new
+ * app covers Data Input on the Time Tracker, and Log and Documentation inside
+ * Settings (spec next-ui-build-5 D10). The Time Tracker, Reports and Settings
+ * have moved to the new front end: their entries are client-side routes to
+ * /next/time, /next/reports (spec next-ui-build-4 D10) and /next/settings.
+ * Every other entry is today's NiceGUI page, reached with a full page load.
  */
 import { useCallback, useState, useSyncExternalStore } from "react";
 import type { IconName } from "./icons";
@@ -43,10 +44,14 @@ export const NAV: readonly NavItem[] = [
   { key: "reports", label: "Reports", icon: "reports", target: route("/reports") },
   { key: "query_editor", label: "Query Editor", icon: "code", target: page("/query_editor") },
   { key: "notepad", label: "Notepad", icon: "note", target: page("/notepad") },
-  { key: "log", label: "Log", icon: "terminal", target: page("/log") },
-  { key: "info", label: "Documentation", icon: "book", target: page("/info") },
-  { key: "settings", label: "Settings", icon: "tune", target: page("/settings") },
+  { key: "settings", label: "Settings", icon: "tune", target: route("/settings") },
 ];
+
+/**
+ * What an address under /next that leads nowhere shows: App.tsx's catch-all
+ * route, and Settings for a section it does not have.
+ */
+export const NOT_FOUND_TEXT = "This page does not exist.";
 
 // ── The rail collapsed, remembered per browser ──────────────────────────────
 

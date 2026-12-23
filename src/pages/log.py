@@ -12,7 +12,6 @@ from ..core.app import AppCore
 from ..core.events import get_recent_logs
 from ..helpers import UI_STYLES
 from ..ui.elements import toolbar, toolbar_group, page_card
-from ..ui.keyboard_handlers import setup_debug_keyboard_handlers
 
 
 async def log_page():
@@ -27,8 +26,6 @@ async def log_page():
 
     log_page_config = core.ui_config.get("log_page", {})
     log_colors = log_page_config.get('log', {}).get('log_colors', {})
-
-    setup_debug_keyboard_handlers(core)
 
     def render_toolbar() -> tuple[ui.select, ui.button, ui.button]:
         """Render control panel - stable across data refreshes."""

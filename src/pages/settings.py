@@ -20,7 +20,8 @@ import shutil
 import tempfile
 import yaml
 from nicegui import app, ui
-from ..config import long_timer_hours
+from .. import time_settings
+from ..config import DEFAULT_TAG_COLOR, tag_color
 from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
@@ -112,14 +113,18 @@ def _render_tracker_defaults_card(core) -> None:
     from ..trackers.registry import get_provider_class
 
     muted = UI_STYLES.get_layout_classes("muted_text")
+    read_error = None
     try:
         tdf = core.query_engine.db.get_tracker_types()
         trackers = (
             dict(zip(tdf["tracker_name"], tdf["itype"])) if not tdf.empty else {}
         )
         cust_map = core.query_engine.db.get_customer_tracker_names()
-    except Exception:
-        trackers, cust_map = {}, {}
+    except Exception as ex:
+        # Said as it is, never "No trackers configured" (spec next-ui-build-5
+        # D15 fix 6).
+        core.logger.error(f"Reading the trackers failed: {ex}")
+        trackers, cust_map, read_error = {}, {}, ex
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
         ui.label("Work-item form defaults").classes(
@@ -135,6 +140,10 @@ def _render_tracker_defaults_card(core) -> None:
             "feat/{{id}}-{{title}}."
         ).classes("text-xs " + muted + " mb-2")
 
+        if read_error is not None:
+            ui.label(f"Could not read your trackers: {read_error}").classes(
+                "text-xs text-negative")
+            return
         if not trackers:
             ui.label("No trackers configured yet.").classes("text-xs " + muted)
             return
@@ -478,9 +487,13 @@ def _render_time_settings_card(core) -> None:
     """Edit the global time/billing defaults (the config's time_settings block)
     and the long-timer limit (long_timer_hours, 6.4.0 D24).
 
-    Saved to config/time_settings.yml — a small override file merged over
-    config_ui.yml at load — so the commented main config is never rewritten."""
-    ts = dict(core.ui_config.get("time_settings") or {})
+    Saved through src/time_settings.py into the user's time_settings.yml — a
+    small override file merged over config_ui.yml at load, so the commented
+    main config is never rewritten — which reloads the user's settings: the
+    API, Reports and the long-timer check read the new values at once
+    (next-ui-build-5 D3). A target of 0 is shown and saved as 0: no target."""
+    ts = time_settings.block(core.config_loader)
+    current = time_settings.read(core.config_loader)
     muted = UI_STYLES.get_layout_classes("muted_text")
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
@@ -505,15 +518,15 @@ def _render_time_settings_card(core) -> None:
             # No currency field: each customer has its own currency.
             hours_in = ui.number(
                 label="Target hours/day", min=0, step=0.5,
-                value=float(ts.get("target_hours_per_day", 8) or 8),
+                value=current.target_hours_per_day,
             ).props("dense outlined").classes("w-36")
             pct_in = ui.number(
                 label="Target %", min=0, step=5,
-                value=float(ts.get("target_percent", 100) or 100),
+                value=current.target_percent,
             ).props("dense outlined").classes("w-32")
             long_in = ui.number(
                 label="Warn after (h)", min=0, step=0.5,
-                value=long_timer_hours(ts),
+                value=current.long_timer_hours,
             ).props("dense outlined").classes("w-36")
 
         def _save():
@@ -522,15 +535,19 @@ def _render_time_settings_card(core) -> None:
                 "rounding_mode": str(mode_in.value or "up"),
                 # The stored suffix (Reports' unit for an empty period) is kept.
                 "currency": str(ts.get("currency", "") or ""),
-                "target_hours_per_day": float(hours_in.value or 8),
-                "target_percent": float(pct_in.value or 100),
+                # Empty (None) = the default (8, 100); 0 = no target.
+                "target_hours_per_day": time_settings.value(
+                    {"target_hours_per_day": hours_in.value}, "target_hours_per_day"),
+                "target_percent": time_settings.value(
+                    {"target_percent": pct_in.value}, "target_percent"),
                 # Empty (None) = the default, 9; 0 = no warning.
-                "long_timer_hours": long_timer_hours({"long_timer_hours": long_in.value}),
+                "long_timer_hours": time_settings.value(
+                    {"long_timer_hours": long_in.value}, "long_timer_hours"),
             }
             try:
-                _save_yaml(_config_path(core, "time_settings.yml"), values)
-                # Live for this session too — Reports reads core.ui_config.
-                core.ui_config["time_settings"] = values
+                # Merged into the file, then the user's settings reloaded:
+                # every tab and the API read them through time_settings.read.
+                time_settings.save(core.config_loader, values)
                 ui.notify("Time & billing defaults saved", type="positive")
             except Exception as ex:
                 core.logger.error(f"Saving time settings failed: {ex}")
@@ -661,10 +678,14 @@ def _nearest_tailwind_token(hex_color: str) -> str:
     return best or hex_color
 
 
-def _fmt_time(dt) -> str:
+def _fmt_time(dt, zone) -> str:
+    """A tracker engine's sync stamp, "YYYY-MM-DD HH:MM:SS" on the clock of
+    `zone` (the user's, core.timezone), never the server's; "Never" for none.
+    `dt` is naive on the server's clock, as the engine keeps it (the API's
+    routes_tracker._in_zone reads it the same way)."""
     if dt is None:
         return "Never"
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+    return dt.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _config_path(core: AppCore, filename: str) -> Path:
@@ -807,21 +828,26 @@ def _render_description_templates_card(core) -> None:
         level_sel.on_value_change(_on_level)
 
         def _save():
-            drafts[sel["level"]] = editor.value
+            # Only the level shown (spec next-ui-build-5 D15 fix 8): a level
+            # only visited is not written, so its shipped template stays
+            # shipped. Another level's unsaved edit stays a draft.
+            lvl = sel["level"]
+            text = str(editor.value or "")
             try:
                 data = _load_yaml(override_path)
                 tpl = dict(data.get("templates") or {})
-                tpl.update({k: str(v or "") for k, v in drafts.items()})
+                tpl[lvl] = text
                 data["templates"] = tpl
                 _save_yaml(override_path, data)
                 live = _live_field()
                 if live:
                     live["templates"] = {**(live.get("templates") or {}), **tpl}
                 current.update(tpl)
+                drafts.pop(lvl, None)
                 # Future clients read the loader's config — remerge it.
                 core.config_loader.reload_config("config_ui.yml")
                 ui.notify(
-                    "Templates saved — applies to newly opened work-item dialogs",
+                    f"{lvl} template saved — applies to newly opened work-item dialogs",
                     type="positive",
                 )
             except Exception as ex:
@@ -1017,8 +1043,10 @@ async def _render_devops_contacts_tab(core: AppCore):
                     items = cdata.get(field_key, [])
                     with ui.row().classes("flex-wrap gap-2 mb-2"):
                         for item in items:
+                            # The shipped theme's chip shade, as a class: the
+                            # theme has no chip colour (it read bg-None).
                             with ui.element("div").classes(
-                                f"flex items-center bg-{core.theme.get('chip_bg')} "
+                                "flex items-center bg-slate-600 "
                                 "rounded-full px-3 py-1 gap-1"
                             ):
                                 ui.label(item).classes("text-sm text-white")
@@ -1224,6 +1252,10 @@ async def _render_devops_contacts_tab(core: AppCore):
 async def _render_devops_tags_tab(core: AppCore):
     path = _config_path(core, "devops_tags.yml")
     table_container = ui.element("div").classes("w-full")
+    # The name of the tag the dialog edits, as it was when the dialog opened
+    # (None: Add tag). Saving renames that tag, never adds a second one (spec
+    # next-ui-build-5 D15 fix 2).
+    editing: dict = {"name": None}
 
     # ── Add / Edit dialog ─────────────────────────────────────────────────────
     with ui.dialog() as tag_dlg, ui.card().classes("w-96"):
@@ -1249,7 +1281,7 @@ async def _render_devops_tags_tab(core: AppCore):
         custom_icon_in.set_visibility(False)
 
         color_in = (
-            ui.color_input(label="Colour", value="#b71c1c")
+            ui.color_input(label="Colour", value=DEFAULT_TAG_COLOR)
             .props("dense outlined")
             .classes("w-full mb-3")
         )
@@ -1286,20 +1318,32 @@ async def _render_devops_tags_tab(core: AppCore):
                 )
                 color = (color_in.value or "").strip()
                 d = _load_yaml(path)
-                tags = d.setdefault("devops_tags", [])
-                for t in tags:
-                    if t.get("name") == name:
-                        if icon:
-                            t["icon"] = icon
-                        if color:
-                            t["color"] = color
-                        break
+                tags = d.get("devops_tags") or []
+                d["devops_tags"] = tags
+
+                def _named(n):
+                    return next((t for t in tags if isinstance(t, dict) and t.get("name") == n),
+                                None)
+
+                original = editing["name"]
+                if original is not None and name != original and _named(name) is not None:
+                    ui.notify(f"A tag named '{name}' already exists.", type="warning")
+                    return
+                # Editing: the tag as it was named when the dialog opened (gone
+                # meanwhile: added anew). Adding: one of that name, if any.
+                tag = _named(original if original is not None else name)
+                if tag is not None:
+                    tag["name"] = name
+                    if icon:
+                        tag["icon"] = icon
+                    # An emptied colour keeps the tag's own, or the default
+                    # (spec next-ui-build-5 D15 fix 1).
+                    tag["color"] = tag_color(color or tag.get("color"))
                 else:
                     entry: dict = {"name": name}
                     if icon:
                         entry["icon"] = icon
-                    if color:
-                        entry["color"] = color
+                    entry["color"] = tag_color(color)
                     tags.append(entry)
                 _save_yaml(path, d)
                 core.config_loader.reload_config("devops_tags.yml")
@@ -1311,17 +1355,19 @@ async def _render_devops_tags_tab(core: AppCore):
 
     # ── dialog open helpers ───────────────────────────────────────────────────
     def _open_add():
+        editing["name"] = None
         dlg_title.set_text("Add Tag")
         name_in.value = ""
         icon_sel.value = _ICON_FIRST
         custom_icon_in.value = ""
         custom_icon_in.set_visibility(False)
-        color_in.value = "#b71c1c"
+        color_in.value = DEFAULT_TAG_COLOR
         icon_preview.set_name(_ICON_FIRST)
         icon_preview.update()
         tag_dlg.open()
 
     def _open_edit(tag: dict):
+        editing["name"] = tag.get("name", "")
         dlg_title.set_text(f"Edit tag — {tag.get('name', '')}")
         name_in.value = tag.get("name", "")
         raw_icon = tag.get("icon", "")
@@ -1336,7 +1382,7 @@ async def _render_devops_tags_tab(core: AppCore):
             custom_icon_in.set_visibility(True)
         icon_preview.set_name(raw_icon or "help_outline")
         icon_preview.update()
-        color_in.value = tag.get("color", "#b71c1c")
+        color_in.value = tag_color(tag.get("color"))
         tag_dlg.open()
 
     # ── table rebuild ─────────────────────────────────────────────────────────
@@ -1357,7 +1403,8 @@ async def _render_devops_tags_tab(core: AppCore):
                 {"name": "actions", "label": "",        "field": "actions", "align": "center"},
             ]
             rows = [
-                {"name": t.get("name", ""), "icon": t.get("icon", ""), "color": t.get("color", "")}
+                {"name": t.get("name", ""), "icon": t.get("icon", ""),
+                 "color": tag_color(t.get("color"))}  # as it loads
                 for t in tags
             ]
             with ui.table(columns=cols, rows=rows, row_key="name").classes("w-full") as tbl:
@@ -1458,10 +1505,11 @@ async def _render_palette(core: AppCore):
         ("info",     "Info"),
         ("warning",  "Warning"),
     ]
+    # No "Chip background" (spec next-ui-build-5 D15 fix 10): the theme never
+    # loaded a chip_bg (ThemeConfig has none), so its picker changed nothing.
     TOKEN_ONLY: list[tuple[str, str]] = [
         ("divider",  "Divider"),
         ("border",   "Border"),
-        ("chip_bg",  "Chip background"),
     ]
 
     # Async click handler (not a bare asyncio task): NiceGUI keeps the slot
@@ -1668,6 +1716,102 @@ def _render_editor_skin_card(core: AppCore) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Tracker sync card
+# ─────────────────────────────────────────────────────────────────────────────
+
+# How often the sync card looks at the user's tracker engine, so it follows it
+# from "Connecting…" to its buttons without a reload.
+SYNC_CARD_POLL_SECONDS = 2.0
+
+
+async def _render_sync_card(core: AppCore) -> None:
+    """The tracker sync controls (spec next-ui-build-5 D15 fix 6): the last
+    syncs, on the user's clock (core.timezone), with Incremental and Full
+    Sync once the user's tracker engine is ready, whichever tab or the API
+    started it; "Connecting to your trackers…" until then; "No tracker
+    configured …" when no customer of theirs has a tracker; the error when
+    the database read fails. It follows the engine every
+    SYNC_CARD_POLL_SECONDS without a reload: that look is in memory, and the
+    database is read again only when the engine's readiness changes."""
+    from ..services.services import CONNECTING, NONE, READY, TrackerSyncService
+
+    svc = TrackerSyncService(core)
+    muted = UI_STYLES.get_layout_classes("muted_text_xs")
+    shown: dict = {"state": None, "times": None}
+
+    def _times() -> str:
+        engine = svc.engine()
+        if engine is None:
+            return ""
+        return (f"incr: {_fmt_time(engine.last_incremental_sync, core.timezone)}  ·  "
+                f"full: {_fmt_time(engine.last_full_sync, core.timezone)}")
+
+    def _refresh_times():
+        try:
+            if shown["state"] == READY and shown["times"] is not None:
+                shown["times"].set_text(_times())
+        except Exception:
+            pass  # user navigated away while the sync was running
+
+    async def _run_incr():
+        await svc.refresh_incremental()
+        _refresh_times()
+
+    async def _run_full():
+        await svc.refresh_full()
+        _refresh_times()
+
+    with ui.card().props("flat bordered").classes("w-full rounded-lg p-4") as card:
+        ui.label("Synchronisation").classes(
+            f"text-sm font-semibold text-{core.theme.get('accent')}"
+        )
+        body = ui.column().classes("w-full gap-0 mt-1")
+
+    def _show(state: str, error: Exception | None = None):
+        shown["state"], shown["times"] = state, None
+        body.clear()
+        with body:
+            if state == READY:
+                with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                    shown["times"] = ui.label(_times()).classes(muted + " flex-1")
+                    ui.button("Incremental", icon="sync", on_click=_run_incr).props(
+                        "color=primary dense outline no-caps"
+                    )
+                    ui.button("Full Sync", icon="cloud_download", on_click=_run_full).props(
+                        "color=primary dense outline no-caps"
+                    )
+            elif state == CONNECTING:
+                ui.label("Connecting to your trackers…").classes(muted)
+            elif state == NONE:
+                ui.label(
+                    "No tracker configured — add a customer with a PAT token and "
+                    "org URL to enable syncing."
+                ).classes(muted)
+            else:
+                ui.label(f"Could not read your trackers: {error}").classes(
+                    "text-xs text-negative")
+
+    async def _read_state():
+        try:
+            state = await svc.state()
+        except Exception as ex:
+            core.logger.error(f"Reading the trackers failed: {ex}")
+            _show("error", ex)
+            return
+        _show(state)
+
+    async def _follow():
+        if (svc.engine() is not None) != (shown["state"] == READY):
+            await _read_state()
+        else:
+            _refresh_times()  # the hourly sync's too
+
+    await _read_state()
+    with card:  # beside the body it rebuilds
+        ui.timer(SYNC_CARD_POLL_SECONDS, _follow, immediate=False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Page entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1678,12 +1822,6 @@ async def settings_page(tab: str = None):
     `tab` (/settings?tab=data) opens one of them."""
     start_tab = tab if tab in ("devops", "tags", "theme", "data") else "devops"
     core = await AppCore.get_or_initialize()
-
-    from ..services.services import TrackerSyncService
-    _svc = TrackerSyncService(core)
-    # May be None when DevOps init was skipped (no PAT customers / no internet) —
-    # the page must still render, just without the sync controls.
-    _eng = core.tracker_engine
 
     with toolbar(core.theme):
         with toolbar_group(core.theme, divider_after=True):
@@ -1703,49 +1841,6 @@ async def settings_page(tab: str = None):
             ui.tab("theme", label="Theme", icon="color_lens")
             ui.tab("data", label="Data", icon="storage")
 
-    def _render_sync_card():
-        """DevOps sync controls — moved out of the toolbar into the section."""
-        with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
-            ui.label("Synchronisation").classes(
-                f"text-sm font-semibold text-{core.theme.get('accent')}"
-            )
-            if _eng is None:
-                ui.label(
-                    "No tracker configured — add a customer with a PAT token and "
-                    "org URL to enable syncing."
-                ).classes(UI_STYLES.get_layout_classes("muted_text_xs") + " mt-1")
-                return
-
-            with ui.row().classes("w-full items-center gap-3 no-wrap mt-1"):
-                _sync_lbl = ui.label(
-                    f"incr: {_fmt_time(_eng.last_incremental_sync)}  ·  "
-                    f"full: {_fmt_time(_eng.last_full_sync)}"
-                ).classes(UI_STYLES.get_layout_classes("muted_text_xs") + " flex-1")
-
-                def _refresh_sync_labels():
-                    try:
-                        _sync_lbl.set_text(
-                            f"incr: {_fmt_time(_eng.last_incremental_sync)}  ·  "
-                            f"full: {_fmt_time(_eng.last_full_sync)}"
-                        )
-                    except Exception:
-                        pass  # user navigated away while the sync was running
-
-                async def _run_incr():
-                    await _svc.refresh_incremental()
-                    _refresh_sync_labels()
-
-                async def _run_full():
-                    await _svc.refresh_full()
-                    _refresh_sync_labels()
-
-                ui.button("Incremental", icon="sync", on_click=_run_incr).props(
-                    "color=primary dense outline no-caps"
-                )
-                ui.button("Full Sync", icon="cloud_download", on_click=_run_full).props(
-                    "color=primary dense outline no-caps"
-                )
-
     with (
         ui.tab_panels(main_tabs, value=start_tab)
         .props("vertical")
@@ -1755,7 +1850,7 @@ async def settings_page(tab: str = None):
         with ui.tab_panel("devops").classes("p-0 h-full"):
             with ui.scroll_area().classes("w-full h-full"):
                 with ui.column().classes("w-full gap-4 p-4"):
-                    _render_sync_card()
+                    await _render_sync_card(core)
                     _render_tracker_defaults_card(core)
                     _render_description_templates_card(core)
                     await _render_devops_contacts_tab(core)

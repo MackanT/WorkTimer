@@ -74,9 +74,32 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause.
 - **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
   `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
-  Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, …) are per user,
-  created from the shared templates; config/ holds what ships. Under Docker `data/` is the host's
-  `data-pg/`, and user 1's settings sit in `data-pg/config` (`WORKTIMER_SETTINGS_DIR`).
+  Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, appearance.yml, …)
+  are per user, created from the shared templates; config/ holds what ships. Under Docker
+  `data/` is the host's `data-pg/`, and user 1's settings sit in `data-pg/config`
+  (`WORKTIMER_SETTINGS_DIR`).
+- **The time settings** (config_ui.yml's `time_settings` with the user's time_settings.yml over
+  it: the targets, Warn after, rounding, currency) are read and written only through
+  `src/time_settings.py`, by both apps and the API. `read(loader)` takes the loader's current
+  block, never a tab's `core.ui_config`, which a reload of any file merged into it orphans; a
+  missing value is the default (8, 100, 9) and 0 stays 0 (no target, no warning). `save(loader,
+  values)` merges into the file, keeps every other key and reloads the loader, so every tab and
+  the API read the new values at once.
+- **appearance.yml** holds the new front end's accent (`accent: amber`), read and written by
+  `src/appearance.py` straight from disk, as src/tracker_defaults.py does its file
+  (`ConfigLoader.READ_WHEN_USED`). NiceGUI never reads it.
+- **The user's log** (src/core/events.py): each user's last 2,000 lines, shared by NiceGUI's Log
+  page and `GET /api/log`. Make a user's logger with `events.user_logger(name, user_key)`
+  (`<name>.user<key>`), which attaches its one `UserLogHandler` the first time: each line enters
+  the user's buffer once, with a process-wide rising `seq` (what `/api/log?after=` asks after),
+  whether or not a tab is open. A bare `logging.getLogger` leaves the logger without it until
+  something else sets it up. Each tab's `EventBusLogHandler` only feeds that tab's live lines. In
+  single-user mode the root logger has one more for user 1 (`attach_root_log`), which skips the
+  records a per-user logger stored already. main.py's `start_server_log` attaches the console's
+  handler at startup in both modes, and that root buffer handler in single-user mode only, so
+  module and library lines, and a user logger's warnings, are printed (`docker logs`) with no tab
+  open, and in single-user mode kept too; a tab adds neither again. With several users the root
+  logger feeds no buffer.
 - **Browser preferences:** `app.storage.user` belongs to the browser, not the person, so every key
   goes through `user_paths.pref_key(core.user_key, name)`. `app.storage.general` is process-wide.
 
@@ -118,9 +141,10 @@ with a bare `datetime.now()` fails there.
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
   installs neither `/api` nor `/next`: everything new hangs on the switch, and only fixes in shared
   code reach the NiceGUI pages. On, NiceGUI's nav gains "<page> (new)" after each page that has
-  moved ("Time Tracker (new)", "Reports (new)": `NEXT_PAGES` in src/ui/elements.py). The new rail
-  is NiceGUI's navigation without Data Input, which only NiceGUI has: the Time Tracker's forms
-  cover it in the new app (tests/test_api_shell.py compares the two).
+  moved ("Time Tracker (new)", "Reports (new)", "Settings (new)": `NEXT_PAGES` in
+  src/ui/elements.py). The new rail is NiceGUI's navigation without Data Input, Log and
+  Documentation, which only NiceGUI has: the Time Tracker's forms cover Data Input in the new app,
+  and Settings holds the Log and the docs (tests/test_api_shell.py compares the two).
   `.env.template` ships it commented out (own installs copy that file): developers uncomment it in
   their `.env`. The test copy (`test-copy.sh` writes it) and the e2e tests set it themselves, and
   it is unset on live until 7.0.0.
@@ -148,13 +172,14 @@ with a bare `datetime.now()` fails there.
   `index.html` for any other `/next/...` path, 503 without a build (src/api/next_static.py); the
   image builds it in a Node 22 stage. Locally Vite's dev server serves it at
   http://localhost:5173/next/ and proxies every path outside `/next` (the API, NiceGUI's pages) to
-  the app on 8080. Dark slate + amber, dark only (theme.ts); the app's root style sits on a `div`
+  the app on 8080. Dark slate with the user's accent (amber by default; components take it from
+  Fluent's brand tokens), dark only (theme.ts); the app's root style sits on a `div`
   inside `FluentProvider`, because the provider copies its className onto the popup layer.
   The forms live in `frontend/src/forms/`, each in its own `FormDrawer`. The shell
   (`src/shell/Shell.tsx`) holds the form host, `FormHost`, with the one open form, and the token
   warning, over every page: a page opens forms through a `FormOpener`.
-  frontend/README.md covers its scripts, the pages, the forms, the token warning, the signed-out
-  banner, the e2e tests and what the seed writes for them.
+  frontend/README.md covers its scripts, the pages, the forms, the accent, the token warning, the
+  signed-out banner, the e2e tests and what the seed writes for them.
 
 ## Trackers
 
@@ -256,8 +281,9 @@ made-up data only.
 - The version is `project.version` in pyproject.toml and uv.lock's own entry.
 - docs/CHANGELOG.md keeps its `### x.y.z (date)` headings: the post-update popup reads the local
   file, and user 1's update badge reads main's pyproject.toml and changelog from raw GitHub.
-- The Info page shows docs/guide.md, excel_import.md, shortcuts.md, CHANGELOG.md and
-  DEVOPS_CONTACTS.md (config/config_ui.yml), so those are written for users.
+- The Info page, and the new app's Settings › Help, show docs/guide.md, excel_import.md,
+  shortcuts.md, CHANGELOG.md and DEVOPS_CONTACTS.md (config/config_ui.yml), so those are written
+  for users.
 
 ## Phase B: the new front end (7.0.0)
 
@@ -278,3 +304,7 @@ a page, an endpoint or front-end code.
 - **Build 4 (6.8.0), done:** Reports at `/next/reports`: the period and its stepping, the tiles,
   the breakdown and its CSV, the charts (ECharts, in the page's own chunk) and the Export drawer;
   the token warning and the form host moved up into the shell.
+- **Build 5 (6.9.0), done:** Settings at `/next/settings`: General (the time zone, the targets
+  and the accent), Trackers (the tracker list and the sync), Log and Help (the docs and About),
+  with Data linking to the old Settings; Log and Documentation left the new rail; and ten NiceGUI
+  fixes in Settings, the Log, Documentation and the Excel import.

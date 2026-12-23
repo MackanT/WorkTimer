@@ -8,15 +8,14 @@ Owner = user 1, as `core.user_key == LOCAL_USER` in the pages.
 """
 
 import logging
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, HTTPException, Request
 
-from .. import clock
-from ..config import ConfigLoader, long_timer_hours
+from .. import clock, time_settings
+from ..config import ConfigLoader
 from ..pg_connection import LOCAL_USER
 
 if TYPE_CHECKING:
@@ -53,50 +52,32 @@ class ApiUser:
             logger.warning(f"Unknown time zone '{name}' — using {clock.DEFAULT_ZONE}")
             return ZoneInfo(clock.DEFAULT_ZONE)
 
-    def _time_settings(self) -> dict | None:
-        return self.config_loader.get_raw_dict("ui").get("time_settings")
+    # The time settings come from the loader's current UI config, through
+    # src/time_settings.py as NiceGUI's Reports and its long-timer check read
+    # them, so a save in either app is read here at once (next-ui-build-5 D3).
 
     def long_timer_hours(self) -> float:
-        """The user's long-timer limit (time_settings.long_timer_hours), as
-        the shell's running-timer check reads it."""
-        return long_timer_hours(self._time_settings())
+        """The user's long-timer limit (time_settings.long_timer_hours): 0 =
+        off; the default, 9, when it is missing or unreadable."""
+        return time_settings.read(self.config_loader).long_timer_hours
 
     def target_hours_per_day(self) -> float:
         """The hours of a full workday's target (time_settings.
-        target_hours_per_day), as NiceGUI's Reports reads it: 8 when it is
-        missing or 0, and when it is not a number."""
-        return _report_setting(self._time_settings(), "target_hours_per_day",
-                               TARGET_HOURS_PER_DAY_DEFAULT)
+        target_hours_per_day): 0 = no target (D4); 8 when it is missing or
+        unreadable."""
+        return time_settings.read(self.config_loader).target_hours_per_day
 
     def target_percent(self) -> float:
         """The target's percent when no customer has an expected work %
-        (time_settings.target_percent), as NiceGUI's Reports reads it: 100
-        when it is missing or 0, and when it is not a number."""
-        return _report_setting(self._time_settings(), "target_percent",
-                               TARGET_PERCENT_DEFAULT)
-
-
-TARGET_HOURS_PER_DAY_DEFAULT = 8.0
-TARGET_PERCENT_DEFAULT = 100.0
-
-
-def _report_setting(time_settings: dict | None, name: str, default: float) -> float:
-    """A number of time_settings the way NiceGUI's Reports reads it
-    (float(value or default)), with what it cannot read, a value that is
-    not a number, taken as the default too."""
-    value = (time_settings or {}).get(name)
-    if isinstance(value, bool) or not value:
-        return default
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
-    return number if math.isfinite(number) else default
+        (time_settings.target_percent): 0 = no target (D4); 100 when it is
+        missing or unreadable."""
+        return time_settings.read(self.config_loader).target_percent
 
 
 async def api_user(request: Request) -> ApiUser:
     """The request's user, or 401 {"detail": "Not signed in"}."""
     from ..core import get_config_loader
+    from ..core.events import user_logger
     from ..globals import QueryEngine, signed_in_user
 
     key = await signed_in_user(request)
@@ -106,9 +87,11 @@ async def api_user(request: Request) -> ApiUser:
     # the user's first request in this process loads their settings and opens
     # their data layer, later ones find both. With one thread making them, the
     # API and the user's tabs always share the same ones.
+    # The data layer's logger is the user's own, its lines kept in their log
+    # (GET /api/log) with no tab open too (spec next-ui-build-5 D8).
     loader = get_config_loader(key)
     engine = QueryEngine(file_name=loader.get("settings").db_path,
-                         log_engine=logging.getLogger(f"Database.user{key}"), user_key=key)
+                         log_engine=user_logger("Database", key), user_key=key)
     return ApiUser(key, engine, loader)
 
 

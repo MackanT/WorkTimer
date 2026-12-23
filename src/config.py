@@ -26,12 +26,32 @@ class ConfigSettings(BaseModel):
     db_path: str = "worktimer.db"
 
 
+# A work-item tag's colour when it has none: Settings → Tags' preset.
+DEFAULT_TAG_COLOR = "#b71c1c"
+
+
+def tag_color(value: Any) -> str:
+    """`value` as a tag's colour: the text, stripped, or DEFAULT_TAG_COLOR
+    when it is empty, missing or not text."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_TAG_COLOR
+
+
 class DevOpsTagConfig(BaseModel):
     """DevOps tag configuration"""
 
     name: str
-    color: str
+    color: str = DEFAULT_TAG_COLOR
     icon: Optional[str] = None
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _default_color(cls, v):
+        """A tag Settings saved with an emptied colour (before 6.9.0) has
+        none, or an empty one, in devops_tags.yml: it loads with the default,
+        so the user's next config load works (spec next-ui-build-5 D15 fix 1)."""
+        return tag_color(v)
 
 
 class ConfigDevOpsTags(BaseModel):
@@ -202,8 +222,12 @@ class ConfigLoader:
     USER_FILES = frozenset({
         "time_settings.yml", "description_templates.yml", "devops_contacts.yml",
         "devops_tags.yml", "tracker_defaults.yml", "config_theme.yml",
+        "appearance.yml",  # the new front end's accent (src/appearance.py)
     })
     INSTALL_FILES = frozenset({"config_notepad.yml"})
+    # USER_FILES read straight from disk each time they are used, so a reload
+    # has nothing to refresh (src/tracker_defaults.py, src/appearance.py).
+    READ_WHEN_USED = frozenset({"tracker_defaults.yml", "appearance.yml"})
 
     _REGISTRY: List[_ConfigSpec] = [
         _ConfigSpec(
@@ -385,6 +409,8 @@ class ConfigLoader:
             "description_templates.yml",
         ):
             self._load_ui_config()
+            return
+        if filename in self.READ_WHEN_USED:  # nothing kept in memory to refresh
             return
         for spec in self._REGISTRY:
             if spec.filename == filename:

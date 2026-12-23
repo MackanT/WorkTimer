@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from .. import clock
+from .. import clock, time_settings
 
 from nicegui import app, context, ui
 from . import (
@@ -15,7 +15,6 @@ from . import (
     settings_page,
 )
 from ..auth import AuthError
-from ..config import long_timer_hours
 from ..core.app import AppCore
 from ..pg_connection import LOCAL_USER
 from ..timers import check_running_timers, timer_label
@@ -211,9 +210,11 @@ async def _setup_spa_shell() -> bool:
                     warn = False
             # The run is measured from each timer's absolute start, so a tab
             # whose zone went stale (changed in another tab) agrees with the
-            # rest; dates are read in this tab's zone (src/timers.py).
+            # rest; dates are read in this tab's zone (src/timers.py). The
+            # limit is the loader's current one, so a save in Settings or the
+            # new app counts at the next check (next-ui-build-5 D3).
             check = check_running_timers(
-                timers, long_timer_hours(core.ui_config.get("time_settings")),
+                timers, time_settings.read(core.config_loader).long_timer_hours,
                 clock.now_utc(), core.timezone, warned)
             core.nav_bar.set_active_timers(
                 [timer_label(t) for t in timers],

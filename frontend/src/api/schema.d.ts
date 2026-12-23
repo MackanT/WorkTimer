@@ -396,6 +396,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/help/about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * About
+         * @description The version, and the GitHub links to report a bug or ask for a
+         *     feature, each prefilled with it.
+         */
+        get: operations["about"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/help/docs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Help Docs
+         * @description The docs Help lists, in config_ui.yml's order.
+         */
+        get: operations["help_docs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/help/docs/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Help Doc
+         * @description One doc and its Markdown, as written in docs/.
+         */
+        get: operations["help_doc"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Log Lines
+         * @description The user's log lines after `after`, oldest first, the newest seq the
+         *     server keeps for them, and the process's boot id.
+         */
+        get: operations["log_lines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -406,7 +488,7 @@ export interface paths {
         /**
          * Me
          * @description The user's key, whether they are the owner, their time zone, their
-         *     long-timer limit and the app's version.
+         *     long-timer limit, the app's version and their accent colour.
          */
         get: operations["me"];
         put?: never;
@@ -577,6 +659,90 @@ export interface paths {
          */
         get: operations["reports"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/accent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Accent
+         * @description Make the accent the user's, and answer the general settings.
+         */
+        put: operations["save_accent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/general": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * General Settings
+         * @description The user's time zone and the zones they can pick, their targets and
+         *     long-timer limit, and their accent.
+         */
+        get: operations["general_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Time Settings
+         * @description Save the three time settings into the user's time_settings.yml, its
+         *     other keys kept, and answer the general settings. Reports, /api/me and
+         *     NiceGUI's tabs read them on their next look.
+         */
+        put: operations["save_time_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/timezone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Timezone
+         * @description Make the zone the user's, and answer the general settings. Calendar
+         *     time in the API follows it from the next request.
+         */
+        put: operations["save_timezone"];
         post?: never;
         delete?: never;
         options?: never;
@@ -756,6 +922,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracker/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync Status
+         * @description The user's tracker sync: whether their trackers are ready, whether a
+         *     sync runs (whoever started it), when the last incremental and full
+         *     syncs ended and how their last Sync now or Full sync ended, the times
+         *     in the user's zone. Never waits: while the trackers are not connected
+         *     the answer is connecting, and they are started in the background (not
+         *     within a minute after a connect that failed).
+         */
+        get: operations["sync_status"];
+        put?: never;
+        /**
+         * Start Sync
+         * @description Start a sync of the user's trackers in the background, the latest
+         *     changes only or (full) every work item again, and answer the status at
+         *     once, running, with the id its result will get (result_id): a full sync
+         *     can take minutes. Poll GET /api/tracker/sync while it runs; once it has
+         *     ended, the last_result with that id says how. 409 "A sync is already
+         *     running" while one runs, and "Your trackers are still connecting" while
+         *     the state is not ready.
+         */
+        post: operations["start_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/trackers": {
         parameters: {
             query?: never;
@@ -900,7 +1101,8 @@ export interface paths {
         /**
          * Update
          * @description The newer version on main and what's new since the running one, for
-         *     the owner; {"available": false} for everyone else.
+         *     the owner, or that the check could not tell; {"available": false} for
+         *     everyone else.
          */
         get: operations["update"];
         put?: never;
@@ -915,6 +1117,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * About
+         * @description Settings → Help's About (GET /api/help/about).
+         */
+        About: {
+            /**
+             * Bug Url
+             * @description GitHub's new-issue page for a bug, prefilled with the version
+             */
+            bug_url: string;
+            /**
+             * Feature Url
+             * @description GitHub's new-issue page for a feature request, prefilled with the version
+             */
+            feature_url: string;
+            /**
+             * Version
+             * @description WorkTimer's version (pyproject's project.version)
+             */
+            version: string;
+        };
         /**
          * AddCustomer
          * @description Add a customer (POST /api/customers): a new one is in SEK.
@@ -1713,10 +1936,85 @@ export interface components {
              */
             months: components["schemas"]["ExportMonthOption"][];
         };
+        /**
+         * GeneralSettings
+         * @description Settings → General: the user's time zone, time settings and accent
+         *     (GET /api/settings/general, and every write's answer).
+         */
+        GeneralSettings: {
+            /**
+             * Accent
+             * @description The user's accent colour, by key: amber by default
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
+            /**
+             * Long Timer Hours
+             * @description A timer running longer turns red and warns once; 0 = off
+             */
+            long_timer_hours: number;
+            /**
+             * Target Hours Per Day
+             * @description The hours of a full workday's target; 0 = no target
+             */
+            target_hours_per_day: number;
+            /**
+             * Target Percent
+             * @description The target's percent of those hours when no customer has an expected work %; 0 = no target
+             */
+            target_percent: number;
+            /**
+             * Timezone
+             * @description The user's IANA time zone: calendar time is theirs
+             */
+            timezone: string;
+            /**
+             * Timezones
+             * @description The zones the user can pick, in the data layer's order
+             */
+            timezones: string[];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * HelpDoc
+         * @description One of the docs Settings → Help lists (config_ui.yml's info_page).
+         */
+        HelpDoc: {
+            /**
+             * Key
+             * @description The doc's key, as in /api/help/docs/{key}: info is the Guide
+             */
+            key: string;
+            /**
+             * Label
+             * @description Its name in the list
+             */
+            label: string;
+        };
+        /**
+         * HelpDocText
+         * @description A doc and its text (GET /api/help/docs/{key}).
+         */
+        HelpDocText: {
+            /**
+             * Key
+             * @description The doc's key, as in /api/help/docs/{key}: info is the Guide
+             */
+            key: string;
+            /**
+             * Label
+             * @description Its name in the list
+             */
+            label: string;
+            /**
+             * Markdown
+             * @description The doc's Markdown, from docs/ as written
+             */
+            markdown: string;
         };
         /**
          * ListedCustomer
@@ -1743,10 +2041,66 @@ export interface components {
             name: string;
         };
         /**
+         * LogLine
+         * @description One of the user's log lines.
+         */
+        LogLine: {
+            /**
+             * Level
+             * @description The logging level's name: DEBUG, INFO, WARNING, ERROR or CRITICAL
+             */
+            level: string;
+            /** Message */
+            message: string;
+            /**
+             * Seq
+             * @description The line's number: rises across the server, never repeats while it runs
+             */
+            seq: number;
+            /**
+             * Source
+             * @description Where it comes from: the logger's name, such as AppCore, DevOps or Database
+             */
+            source: string;
+            /**
+             * Time
+             * Format: date-time
+             * @description When it was logged, in the user's zone
+             */
+            time: string;
+        };
+        /**
+         * LogLines
+         * @description The user's log lines after a seq (GET /api/log).
+         */
+        LogLines: {
+            /**
+             * Boot
+             * @description An id the server drew when it started: the same in every answer while it runs, another after a restart. Not the last answer's: the server restarted, ask again from 0
+             */
+            boot: string;
+            /**
+             * Last
+             * @description The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0
+             */
+            last: number;
+            /**
+             * Lines
+             * @description The lines after `after`, oldest first
+             */
+            lines: components["schemas"]["LogLine"][];
+        };
+        /**
          * Me
          * @description Who the signed-in user is (GET /api/me).
          */
         Me: {
+            /**
+             * Accent
+             * @description The user's accent colour, by key (spec next-ui-build-5 D6): the app's theme; amber unless they picked another
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
             /**
              * Is Owner
              * @description User 1, who sees the owner-only parts (the update badge)
@@ -2369,6 +2723,18 @@ export interface components {
             timers: components["schemas"]["RunningTimer"][];
         };
         /**
+         * SaveAccent
+         * @description The user's accent colour (PUT /api/settings/accent).
+         */
+        SaveAccent: {
+            /**
+             * Accent
+             * @description One of the seven accents, by key
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
+        };
+        /**
          * SaveBonus
          * @description Change the bonus (POST /api/bonus): the open period ends the day before.
          */
@@ -2417,6 +2783,40 @@ export interface components {
             request_id?: string | null;
         };
         /**
+         * SaveTimeSettings
+         * @description The user's time settings (PUT /api/settings/time), all three: saved into
+         *     their time_settings.yml, its other keys (the rounding, the currency) kept.
+         */
+        SaveTimeSettings: {
+            /**
+             * Long Timer Hours
+             * @description A timer running longer turns red and warns once, 0 to 24; 0 = off
+             */
+            long_timer_hours: number;
+            /**
+             * Target Hours Per Day
+             * @description The hours of a full workday's target, 0 to 24; 0 = no target
+             */
+            target_hours_per_day: number;
+            /**
+             * Target Percent
+             * @description The target's percent of those hours when no customer has an expected work %, 0 to 1000; 0 = no target
+             */
+            target_percent: number;
+        };
+        /**
+         * SaveTimezone
+         * @description The user's time zone (PUT /api/settings/timezone): one of
+         *     GeneralSettings.timezones, else 422 "Unknown time zone".
+         */
+        SaveTimezone: {
+            /**
+             * Timezone
+             * @description An IANA name, such as Europe/Stockholm
+             */
+            timezone: string;
+        };
+        /**
          * SavedCustomer
          * @description A customer an add, an update or an enable saved.
          */
@@ -2456,6 +2856,17 @@ export interface components {
             projects: {
                 [key: string]: number[];
             };
+        };
+        /**
+         * StartSync
+         * @description Start a sync (POST /api/tracker/sync): it runs in the background.
+         */
+        StartSync: {
+            /**
+             * Full
+             * @description Fetch every work item again (Full sync); false: the latest changes only (Sync now)
+             */
+            full: boolean;
         };
         /**
          * StartTimer
@@ -2568,6 +2979,104 @@ export interface components {
             start_local: string;
             /** @description Storing the comment to the tracker, only when the stop asked for it: the entry is saved whatever it answered */
             tracker?: components["schemas"]["TrackerStored"] | null;
+        };
+        /**
+         * SyncResult
+         * @description How the user's last Sync now or Full sync ended, since the server
+         *     started.
+         */
+        SyncResult: {
+            /**
+             * Finished At
+             * Format: date-time
+             * @description When it ended, in the user's zone
+             */
+            finished_at: string;
+            /**
+             * Full
+             * @description A Full sync; false: Sync now
+             */
+            full: boolean;
+            /**
+             * Id
+             * @description Which of the user's syncs it was: one above the one before it, since the server started (the start's result_id). Tells two results apart that ended in the same second
+             */
+            id: number;
+            /**
+             * Message
+             * @description What to show: that it is done, "The sync did not finish: see the Log", or the error's text
+             */
+            message: string;
+            /**
+             * Ok
+             * @description It finished; false when it ended without a status (no connection) or with an error
+             */
+            ok: boolean;
+        };
+        /**
+         * SyncStarted
+         * @description The answer of a sync started (POST /api/tracker/sync): the status,
+         *     and the id the sync's result gets.
+         */
+        SyncStarted: {
+            /**
+             * Last Full Sync
+             * @description When the last full sync ended, in the user's zone; null for none since the trackers connected
+             */
+            last_full_sync: string | null;
+            /** @description How the user's last Sync now or Full sync ended, since the server started; null for none */
+            last_result: components["schemas"]["SyncResult"] | null;
+            /**
+             * Last Sync
+             * @description When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected
+             */
+            last_sync: string | null;
+            /**
+             * Result Id
+             * @description The id of this sync's result: last_result.id once it has ended. A last_result with another id is not this sync's
+             */
+            result_id: number;
+            /**
+             * Running
+             * @description A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile
+             */
+            running: boolean;
+            /**
+             * State
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
+        };
+        /**
+         * SyncStatus
+         * @description The sync card of Settings → Trackers (GET /api/tracker/sync; a sync
+         *     started answers it with its result's id, SyncStarted).
+         */
+        SyncStatus: {
+            /**
+             * Last Full Sync
+             * @description When the last full sync ended, in the user's zone; null for none since the trackers connected
+             */
+            last_full_sync: string | null;
+            /** @description How the user's last Sync now or Full sync ended, since the server started; null for none */
+            last_result: components["schemas"]["SyncResult"] | null;
+            /**
+             * Last Sync
+             * @description When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected
+             */
+            last_sync: string | null;
+            /**
+             * Running
+             * @description A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile
+             */
+            running: boolean;
+            /**
+             * State
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
         };
         /**
          * TimeCustomer
@@ -2905,7 +3414,8 @@ export interface components {
         /**
          * UpdateInfo
          * @description The owner's update badge (GET /api/update). Everyone else, and the owner
-         *     while nothing newer is on main, gets {"available": false} alone.
+         *     while nothing newer is on main, gets {"available": false} alone; the owner
+         *     gets {"available": false, "checked": false} when the check failed.
          */
         UpdateInfo: {
             /**
@@ -2913,6 +3423,11 @@ export interface components {
              * @description A newer version is on main: the badge shows
              */
             available: boolean;
+            /**
+             * Checked
+             * @description False when the check could not tell (GitHub unreachable, its answer unreadable): the owner's update status is unknown. Left out otherwise
+             */
+            checked?: boolean | null;
             /**
              * Current
              * @description The version running here
@@ -3999,6 +4514,154 @@ export interface operations {
             };
         };
     };
+    about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["About"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    help_docs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HelpDoc"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    help_doc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HelpDocText"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the docs Help lists */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    log_lines: {
+        parameters: {
+            query?: {
+                /** @description The last seq the page has; 0 for all */
+                after?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLines"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -4480,6 +5143,164 @@ export interface operations {
             };
         };
     };
+    save_accent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveAccent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the seven accents' keys */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    general_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_time_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveTimeSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user's time_settings.yml is not settings WorkTimer can read: merging into it would drop what it holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value missing, or outside its bounds */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_timezone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveTimezone"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A zone the app does not offer: "Unknown time zone" */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     time_tracker: {
         parameters: {
             query?: {
@@ -4809,6 +5630,86 @@ export interface operations {
             };
             /** @description The user has no such project */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSync"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStarted"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A sync runs already, or the trackers are not ready */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

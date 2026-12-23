@@ -130,19 +130,11 @@ function rail() {
 }
 
 /**
- * The rail's entries: config_ui.yml's navigation without Data Input, which
- * only NiceGUI has (decision 44 of build 3).
+ * The rail's entries: config_ui.yml's navigation without Data Input, Log and
+ * Documentation, which only NiceGUI has (decision 44 of build 3; spec
+ * next-ui-build-5 D10: Log and Documentation are inside Settings).
  */
-const ENTRIES = [
-  "Time Tracker",
-  "Board",
-  "Reports",
-  "Query Editor",
-  "Notepad",
-  "Log",
-  "Documentation",
-  "Settings",
-];
+const ENTRIES = ["Time Tracker", "Board", "Reports", "Query Editor", "Notepad", "Settings"];
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -150,7 +142,7 @@ beforeEach(() => {
 });
 
 describe("the rail", () => {
-  it("lists config_ui.yml's entries, without Data Input, in its order", () => {
+  it("lists config_ui.yml's entries but Data Input, Log and Documentation, in order", () => {
     renderAt("/next/time");
 
     const labels = within(rail())
@@ -158,7 +150,9 @@ describe("the rail", () => {
       .map((item) => item.textContent);
     expect(labels).toEqual(ENTRIES);
     expect(labels).toEqual(NAV.map((item) => item.label));
-    expect(within(rail()).queryByText("Data Input")).not.toBeInTheDocument();
+    for (const gone of ["Data Input", "Log", "Documentation"]) {
+      expect(within(rail()).queryByText(gone)).not.toBeInTheDocument();
+    }
     expect(within(rail()).getByText("WorkTimer")).toBeInTheDocument();
   });
 
@@ -217,13 +211,25 @@ describe("the rail", () => {
     expect(reports).toHaveAttribute("aria-current", "page");
     expect(time).not.toHaveAttribute("aria-current");
 
+    // So is Settings (spec next-ui-build-5, D10), marked on each of its sections.
+    const settings = within(rail()).getByRole("link", { name: "Settings" });
+    expect(settings).toHaveAttribute("href", "/next/settings");
+    expect(clickLoadsPage(settings)).toBe(false);
+    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/next/settings");
+    expect(settings).toHaveAttribute("aria-current", "page");
+    expect(reports).not.toHaveAttribute("aria-current");
+    act(() => {
+      window.history.pushState({}, "", "/next/settings/log");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("heading", { level: 2, name: "Log" })).toBeInTheDocument();
+    expect(settings).toHaveAttribute("aria-current", "page");
+
     const pages = [
       ["Board", "/board"],
       ["Query Editor", "/query_editor"],
       ["Notepad", "/notepad"],
-      ["Log", "/log"],
-      ["Documentation", "/info"],
-      ["Settings", "/settings"],
     ];
     for (const [label, href] of pages) {
       const link = within(rail()).getByRole("link", { name: label });
@@ -231,7 +237,7 @@ describe("the rail", () => {
       expect(link).not.toHaveAttribute("aria-current");
       expect(clickLoadsPage(link)).toBe(true);
     }
-    expect(window.location.pathname).toBe("/next/reports");
+    expect(window.location.pathname).toBe("/next/settings/log");
   });
 });
 
@@ -262,6 +268,10 @@ describe("the phone layout", () => {
     expect(within(drawer).getByRole("link", { name: "Board", hidden: true })).toHaveAttribute(
       "href",
       "/board",
+    );
+    expect(within(drawer).getByRole("link", { name: "Settings", hidden: true })).toHaveAttribute(
+      "href",
+      "/next/settings",
     );
     expect(within(drawer).getByText("Time Tracker")).toBeInTheDocument(); // labels, never collapsed
 

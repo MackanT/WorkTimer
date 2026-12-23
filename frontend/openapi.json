@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "About": {
+        "description": "Settings → Help's About (GET /api/help/about).",
+        "properties": {
+          "bug_url": {
+            "description": "GitHub's new-issue page for a bug, prefilled with the version",
+            "title": "Bug Url",
+            "type": "string"
+          },
+          "feature_url": {
+            "description": "GitHub's new-issue page for a feature request, prefilled with the version",
+            "title": "Feature Url",
+            "type": "string"
+          },
+          "version": {
+            "description": "WorkTimer's version (pyproject's project.version)",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "bug_url",
+          "feature_url"
+        ],
+        "title": "About",
+        "type": "object"
+      },
       "AddCustomer": {
         "description": "Add a customer (POST /api/customers): a new one is in SEK.",
         "properties": {
@@ -1345,6 +1372,63 @@
         "title": "ExportTree",
         "type": "object"
       },
+      "GeneralSettings": {
+        "description": "Settings → General: the user's time zone, time settings and accent\n(GET /api/settings/general, and every write's answer).",
+        "properties": {
+          "accent": {
+            "description": "The user's accent colour, by key: amber by default",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          },
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once; 0 = off",
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "target_hours_per_day": {
+            "description": "The hours of a full workday's target; 0 = no target",
+            "title": "Target Hours Per Day",
+            "type": "number"
+          },
+          "target_percent": {
+            "description": "The target's percent of those hours when no customer has an expected work %; 0 = no target",
+            "title": "Target Percent",
+            "type": "number"
+          },
+          "timezone": {
+            "description": "The user's IANA time zone: calendar time is theirs",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "timezones": {
+            "description": "The zones the user can pick, in the data layer's order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Timezones",
+            "type": "array"
+          }
+        },
+        "required": [
+          "timezone",
+          "timezones",
+          "target_hours_per_day",
+          "target_percent",
+          "long_timer_hours",
+          "accent"
+        ],
+        "title": "GeneralSettings",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1356,6 +1440,54 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HelpDoc": {
+        "description": "One of the docs Settings → Help lists (config_ui.yml's info_page).",
+        "properties": {
+          "key": {
+            "description": "The doc's key, as in /api/help/docs/{key}: info is the Guide",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "description": "Its name in the list",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "HelpDoc",
+        "type": "object"
+      },
+      "HelpDocText": {
+        "description": "A doc and its text (GET /api/help/docs/{key}).",
+        "properties": {
+          "key": {
+            "description": "The doc's key, as in /api/help/docs/{key}: info is the Guide",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "description": "Its name in the list",
+            "title": "Label",
+            "type": "string"
+          },
+          "markdown": {
+            "description": "The doc's Markdown, from docs/ as written",
+            "title": "Markdown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "markdown"
+        ],
+        "title": "HelpDocText",
         "type": "object"
       },
       "ListedCustomer": {
@@ -1398,9 +1530,92 @@
         "title": "ListedCustomer",
         "type": "object"
       },
+      "LogLine": {
+        "description": "One of the user's log lines.",
+        "properties": {
+          "level": {
+            "description": "The logging level's name: DEBUG, INFO, WARNING, ERROR or CRITICAL",
+            "title": "Level",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "seq": {
+            "description": "The line's number: rises across the server, never repeats while it runs",
+            "title": "Seq",
+            "type": "integer"
+          },
+          "source": {
+            "description": "Where it comes from: the logger's name, such as AppCore, DevOps or Database",
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "description": "When it was logged, in the user's zone",
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "level",
+          "source",
+          "message"
+        ],
+        "title": "LogLine",
+        "type": "object"
+      },
+      "LogLines": {
+        "description": "The user's log lines after a seq (GET /api/log).",
+        "properties": {
+          "boot": {
+            "description": "An id the server drew when it started: the same in every answer while it runs, another after a restart. Not the last answer's: the server restarted, ask again from 0",
+            "title": "Boot",
+            "type": "string"
+          },
+          "last": {
+            "description": "The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0",
+            "title": "Last",
+            "type": "integer"
+          },
+          "lines": {
+            "description": "The lines after `after`, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "lines",
+          "last",
+          "boot"
+        ],
+        "title": "LogLines",
+        "type": "object"
+      },
       "Me": {
         "description": "Who the signed-in user is (GET /api/me).",
         "properties": {
+          "accent": {
+            "description": "The user's accent colour, by key (spec next-ui-build-5 D6): the app's theme; amber unless they picked another",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          },
           "is_owner": {
             "description": "User 1, who sees the owner-only parts (the update badge)",
             "title": "Is Owner",
@@ -1432,7 +1647,8 @@
           "is_owner",
           "timezone",
           "long_timer_hours",
-          "version"
+          "version",
+          "accent"
         ],
         "title": "Me",
         "type": "object"
@@ -2405,6 +2621,30 @@
         "title": "RunningTimers",
         "type": "object"
       },
+      "SaveAccent": {
+        "description": "The user's accent colour (PUT /api/settings/accent).",
+        "properties": {
+          "accent": {
+            "description": "One of the seven accents, by key",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accent"
+        ],
+        "title": "SaveAccent",
+        "type": "object"
+      },
       "SaveBonus": {
         "description": "Change the bonus (POST /api/bonus): the open period ends the day before.",
         "properties": {
@@ -2486,6 +2726,54 @@
         "title": "SaveOrder",
         "type": "object"
       },
+      "SaveTimeSettings": {
+        "description": "The user's time settings (PUT /api/settings/time), all three: saved into\ntheir time_settings.yml, its other keys (the rounding, the currency) kept.",
+        "properties": {
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once, 0 to 24; 0 = off",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "target_hours_per_day": {
+            "description": "The hours of a full workday's target, 0 to 24; 0 = no target",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Target Hours Per Day",
+            "type": "number"
+          },
+          "target_percent": {
+            "description": "The target's percent of those hours when no customer has an expected work %, 0 to 1000; 0 = no target",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Target Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target_hours_per_day",
+          "target_percent",
+          "long_timer_hours"
+        ],
+        "title": "SaveTimeSettings",
+        "type": "object"
+      },
+      "SaveTimezone": {
+        "description": "The user's time zone (PUT /api/settings/timezone): one of\nGeneralSettings.timezones, else 422 \"Unknown time zone\".",
+        "properties": {
+          "timezone": {
+            "description": "An IANA name, such as Europe/Stockholm",
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timezone"
+        ],
+        "title": "SaveTimezone",
+        "type": "object"
+      },
       "SavedCustomer": {
         "description": "A customer an add, an update or an enable saved.",
         "properties": {
@@ -2546,6 +2834,21 @@
           "projects"
         ],
         "title": "SavedOrder",
+        "type": "object"
+      },
+      "StartSync": {
+        "description": "Start a sync (POST /api/tracker/sync): it runs in the background.",
+        "properties": {
+          "full": {
+            "description": "Fetch every work item again (Full sync); false: the latest changes only (Sync now)",
+            "title": "Full",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "full"
+        ],
+        "title": "StartSync",
         "type": "object"
       },
       "StartTimer": {
@@ -2765,6 +3068,184 @@
           "hours"
         ],
         "title": "StoppedEntry",
+        "type": "object"
+      },
+      "SyncResult": {
+        "description": "How the user's last Sync now or Full sync ended, since the server\nstarted.",
+        "properties": {
+          "finished_at": {
+            "description": "When it ended, in the user's zone",
+            "format": "date-time",
+            "title": "Finished At",
+            "type": "string"
+          },
+          "full": {
+            "description": "A Full sync; false: Sync now",
+            "title": "Full",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Which of the user's syncs it was: one above the one before it, since the server started (the start's result_id). Tells two results apart that ended in the same second",
+            "title": "Id",
+            "type": "integer"
+          },
+          "message": {
+            "description": "What to show: that it is done, \"The sync did not finish: see the Log\", or the error's text",
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "description": "It finished; false when it ended without a status (no connection) or with an error",
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "full",
+          "ok",
+          "message",
+          "finished_at"
+        ],
+        "title": "SyncResult",
+        "type": "object"
+      },
+      "SyncStarted": {
+        "description": "The answer of a sync started (POST /api/tracker/sync): the status,\nand the id the sync's result gets.",
+        "properties": {
+          "last_full_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last full sync ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Full Sync"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the user's last Sync now or Full sync ended, since the server started; null for none"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Sync"
+          },
+          "result_id": {
+            "description": "The id of this sync's result: last_result.id once it has ended. A last_result with another id is not this sync's",
+            "title": "Result Id",
+            "type": "integer"
+          },
+          "running": {
+            "description": "A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile",
+            "title": "Running",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "enum": [
+              "none",
+              "connecting",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "running",
+          "last_sync",
+          "last_full_sync",
+          "last_result",
+          "result_id"
+        ],
+        "title": "SyncStarted",
+        "type": "object"
+      },
+      "SyncStatus": {
+        "description": "The sync card of Settings → Trackers (GET /api/tracker/sync; a sync\nstarted answers it with its result's id, SyncStarted).",
+        "properties": {
+          "last_full_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last full sync ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Full Sync"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the user's last Sync now or Full sync ended, since the server started; null for none"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Sync"
+          },
+          "running": {
+            "description": "A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile",
+            "title": "Running",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "enum": [
+              "none",
+              "connecting",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "running",
+          "last_sync",
+          "last_full_sync",
+          "last_result"
+        ],
+        "title": "SyncStatus",
         "type": "object"
       },
       "TimeCustomer": {
@@ -3351,12 +3832,24 @@
         "type": "object"
       },
       "UpdateInfo": {
-        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone.",
+        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone; the owner\ngets {\"available\": false, \"checked\": false} when the check failed.",
         "properties": {
           "available": {
             "description": "A newer version is on main: the badge shows",
             "title": "Available",
             "type": "boolean"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "False when the check could not tell (GitHub unreachable, its answer unreadable): the owner's update status is unknown. Left out otherwise",
+            "title": "Checked"
           },
           "current": {
             "anyOf": [
@@ -4818,9 +5311,197 @@
         ]
       }
     },
+    "/api/help/about": {
+      "get": {
+        "description": "The version, and the GitHub links to report a bug or ask for a\nfeature, each prefilled with it.",
+        "operationId": "about",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/About"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "About",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/help/docs": {
+      "get": {
+        "description": "The docs Help lists, in config_ui.yml's order.",
+        "operationId": "help_docs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HelpDoc"
+                  },
+                  "title": "Response Help Docs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Help Docs",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/help/docs/{key}": {
+      "get": {
+        "description": "One doc and its Markdown, as written in docs/.",
+        "operationId": "help_doc",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelpDocText"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the docs Help lists"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Help Doc",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/log": {
+      "get": {
+        "description": "The user's log lines after `after`, oldest first, the newest seq the\nserver keeps for them, and the process's boot id.",
+        "operationId": "log_lines",
+        "parameters": [
+          {
+            "description": "The last seq the page has; 0 for all",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "The last seq the page has; 0 for all",
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLines"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Log Lines",
+        "tags": [
+          "log"
+        ]
+      }
+    },
     "/api/me": {
       "get": {
-        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
+        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit, the app's version and their accent colour.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -5520,6 +6201,183 @@
         ]
       }
     },
+    "/api/settings/accent": {
+      "put": {
+        "description": "Make the accent the user's, and answer the general settings.",
+        "operationId": "save_accent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveAccent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "Not one of the seven accents' keys"
+          }
+        },
+        "summary": "Save Accent",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/general": {
+      "get": {
+        "description": "The user's time zone and the zones they can pick, their targets and\nlong-timer limit, and their accent.",
+        "operationId": "general_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "General Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/time": {
+      "put": {
+        "description": "Save the three time settings into the user's time_settings.yml, its\nother keys kept, and answer the general settings. Reports, /api/me and\nNiceGUI's tabs read them on their next look.",
+        "operationId": "save_time_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTimeSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user's time_settings.yml is not settings WorkTimer can read: merging into it would drop what it holds"
+          },
+          "422": {
+            "description": "A value missing, or outside its bounds"
+          }
+        },
+        "summary": "Save Time Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/timezone": {
+      "put": {
+        "description": "Make the zone the user's, and answer the general settings. Calendar\ntime in the API follows it from the next request.",
+        "operationId": "save_timezone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTimezone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "A zone the app does not offer: \"Unknown time zone\""
+          }
+        },
+        "summary": "Save Timezone",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/time": {
       "get": {
         "description": "Every enabled customer in the user's order, each with its currency,\nits enabled projects' hours and bonus in the range (running timers counted\nup to now) and its disabled projects, and the range itself. 422 when only\none of start and end is given, when a span comes with them, or when start\nis after end.",
@@ -6013,6 +6871,98 @@
         ]
       }
     },
+    "/api/tracker/sync": {
+      "get": {
+        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background (not\nwithin a minute after a connect that failed).",
+        "operationId": "sync_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Sync Status",
+        "tags": [
+          "tracker"
+        ]
+      },
+      "post": {
+        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running, with the id its result will get (result_id): a full sync\ncan take minutes. Poll GET /api/tracker/sync while it runs; once it has\nended, the last_result with that id says how. 409 \"A sync is already\nrunning\" while one runs, and \"Your trackers are still connecting\" while\nthe state is not ready.",
+        "operationId": "start_sync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSync"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A sync runs already, or the trackers are not ready"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Sync",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
     "/api/trackers": {
       "get": {
         "description": "The user's trackers by name, each with its type, address, whether a\ntoken is stored and its expiry, its enabled customers and, for Jira, the\naccount email: the customer form's Tracker choices and the Trackers\ndrawer's list. Never a token.",
@@ -6410,7 +7360,7 @@
     },
     "/api/update": {
       "get": {
-        "description": "The newer version on main and what's new since the running one, for\nthe owner; {\"available\": false} for everyone else.",
+        "description": "The newer version on main and what's new since the running one, for\nthe owner, or that the check could not tell; {\"available\": false} for\neveryone else.",
         "operationId": "update",
         "responses": {
           "200": {

@@ -61,7 +61,6 @@ import { FormOpener, type OpenForm } from "../forms/FormHost";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
-import { AMBER } from "../theme";
 import { useRequestId } from "../timers/useTimers";
 import { CustomerCard } from "../time/CustomerCard";
 import {
@@ -114,7 +113,7 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase600,
     fontWeight: tokens.fontWeightSemibold,
   },
-  icon: { color: AMBER },
+  icon: { color: tokens.colorBrandForeground1 },
   cards: {
     display: "grid",
     gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))",

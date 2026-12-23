@@ -1,6 +1,7 @@
 """The B shell's API (spec next-ui-build-1, ticket 04): GET /api/update for the
 owner's update badge, the JSON 404 every unknown /api path gets, and the new
-shell's navigation, which follows config/config_ui.yml's but for Data Input.
+shell's navigation, which follows config/config_ui.yml's but for Data Input,
+Log and Documentation.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app that, like NiceGUI's, answers a raised 404 with an HTML page. The
@@ -11,6 +12,7 @@ databases of the dev Postgres; a hosted one carries a simulated Access token
 """
 
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -164,18 +166,21 @@ def app_db(pg_schema_db, pg_logins, tmp_path, monkeypatch):
 @pytest.fixture
 def github(monkeypatch) -> SimpleNamespace:
     """main on GitHub, faked: its version (`latest`, None = the running one)
-    and its changelog (`changelog`, None = the fetch fails). This install runs
-    6.5.0. `fetches` lists what was fetched. The check's daily gate and
-    process cache start empty."""
-    main_branch = SimpleNamespace(latest="99.0.0", changelog=CHANGELOG, fetches=[])
+    and its changelog (`changelog`, None = the fetch fails); `reachable` False
+    fails every fetch. This install runs 6.5.0. `fetches` lists what was
+    fetched. The check's daily gate and process caches start empty."""
+    main_branch = SimpleNamespace(latest="99.0.0", changelog=CHANGELOG, reachable=True,
+                                  fetches=[])
 
     def fetch_latest():
         main_branch.fetches.append("pyproject.toml")
+        if not main_branch.reachable:
+            raise OSError("GitHub is unreachable")
         return main_branch.latest or update_checker._current_version()
 
     def fetch_changelog():
         main_branch.fetches.append("CHANGELOG.md")
-        if main_branch.changelog is None:
+        if main_branch.changelog is None or not main_branch.reachable:
             raise OSError("GitHub is unreachable")
         return main_branch.changelog
 
@@ -183,7 +188,10 @@ def github(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(update_checker, "_fetch_latest_blocking", fetch_latest)
     monkeypatch.setattr(update_checker, "fetch_remote_changelog_blocking", fetch_changelog)
     monkeypatch.setattr(update_checker, "_process_cache", None)
-    monkeypatch.setattr(update_checker, "app", SimpleNamespace(storage=SimpleNamespace(general={})))
+    monkeypatch.setattr(update_checker, "_failed_at", None)
+    main_branch.storage = {}
+    monkeypatch.setattr(update_checker, "app",
+                        SimpleNamespace(storage=SimpleNamespace(general=main_branch.storage)))
     return main_branch
 
 
@@ -239,6 +247,64 @@ def test_the_check_runs_once_a_day_not_once_a_request(monkeypatch, app_db, githu
 
 
 @pytest.mark.postgres
+def test_the_owner_hears_the_check_failed_when_github_is_unreachable(monkeypatch, app_db,
+                                                                      github):
+    github.reachable = False
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False, "checked": False}
+    assert github.fetches == ["pyproject.toml"]  # no changelog to read
+
+
+@pytest.mark.postgres
+def test_an_unreadable_answer_from_github_is_a_failed_check(monkeypatch, app_db, github):
+    def unreadable():
+        github.fetches.append("pyproject.toml")
+        raise ValueError("main's pyproject.toml names no version: ''")
+
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", unreadable)
+    client = _client(monkeypatch)
+
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+
+
+@pytest.mark.postgres
+def test_a_failed_check_is_not_kept_as_up_to_date_for_a_day(monkeypatch, app_db, github):
+    github.reachable = False
+    client = _client(monkeypatch)
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+    github.reachable = True  # GitHub is back
+
+    # Not a day's "up to date": the failure holds a short while, then the
+    # next request asks GitHub again.
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+    assert "update_last_check" not in github.storage
+    monkeypatch.setattr(update_checker, "_failed_at",
+                        time.monotonic() - update_checker._RETRY_SECONDS - 1)
+    response = client.get("/api/update")
+
+    assert response.json()["available"] is True
+    assert "checked" not in response.json()  # existing fields only, as before
+    assert github.fetches.count("pyproject.toml") == 2
+
+
+@pytest.mark.postgres
+def test_another_user_never_hears_of_a_failed_check(monkeypatch, app_db, github):
+    github.reachable = False
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    monkeypatch.setattr(auth, "_verifier", verifier())
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update", headers={ACCESS_HEADER: token(sub=ADA)})
+
+    assert response.json() == {"available": False}
+    assert github.fetches == []
+
+
+@pytest.mark.postgres
 def test_another_user_gets_available_false_and_no_check(monkeypatch, app_db, github):
     monkeypatch.setattr(auth, "_config", CONFIG)
     monkeypatch.setattr(auth, "_verifier", verifier())
@@ -273,24 +339,33 @@ def _nav_ts() -> str:
     return (ROOT / "frontend" / "src" / "shell" / "nav.ts").read_text(encoding="utf-8")
 
 
-def test_the_new_shells_nav_has_config_uis_entries_but_data_input_in_its_order():
+# The entries only NiceGUI's nav has: the new app covers Data Input on the Time
+# Tracker (decision 44 of build 3), and Log and Documentation inside Settings
+# (decision 53, spec next-ui-build-5 D10).
+NICEGUI_ONLY = ("data_input", "log", "info")
+
+
+def test_the_new_shells_nav_has_config_uis_entries_but_data_input_log_and_documentation():
     """Decision 7 (both apps show the same navigation), as decision 44 of
-    build 3 amends it: except Data Input, which only NiceGUI has; the new app
-    covers it on the Time Tracker."""
+    build 3 and decision 53 amend it: config_ui.yml's entries but Data Input,
+    Log and Documentation, which NiceGUI keeps (until 7.0.0). The rail no
+    longer mirrors NiceGUI's nav one for one."""
     navigation = {key: row for key, row in _config_ui()["navigation"].items()
                   if row.get("enabled", True)}
-    assert "data_input" in navigation  # NiceGUI keeps its own
+    for key in NICEGUI_ONLY:
+        assert key in navigation  # NiceGUI keeps its own
 
     entries = re.findall(r'key: "(\w+)",\s*label: "([^"]+)"', _nav_ts())
 
     assert entries == [(key, row["label"]) for key, row in navigation.items()
-                       if key != "data_input"]
+                       if key not in NICEGUI_ONLY]
     # The pages that have moved are the new app's routes, at their NiceGUI
-    # path under /next (spec next-ui-build-4 D10); every other page is
-    # NiceGUI's, at its path.
-    moved = ("home", "reports")
+    # path under /next (spec next-ui-build-4 D10; build 5 D10); every other
+    # page is NiceGUI's, at its path.
+    moved = ("home", "reports", "settings")
     routes = re.findall(r'route\("([^"]+)"\)', _nav_ts())
-    assert routes == ["/time", "/reports"] == [navigation[key]["path"] for key in moved]
+    assert routes == ["/time", "/reports", "/settings"] == [
+        navigation[key]["path"] for key in moved]
     pages = re.findall(r'page\("([^"]+)"\)', _nav_ts())
     assert pages == [row["path"] for key, row in navigation.items()
-                     if key not in ("data_input", *moved)]
+                     if key not in (*NICEGUI_ONLY, *moved)]

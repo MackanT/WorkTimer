@@ -20,7 +20,7 @@ from ..auth import AuthError
 from ..config import ConfigLoader
 from ..pg_connection import LOCAL_USER
 from ..ui.elements import NavigationBar
-from .events import PageEventBus
+from .events import PageEventBus, attach_console_log, attach_root_log, log_level, user_logger
 
 # Module-level storage for AppCore instances (per-client, by client ID)
 _app_cores: Dict[str, "AppCore"] = {}
@@ -134,8 +134,7 @@ async def _start_in_background(user_key: int, query_engine):
     try:
         await tracker_engine_for(user_key, query_engine)
     except Exception as e:
-        logging.getLogger(f"AppCore.user{user_key}").warning(
-            f"Starting the trackers failed: {e}")
+        user_logger("AppCore", user_key).warning(f"Starting the trackers failed: {e}")
         _not_connected(user_key, resets, NOT_CONNECTED)
 
 
@@ -171,13 +170,13 @@ async def tracker_engine_for(user_key: int, query_engine=None, start=None):
 
 async def _start_new_engine(user_key: int, query_engine) -> str:
     """Start a new engine for the user over their data layer `query_engine`,
-    its logs on the user's own loggers (their tabs' Log pages show them)."""
+    its logs on the user's own loggers (their Log, in either app, shows them:
+    stored with no tab open too, spec next-ui-build-5 D8)."""
     from ..globals import TrackerEngine
 
     engine = TrackerEngine(query_engine=query_engine,
-                           log_engine=logging.getLogger(f"DevOps.user{user_key}"))
-    return await start_tracker_engine(user_key, engine,
-                                      logging.getLogger(f"AppCore.user{user_key}"))
+                           log_engine=user_logger("DevOps", user_key))
+    return await start_tracker_engine(user_key, engine, user_logger("AppCore", user_key))
 
 
 async def start_tracker_engine(user_key: int, engine, log: logging.Logger,
@@ -380,11 +379,13 @@ class AppCore:
         several browser tabs a user's logger carries one EventBusLogHandler per
         live tab of theirs — each of their Log pages sees their logs, and no
         other user's. detach_log_handlers() removes this client's handlers again
-        on disconnect.
+        on disconnect. The user's shared buffer has one handler of its own on
+        the logger (events.user_logger), however many tabs are open, and keeps
+        it after they close (spec next-ui-build-5 D8).
         """
         from .events import EventBusLogHandler
 
-        logger = logging.getLogger(f"{name}.user{self.user_key}")
+        logger = user_logger(name, self.user_key)
 
         # Early return if THIS client's handler is already attached (another
         # client's handler on the same logger must not short-circuit ours).
@@ -413,42 +414,38 @@ class AppCore:
         self._log_handlers.clear()
 
     def _attach_root_logger_handler(self):
-        """Attach EventBus + console handlers to root logger for global log capture."""
+        """Attach EventBus + console handlers to root logger for global log capture
+        (single-user mode: also the user's shared buffer's, once per process).
+        main.py attached the console's at startup in both modes, and in single-user
+        mode the buffer's too (tickets 22, 23): their checks keep this tab from
+        adding them twice."""
         if self._root_logger_attached:
             return
 
         from .events import EventBusLogHandler
 
         root = logging.getLogger()
-        level = logging.DEBUG if self.debug else logging.INFO
+        level = log_level(self.debug)
 
         # Console handler — once per process, not per client
-        if not any(
-            isinstance(h, logging.StreamHandler)
-            and not isinstance(h, EventBusLogHandler)
-            for h in root.handlers
-        ):
-            fmt = logging.Formatter(
-                "%(asctime)s | %(levelname)-8s | %(name)-12s :: %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            )
-            console = logging.StreamHandler()
-            console.setFormatter(fmt)
-            console.setLevel(level)
-            root.addHandler(console)
+        attach_console_log(level)
 
-        # EventBus handler for this client (other clients keep theirs). The
-        # root logger carries every library's and every user's records, so
-        # when several people sign in it stays on the server console only.
+        # EventBus handler for this client (other clients keep theirs), and
+        # one handler for the user's shared buffer, once per process (spec
+        # next-ui-build-5 D8). The root logger carries every library's and
+        # every user's records, so when several people sign in it stays on the
+        # server console only.
         from ..auth import auth_config
 
-        if not auth_config().multi_user and not any(
-            isinstance(h, EventBusLogHandler) and h.event_bus is self.event_bus
-            for h in root.handlers
-        ):
-            handler = EventBusLogHandler(self.event_bus, self.user_key)
-            root.addHandler(handler)
-            self._log_handlers.append((root, handler))
+        if not auth_config().multi_user:
+            attach_root_log(self.user_key)
+            if not any(
+                isinstance(h, EventBusLogHandler) and h.event_bus is self.event_bus
+                for h in root.handlers
+            ):
+                handler = EventBusLogHandler(self.event_bus, self.user_key)
+                root.addHandler(handler)
+                self._log_handlers.append((root, handler))
         root.setLevel(level)
 
         self._root_logger_attached = True

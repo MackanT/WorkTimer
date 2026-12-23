@@ -69,12 +69,32 @@ takes none, so the pool and the slot are its bound.
 A token goes in only to be encrypted and stored (C3): no answer holds one,
 and Test connection's message and the provider's log lines while it
 connects have the tokens it used taken out (_Redacting).
+
+Settings → Trackers' sync card (spec next-ui-build-5 D7, ticket 03): GET
+/api/tracker/sync says where the user's trackers are (`none` when no
+customer of theirs uses one; `connecting` while their engine starts or
+waits out its pause, the start made in the background as the options make
+it; else `ready`), whether a sync of their engine runs, whoever started it
+(TrackerEngine.sync_running), when its last incremental and full syncs
+ended (the engine's server-local stamps, answered in the user's zone), and
+how their last Sync now or Full sync ended (SYNCS, in memory since the
+server started). POST /api/tracker/sync starts refresh_tracker_data in the
+background and answers 202 at once, with the status and the id its result
+will get; 409 while a sync runs or while the state is not `ready`. Each
+result the route records carries an id one above the user's last (ticket
+17): the page tells its own result by it, as two results can end in the
+same second, which their finished_at cannot tell apart. Nothing waits for
+a sync: the page polls the status while it runs. refresh_tracker_data
+answers nothing, so a sync that set neither stamp ended without a status
+(no connection, or the tracker's fetch failed): not ok, "see the Log",
+where the engine wrote why.
 """
 
 import asyncio
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, tzinfo
 from typing import Annotated
 
 import pandas as pd
@@ -82,6 +102,7 @@ from fastapi import APIRouter, Path, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from .. import clock
 from ..tracker_options import default_item, tracker_choices
 from ..core import app as core_app
 from ..pg_database import (
@@ -101,6 +122,11 @@ from .models import (
     ConnectionTest,
     DeletedTracker,
     DeleteTracker,
+    StartSync,
+    SyncResult,
+    SyncStarted,
+    SyncState,
+    SyncStatus,
     Tracker,
     TrackerItem,
     TrackerOptions,
@@ -128,6 +154,37 @@ REDACTED = "[token]"
 
 REQUESTS = RequestIds()
 """The tracker writes' ids (add, update, delete), each user's, kept for 24 hours."""
+
+SYNC_RUNNING = "A sync is already running"
+STILL_CONNECTING = "Your trackers are still connecting"
+SYNC_DONE = "Sync done"
+FULL_SYNC_DONE = "Full sync done"
+SYNC_DID_NOT_FINISH = "The sync did not finish: see the Log"
+
+
+class UserSyncs:
+    """Each user's Sync now or Full sync started here: the one running (its
+    task, held so it is not collected), how the last one ended and the id
+    the last one started got, since the server started. In memory, by user
+    key; on the event loop only."""
+
+    def __init__(self):
+        self.tasks: dict[int, asyncio.Task] = {}
+        self.results: dict[int, SyncResult] = {}
+        self.last_ids: dict[int, int] = {}
+
+    def running(self, user_key: int) -> bool:
+        task = self.tasks.get(user_key)
+        return task is not None and not task.done()
+
+    def next_id(self, user_key: int) -> int:
+        """The id of a sync the user starts now, its result's: one above
+        their last (1 for their first)."""
+        self.last_ids[user_key] = self.last_ids.get(user_key, 0) + 1
+        return self.last_ids[user_key]
+
+
+SYNCS = UserSyncs()
 
 
 def new_test_pool() -> ThreadPoolExecutor:
@@ -212,6 +269,103 @@ async def tracker_options(
                for o in choices.items],
         selected_id=choices.selected_id, default_id=default_id)
     return JSONResponse(jsonable_encoder(options))
+
+
+@router.get("/tracker/sync", response_model=SyncStatus)
+async def sync_status(user: CurrentUser) -> JSONResponse:
+    """The user's tracker sync: whether their trackers are ready, whether a
+    sync runs (whoever started it), when the last incremental and full
+    syncs ended and how their last Sync now or Full sync ended, the times
+    in the user's zone. Never waits: while the trackers are not connected
+    the answer is connecting, and they are started in the background (not
+    within a minute after a connect that failed)."""
+    state, engine = await _sync_state(user)
+    return JSONResponse(jsonable_encoder(await _sync_status(user, state, engine)))
+
+
+@router.post(
+    "/tracker/sync",
+    response_model=SyncStarted,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"model": ApiError,
+                     "description": "A sync runs already, or the trackers are not ready"}},
+)
+async def start_sync(user: CurrentUser, body: StartSync) -> JSONResponse:
+    """Start a sync of the user's trackers in the background, the latest
+    changes only or (full) every work item again, and answer the status at
+    once, running, with the id its result will get (result_id): a full sync
+    can take minutes. Poll GET /api/tracker/sync while it runs; once it has
+    ended, the last_result with that id says how. 409 "A sync is already
+    running" while one runs, and "Your trackers are still connecting" while
+    the state is not ready."""
+    state, engine = await _sync_state(user)
+    # No await from here to the task's start: two requests never start two.
+    if _sync_running(user.key, engine):
+        return JSONResponse({"detail": SYNC_RUNNING}, status_code=409)
+    if state != "ready":
+        return JSONResponse({"detail": STILL_CONNECTING}, status_code=409)
+    result_id = SYNCS.next_id(user.key)
+    SYNCS.tasks[user.key] = asyncio.create_task(_sync(user.key, engine, body.full, result_id))
+    started = SyncStarted(**dict(await _sync_status(user, state, engine)), result_id=result_id)
+    return JSONResponse(jsonable_encoder(started), status_code=202)
+
+
+async def _sync_state(user: ApiUser) -> tuple[SyncState, object | None]:
+    """The user's sync state, and their engine when it is ready. Connecting
+    starts it in the background, as the options do: never twice, and not
+    within the pause after a connect that failed."""
+    connections = await user.call("get_tracker_connections")
+    if connections.empty:
+        return "none", None
+    engine = core_app.get_tracker_engine(user.key)
+    if engine is None:
+        core_app.start_tracker_engine_in_background(user.key, user.query_engine)
+        return "connecting", None
+    return "ready", engine
+
+
+def _sync_running(user_key: int, engine) -> bool:
+    """A sync of the user's runs: one of their ready engine's, or the Sync
+    now or Full sync started here (still running on an engine a restart
+    has replaced since)."""
+    return SYNCS.running(user_key) or (engine is not None and engine.sync_running)
+
+
+async def _sync_status(user: ApiUser, state: SyncState, engine) -> SyncStatus:
+    zone = await user.timezone()
+    result = SYNCS.results.get(user.key)
+    if result is not None:
+        result = result.model_copy(update={"finished_at": _in_zone(result.finished_at, zone)})
+    return SyncStatus(
+        state=state, running=_sync_running(user.key, engine),
+        last_sync=_in_zone(engine.last_incremental_sync if engine else None, zone),
+        last_full_sync=_in_zone(engine.last_full_sync if engine else None, zone),
+        last_result=result)
+
+
+def _in_zone(moment: datetime | None, zone: tzinfo) -> datetime | None:
+    """`moment` in `zone`, to the second: a naive one is on the server's
+    clock (the engine's sync stamps)."""
+    return None if moment is None else moment.astimezone(zone).replace(microsecond=0)
+
+
+async def _sync(user_key: int, engine, full: bool, result_id: int) -> None:
+    """Run the sync on `engine` and keep how it ended for the user, as the
+    result `result_id`."""
+    stamps = (engine.last_incremental_sync, engine.last_full_sync)
+    try:
+        await engine.refresh_tracker_data(incremental=not full)
+    except Exception as e:
+        engine.log.error(f"{'Full sync' if full else 'Sync now'} failed: {e}")
+        ok, message = False, str(e) or type(e).__name__
+    else:
+        # A sync with a status sets its stamp, a new datetime each time (an
+        # incremental one with nothing cached runs in full: either stamp).
+        ok = any(new is not old for new, old in
+                 zip((engine.last_incremental_sync, engine.last_full_sync), stamps))
+        message = (FULL_SYNC_DONE if full else SYNC_DONE) if ok else SYNC_DID_NOT_FINISH
+    SYNCS.results[user_key] = SyncResult(id=result_id, full=full, ok=ok, message=message,
+                                         finished_at=clock.now_utc())
 
 
 @router.get("/trackers", response_model=Trackers)
