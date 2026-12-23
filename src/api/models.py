@@ -1391,6 +1391,10 @@ class LogLines(BaseModel):
     last: int = Field(
         description="The newest seq the server keeps for the user; 0 for none. Below the "
                     "`after` asked with, the server restarted: ask again from 0")
+    boot: str = Field(
+        description="An id the server drew when it started: the same in every answer while "
+                    "it runs, another after a restart. Not the last answer's: the server "
+                    "restarted, ask again from 0")
 
 
 # ── Help (GET /api/help/docs, /docs/{key} and /about; next-ui-build-5 D9) ───

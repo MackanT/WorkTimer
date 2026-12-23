@@ -7,9 +7,10 @@
  * - **Polling:** GET /api/log?after=<the newest seq the page has> at once,
  *   then every POLL_MS (3 s) while the section is shown, not paused and the
  *   browser tab visible. A tab that comes back into view asks at once. A
- *   server that restarted is asked again from 0 at once. A failed request
- *   shows its error above the lines and the polling goes on; a signed-out tab
- *   stops (its banner says why).
+ *   server that restarted (an answer with another `boot` than the last one,
+ *   or a `last` below the `after` asked with: logLines.ts) is asked again from
+ *   0 at once. A failed request shows its error above the lines and the
+ *   polling goes on; a signed-out tab stops (its banner says why).
  * - **State:** a dot and "Live" or "Paused", with Pause / Resume. Pause stops
  *   the polling: an answer on its way is dropped, and nothing new shows until
  *   Resume, which asks at once.
@@ -250,9 +251,10 @@ function useLog(paused: boolean): Log {
           signal: controller.signal,
         });
         if (stopped) return;
+        const again = restarted(store.current, asked, answer);
         apply(mergeLines(store.current, asked, answer));
         setError(null);
-        if (restarted(asked, answer)) next = 0; // from 0, at once
+        if (again) next = 0; // from 0, at once
       } catch (caught) {
         if (stopped || caught instanceof SignedOutError) return;
         setError(caught);

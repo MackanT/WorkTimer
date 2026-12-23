@@ -6,9 +6,17 @@
  *
  * - **The lines:** the page asks with the newest seq it has (`after`) and
  *   merges the answer in by seq, oldest first, keeping at most MAX_LINES, as
- *   the server's buffer does. An answer whose `last` is below the `after`
- *   asked with comes from a server that restarted: the page starts again from
- *   0, with nothing kept.
+ *   the server's buffer does.
+ * - **A restart** (D8, amended; ticket 21): every answer carries the server's
+ *   `boot`, an id it drew when it started, and the page keeps its last
+ *   answer's. An answer with another `boot` comes from a server that
+ *   restarted, whatever its `last`: its seqs count from 1 again, shared by
+ *   every user, so they can pass the page's `after` before it asks. The page
+ *   then starts again from 0, with nothing kept. An answer whose `last` is
+ *   below the `after` asked with still counts as a restart too: within one
+ *   process it never is, so the check costs nothing and keeps a server that
+ *   sends no `boot` covered. The first answer, with no `boot` kept yet, is no
+ *   restart.
  * - **Clear** marks the newest seq the page has: the lines up to it leave the
  *   view, those after it come in as before. The server's buffer is untouched.
  * - **The filters:** a level (All, Warnings and errors, Errors), one source of
@@ -40,32 +48,39 @@ export interface LogState {
   after: number;
   /** Clear's mark: the lines up to this seq are out of the view; null before a Clear. */
   cleared: number | null;
+  /** The `boot` of the last answer: the server's id while it runs; null before the first. */
+  boot: string | null;
 }
 
-/** A page that has nothing yet, or starts again. */
-export const EMPTY_LOG: LogState = { lines: [], after: 0, cleared: null };
+/** A page that has nothing yet. */
+export const EMPTY_LOG: LogState = { lines: [], after: 0, cleared: null, boot: null };
 
 /**
- * Whether the answer to a request with `after` comes from a server that
- * restarted: the newest seq it keeps is below the one the page has (D8).
+ * Whether the answer to a request with `asked` comes from a server that
+ * restarted since the page's last answer (D8, amended): its `boot` is another
+ * than the one the page keeps, or the newest seq it keeps is below `asked`.
+ * The first answer is no restart.
  */
-export function restarted(after: number, answer: LogAnswer): boolean {
-  return answer.last < after;
+export function restarted(state: LogState, asked: number, answer: LogAnswer): boolean {
+  return (state.boot !== null && answer.boot !== state.boot) || answer.last < asked;
 }
 
 /**
  * The page's lines with the answer to a request with `asked` merged in: the
  * lines newer than the page's newest, in seq order after the ones it has, the
- * oldest dropped past MAX_LINES. After a restart the page starts again:
- * nothing kept, `after` 0, no Clear mark (the old seqs mean nothing now).
+ * oldest dropped past MAX_LINES, and the answer's `boot` kept. After a restart
+ * the page starts again: nothing kept, `after` 0, no Clear mark (the old seqs
+ * mean nothing now), and the new server's `boot`. The answer's own lines go
+ * too: they are those after the old `after`, so the page asks again from 0.
  */
 export function mergeLines(state: LogState, asked: number, answer: LogAnswer): LogState {
-  if (restarted(asked, answer)) return EMPTY_LOG;
-  const newest = state.lines.length ? state.lines[state.lines.length - 1].seq : 0;
+  if (restarted(state, asked, answer)) return { ...EMPTY_LOG, boot: answer.boot };
+  const known = state.boot === answer.boot ? state : { ...state, boot: answer.boot };
+  const newest = known.lines.length ? known.lines[known.lines.length - 1].seq : 0;
   const fresh = answer.lines.filter((line) => line.seq > newest).sort((a, b) => a.seq - b.seq);
-  if (!fresh.length) return state;
-  const lines = [...state.lines, ...fresh].slice(-MAX_LINES);
-  return { ...state, lines, after: Math.max(state.after, lines[lines.length - 1].seq) };
+  if (!fresh.length) return known;
+  const lines = [...known.lines, ...fresh].slice(-MAX_LINES);
+  return { ...known, lines, after: Math.max(known.after, lines[lines.length - 1].seq) };
 }
 
 /** The page after Clear: every line it has leaves the view; newer ones still come in. */

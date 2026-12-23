@@ -466,8 +466,8 @@ export interface paths {
         };
         /**
          * Log Lines
-         * @description The user's log lines after `after`, oldest first, and the newest seq
-         *     the server keeps for them.
+         * @description The user's log lines after `after`, oldest first, the newest seq the
+         *     server keeps for them, and the process's boot id.
          */
         get: operations["log_lines"];
         put?: never;
@@ -2074,6 +2074,11 @@ export interface components {
          * @description The user's log lines after a seq (GET /api/log).
          */
         LogLines: {
+            /**
+             * Boot
+             * @description An id the server drew when it started: the same in every answer while it runs, another after a restart. Not the last answer's: the server restarted, ask again from 0
+             */
+            boot: string;
             /**
              * Last
              * @description The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0

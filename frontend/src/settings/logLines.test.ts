@@ -45,11 +45,15 @@ const LINES: LogLine[] = [
   line(7, "DEBUG", "AppCore", "Cache refreshed"),
 ];
 
+/** The server's boot id while it runs; a restart draws another. */
+const BOOT = "3f2a9c";
+
 function answer(
   lines: LogLine[],
   last = lines.length ? lines[lines.length - 1].seq : 0,
+  boot = BOOT,
 ): LogAnswer {
-  return { lines, last };
+  return { lines, last, boot };
 }
 
 function seqs(lines: readonly LogLine[]): number[] {
@@ -96,15 +100,51 @@ describe("merging the answers", () => {
     expect(state.after).toBe(2_300);
   });
 
-  it("starts again from 0 when the server restarted: its newest seq is below the page's", () => {
+  it("keeps the boot of its last answer, also one without new lines", () => {
+    const first = mergeLines(EMPTY_LOG, 0, answer([]));
+    expect(first).toEqual({ ...EMPTY_LOG, boot: BOOT });
+    expect(mergeLines(first, 0, answer([]))).toBe(first);
+    expect(mergeLines(first, 0, answer(LINES.slice(0, 2))).boot).toBe(BOOT);
+  });
+
+  it("takes the first answer, with no boot kept yet, as no restart", () => {
+    expect(EMPTY_LOG.boot).toBeNull();
+    expect(restarted(EMPTY_LOG, 0, answer(LINES))).toBe(false);
+    expect(seqs(mergeLines(EMPTY_LOG, 0, answer(LINES)).lines)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("starts again from 0 on another boot, also when its last is above the page's after", () => {
+    // The page has 1-7 and a Clear mark; the server restarted, and its shared
+    // seq has passed 7 already: the new process's lines 1-12, asked after 7.
     const state = clearLog(mergeLines(EMPTY_LOG, 0, answer(LINES)));
-    expect(restarted(7, answer([], 7))).toBe(false);
-    expect(restarted(7, answer([], 0))).toBe(true);
-    expect(restarted(7, answer([], 3))).toBe(true);
-    expect(restarted(0, answer([], 0))).toBe(false);
+    const started = Array.from({ length: 12 }, (_, i) =>
+      line(i + 1, "INFO", "AppCore", `New #${i + 1}`),
+    );
+    const restart = answer(started.slice(7), 12, "b71e04");
+    expect(restarted(state, 7, answer([], 7))).toBe(false);
+    expect(restarted(state, 7, restart)).toBe(true);
+
+    const again = mergeLines(state, 7, restart);
+    // Nothing kept, the answer's 8-12 neither: the page asks again from 0.
+    expect(again).toEqual({ ...EMPTY_LOG, boot: "b71e04" });
+    expect(again.lines).toEqual([]);
+
+    const fresh = mergeLines(again, 0, answer(started, 12, "b71e04"));
+    expect(restarted(again, 0, answer(started, 12, "b71e04"))).toBe(false);
+    expect(seqs(visibleLines(fresh))).toEqual(seqs(started)); // the new process's 1-12
+    expect(fresh.lines.map((item) => item.message)).not.toContain(LINES[0].message);
+    expect(fresh.cleared).toBeNull();
+  });
+
+  it("also starts again from 0 when the server's newest seq is below the page's", () => {
+    const state = clearLog(mergeLines(EMPTY_LOG, 0, answer(LINES)));
+    expect(restarted(state, 7, answer([], 7))).toBe(false);
+    expect(restarted(state, 7, answer([], 0))).toBe(true);
+    expect(restarted(state, 7, answer([], 3))).toBe(true);
+    expect(restarted(EMPTY_LOG, 0, answer([], 0))).toBe(false);
 
     const again = mergeLines(state, 7, answer([], 3));
-    expect(again).toEqual(EMPTY_LOG); // nothing kept, from 0, no Clear mark
+    expect(again).toEqual({ ...EMPTY_LOG, boot: BOOT }); // nothing kept, from 0, no Clear mark
     const fresh = mergeLines(again, 0, answer([line(1, "INFO", "AppCore", "Started")]));
     expect(seqs(visibleLines(fresh))).toEqual([1]);
   });

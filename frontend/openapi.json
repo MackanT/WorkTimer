@@ -1572,6 +1572,11 @@
       "LogLines": {
         "description": "The user's log lines after a seq (GET /api/log).",
         "properties": {
+          "boot": {
+            "description": "An id the server drew when it started: the same in every answer while it runs, another after a restart. Not the last answer's: the server restarted, ask again from 0",
+            "title": "Boot",
+            "type": "string"
+          },
           "last": {
             "description": "The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0",
             "title": "Last",
@@ -1588,7 +1593,8 @@
         },
         "required": [
           "lines",
-          "last"
+          "last",
+          "boot"
         ],
         "title": "LogLines",
         "type": "object"
@@ -5438,7 +5444,7 @@
     },
     "/api/log": {
       "get": {
-        "description": "The user's log lines after `after`, oldest first, and the newest seq\nthe server keeps for them.",
+        "description": "The user's log lines after `after`, oldest first, the newest seq the\nserver keeps for them, and the process's boot id.",
         "operationId": "log_lines",
         "parameters": [
           {

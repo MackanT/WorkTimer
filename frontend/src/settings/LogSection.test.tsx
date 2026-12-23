@@ -57,6 +57,8 @@ function json(body: unknown, status = 200): Response {
 interface Server {
   /** The user's buffer, oldest first. */
   lines: LogLine[];
+  /** The server's boot id: another after a restart. */
+  boot: string;
   /** The `after` of each GET /api/log, in order. */
   asked: number[];
   /** Every request: method and path. */
@@ -70,7 +72,7 @@ let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
 function mockServer(lines: LogLine[] = LINES): Server {
-  server = { lines: [...lines], asked: [], requests: [] };
+  server = { lines: [...lines], boot: "first-boot", asked: [], requests: [] };
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
@@ -88,6 +90,7 @@ function mockServer(lines: LogLine[] = LINES): Server {
         return json({
           lines: kept.filter((item) => item.seq > after),
           last: kept.length ? kept[kept.length - 1].seq : 0,
+          boot: server.boot,
         });
       }
       return json({ detail: "Not found" }, 404);
@@ -251,6 +254,32 @@ describe("polling", () => {
     expect(server.asked).toEqual([0, 5, 0]); // again from 0, at once
   });
 
+  it("starts again from 0 when the server restarted with another boot, its last above the page's", async () => {
+    mockServer();
+    await renderLog();
+
+    // The server restarted, and the seq every user shares has passed the
+    // page's 5 already: its own lines run 1-8, and asked after 5 it would
+    // answer only 6-8.
+    server.boot = "second-boot";
+    server.lines = Array.from({ length: 8 }, (_, i) =>
+      line(i + 1, "INFO", "AppCore", `New process #${i + 1}`),
+    );
+    await nextPoll();
+
+    await waitFor(() => expect(rows()).toHaveLength(8));
+    expect(rows()).toEqual(
+      [...server.lines].reverse().map((item) => `15:20:0${item.seq} INFO AppCore ${item.message}`),
+    );
+    expect(lines()).not.toHaveTextContent("Signed in: starting the tracker engine");
+    expect(server.asked).toEqual([0, 5, 0]); // again from 0, at once
+
+    log(line(9, "INFO", "AppCore", "Still the second boot"));
+    await nextPoll();
+    expect(server.asked).toEqual([0, 5, 0, 8]);
+    expect(rows()[0]).toBe("15:20:09 INFO AppCore Still the second boot");
+  });
+
   it("shows a failed request's error and goes on polling", async () => {
     mockServer();
     await renderLog();
@@ -320,7 +349,9 @@ describe("Pause and Resume", () => {
     await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
     await waitFor(() => expect(server.asked).toHaveLength(2));
     await u.click(screen.getByRole("button", { name: PAUSE }));
-    answer(json({ lines: [line(6, "INFO", "AppCore", "Too late")], last: 6 }));
+    answer(
+      json({ lines: [line(6, "INFO", "AppCore", "Too late")], last: 6, boot: server.boot }),
+    );
     await act(() => vi.advanceTimersByTimeAsync(0));
 
     expect(rows()).toHaveLength(5);

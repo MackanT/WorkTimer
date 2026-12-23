@@ -208,14 +208,21 @@ const LINES: LogLine[] = [
   line(6, "WARNING", "Database", "Slow query: 1.8 s (a report for 2026)"),
 ];
 
-/** GET /api/log answers `lines` as the user's buffer. */
+/** The mocked server's boot id: one server, never restarting. */
+const BOOT = "e2e-mocked-log";
+
+/** GET /api/log answers `lines` as the user's buffer, from one server (BOOT). */
 async function answerLog(page: Page, lines: LogLine[]): Promise<void> {
   const last = lines.length ? lines[lines.length - 1].seq : 0;
   await page.route(
     (url) => url.pathname === "/api/log",
     (route) => {
       const after = Number(new URL(route.request().url()).searchParams.get("after"));
-      const answer: LogAnswer = { lines: lines.filter((item) => item.seq > after), last };
+      const answer: LogAnswer = {
+        lines: lines.filter((item) => item.seq > after),
+        last,
+        boot: BOOT,
+      };
       return route.fulfill({ json: answer });
     },
   );

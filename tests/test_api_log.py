@@ -1,8 +1,9 @@
-"""The log API (spec next-ui-build-5 D8, ticket 04): GET /api/log?after=<seq>
-answers {lines, last}, the user's lines after `seq`, oldest first, each {seq,
-time (the user's zone), level, source, message}, and the newest seq kept. A
-page asking above `last` (the server restarted) gets no lines. Each user gets
-their own lines only, and the route needs a sign-in.
+"""The log API (spec next-ui-build-5 D8, tickets 04 and 21): GET
+/api/log?after=<seq> answers {lines, last, boot}, the user's lines after
+`seq`, oldest first, each {seq, time (the user's zone), level, source,
+message}, the newest seq kept, and the id the process drew at startup. A page
+asking above `last` (the server restarted) gets no lines. Each user gets their
+own lines only, and the route needs a sign-in.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, a
@@ -12,7 +13,10 @@ and data layer log, with no NiceGUI tab open.
 """
 
 import logging
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -23,9 +27,12 @@ import main
 from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth
 from src import globals as wt_globals
+from src.api import routes_log
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
 from src.core import events
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class _App(FastAPI):
@@ -127,7 +134,7 @@ def test_the_users_lines_oldest_first_with_seq_time_level_source_and_message(cli
 
     assert response.status_code == 200
     answer = response.json()
-    assert set(answer) == {"lines", "last"}
+    assert set(answer) == {"lines", "last", "boot"}
     assert _mine(answer, "AppCore", "DevOps", "Database")[-3:] == [
         ("AppCore", "INFO", "Connecting the trackers"),
         ("DevOps", "WARNING", "Jira answered 503"),
@@ -170,7 +177,8 @@ def test_after_answers_only_the_newer_lines_and_last_stays_the_newest(client, ap
     assert _mine(answer, "AppCore") == [("AppCore", "INFO", "two"), ("AppCore", "INFO", "three")]
     assert answer["last"] == answer["lines"][-1]["seq"]
     # Nothing new: no lines, the same last.
-    assert _log(client, after=answer["last"]).json() == {"lines": [], "last": answer["last"]}
+    assert _log(client, after=answer["last"]).json() == {
+        "lines": [], "last": answer["last"], "boot": routes_log.BOOT}
 
 
 @pytest.mark.postgres
@@ -184,7 +192,7 @@ def test_after_above_last_is_a_restart_no_lines_and_the_servers_last(client, app
 
     answer = _log(client, after=last + 10_000).json()
 
-    assert answer == {"lines": [], "last": last}
+    assert answer == {"lines": [], "last": last, "boot": routes_log.BOOT}
     assert _mine(_log(client, after=0).json(), "AppCore")[-1] == (
         "AppCore", "INFO", "after the restart")
 
@@ -194,7 +202,44 @@ def test_an_empty_buffer_answers_last_0(client, app_db, buffers):
     _log(client)
     buffers.clear()  # the server's buffer as after a restart, before anything logged
 
-    assert _log(client, after=7).json() == {"lines": [], "last": 0}
+    assert _log(client, after=7).json() == {"lines": [], "last": 0, "boot": routes_log.BOOT}
+
+
+# ── The boot id (ticket 21) ─────────────────────────────────────────────────
+
+
+@pytest.mark.postgres
+def test_every_answer_of_one_process_has_the_same_boot_a_non_empty_string(client, app_db):
+    first = _log(client).json()
+    events.user_logger("AppCore", 1).info("between the two")
+    second = _log(client, after=first["last"]).json()
+
+    assert isinstance(first["boot"], str) and first["boot"]
+    assert second["boot"] == first["boot"] == routes_log.BOOT
+
+
+@pytest.mark.postgres
+def test_the_boot_is_the_processs_not_drawn_per_request(client, app_db, monkeypatch):
+    """The answer carries the id the module drew when the process imported
+    it: another process's (a restart's) is what the page sees then."""
+    monkeypatch.setattr(routes_log, "BOOT", "after-a-restart")
+
+    assert {_log(client).json()["boot"], _log(client, after=3).json()["boot"]} == {
+        "after-a-restart"}
+
+
+def test_each_process_draws_another_boot():
+    """A restart is a new process: it imports routes_log afresh and draws
+    another id."""
+    def drawn() -> str:
+        return subprocess.run(
+            [sys.executable, "-c", "from src.api import routes_log; print(routes_log.BOOT)"],
+            cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout.split()[-1]
+
+    first, second = drawn(), drawn()
+
+    assert first and second and first != second
+    assert routes_log.BOOT not in (first, second)
 
 
 @pytest.mark.postgres
