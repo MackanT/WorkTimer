@@ -439,3 +439,146 @@ def test_a_files_counts_are_the_accounts_once_it_is_loaded(db, v5_file, pg_schem
     assert exported.running == 1
     importer.load(exported, other)
     assert other.account_counts() == exported.account_counts
+
+
+# ── Both apps' Import: the before-import backup (spec next-ui-build-6 D3) ───
+#
+# NiceGUI's import card (Settings → Data → Import) and POST
+# /api/data/import/confirm both import through load_with_backup, and write a
+# zip's notes and settings through import_bundle.place_files.
+
+
+def _backups(tmp_path):
+    """User 1's backups folder, beside the db_file the helpers are given."""
+    return tmp_path / "data" / "backups"
+
+
+def _db_file(tmp_path) -> str:
+    return str(tmp_path / "data" / "worktimer.db")
+
+
+def test_replace_everything_saves_the_account_as_a_before_import_backup_first(db, v5_file,
+                                                                              tmp_path):
+    import gzip
+    import json
+
+    from src.services.backups import backup_tag, list_backups
+
+    _report(db, v5_file)
+    db.insert_customer("Delta", "2026-01-01", 900)
+    changed = db.account_counts()
+    prepared = importer.prepare(str(v5_file), db)
+
+    loaded = importer.load_with_backup(prepared, db, _db_file(tmp_path), replace=True)
+
+    assert loaded.result["match"].all(), loaded.result.to_string()
+    assert loaded.backup.parent == _backups(tmp_path)
+    assert loaded.backup.name.endswith("_before-import.json.gz")
+    assert backup_tag(loaded.backup.name) == "before-import"
+    assert list_backups(_db_file(tmp_path)) == [loaded.backup]
+    with gzip.open(loaded.backup, "rt", encoding="utf-8") as f:
+        assert importer.export_counts(json.load(f)) == changed  # what the account held
+    assert db.account_counts() == prepared.account_counts
+
+
+def test_an_import_into_an_empty_account_takes_no_backup(db, v5_file, tmp_path):
+    prepared = importer.prepare(str(v5_file), db)
+
+    loaded = importer.load_with_backup(prepared, db, _db_file(tmp_path))
+
+    assert loaded.backup is None
+    assert loaded.result["match"].all(), loaded.result.to_string()
+    assert not _backups(tmp_path).exists()
+
+
+def test_an_account_with_data_is_not_replaced_unless_asked_and_gets_no_backup(db, v5_file,
+                                                                              tmp_path):
+    _report(db, v5_file)
+    held = db.account_counts()
+    prepared = importer.prepare(str(v5_file), db)
+
+    with pytest.raises(importer.NeedsReplace, match="already has data"):
+        importer.load_with_backup(prepared, db, _db_file(tmp_path))
+
+    assert db.account_counts() == held
+    assert not _backups(tmp_path).exists()
+
+
+def test_problems_stop_the_import_before_any_backup(db, v5_file, tmp_path):
+    _report(db, v5_file)
+    held = db.account_counts()
+    _break_bonus(v5_file, "update bonus set end_date = '2025-05-31' where bonus_id = 1")
+    prepared = importer.prepare(str(v5_file), db)
+    assert prepared.problems
+
+    with pytest.raises(ValueError, match="Fix these first"):
+        importer.load_with_backup(prepared, db, _db_file(tmp_path), replace=True)
+
+    assert db.account_counts() == held
+    assert not _backups(tmp_path).exists()
+
+
+def test_a_before_import_backup_that_fails_imports_nothing(db, v5_file, tmp_path, monkeypatch):
+    _report(db, v5_file)
+    db.insert_customer("Delta", "2026-01-01", 900)
+    changed = db.account_counts()
+    prepared = importer.prepare(str(v5_file), db)
+
+    def full(path):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(db, "backup_to", full)
+    with pytest.raises(importer.BackupFailed, match="^Backup failed: No space left on device$"):
+        importer.load_with_backup(prepared, db, _db_file(tmp_path), replace=True)
+
+    assert db.account_counts() == changed
+
+
+def test_a_zips_notes_and_settings_land_and_the_settings_are_reloaded(tmp_path):
+    from types import SimpleNamespace
+
+    from src import import_bundle
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "mine.md").write_text("# Mine")
+    reloaded = []
+    loader = SimpleNamespace(user_folder=tmp_path / "settings", reload_config=reloaded.append)
+
+    placed = import_bundle.place_files(
+        {"plan.md": b"# Plan", "plan_assets/i.png": b"png"},
+        {"time_settings.yml": b"rounding_minutes: 15\n", "tracker_defaults.yml": b"{}\n"},
+        lambda: notes, loader)
+
+    assert (placed.notes, placed.settings, placed.error) == (
+        1, ["time_settings.yml", "tracker_defaults.yml"], None)
+    assert (placed.notes_moved / "mine.md").read_text() == "# Mine"
+    assert (notes / "plan.md").read_bytes() == b"# Plan"
+    assert (tmp_path / "settings" / "time_settings.yml").read_bytes() == b"rounding_minutes: 15\n"
+    assert reloaded == ["time_settings.yml"]  # tracker_defaults.yml is read when used
+    # Nothing to place: nothing written, nothing to say, the notes folder never asked for.
+    def unasked():
+        raise AssertionError("the notes folder was asked for")
+
+    assert import_bundle.place_files({}, {}, unasked, loader) == import_bundle.Placed()
+
+
+def test_what_fails_to_land_is_kept_and_stops_the_rest(tmp_path):
+    from types import SimpleNamespace
+
+    from src import import_bundle
+
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder")
+    loader = SimpleNamespace(user_folder=tmp_path / "settings", reload_config=print)
+
+    def unmakeable():  # as get_notes_dir, when its folder cannot be made
+        (blocked / "notes").mkdir(parents=True, exist_ok=True)
+
+    for notes_dir in (lambda: blocked / "notes", unmakeable):
+        placed = import_bundle.place_files({"plan.md": b"# Plan"},
+                                           {"time_settings.yml": b"x: 1\n"}, notes_dir, loader)
+
+        assert (placed.notes, placed.settings) == (None, None)
+        assert isinstance(placed.error, OSError)
+        assert not (tmp_path / "settings").exists()

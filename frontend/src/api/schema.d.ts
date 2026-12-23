@@ -328,6 +328,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Import
+         * @description Choose a file to import: it waits in the user's upload slot, in place
+         *     of any earlier one, and is checked. Nothing is imported until confirm.
+         */
+        post: operations["upload_import"];
+        /**
+         * Cancel Import
+         * @description Cancel: the waiting file, if any, is deleted.
+         */
+        delete: operations["cancel_import"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/import/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Import
+         * @description Import the waiting file: into an account with data only with
+         *     `replace`, after a before-import backup of it; then a zip's notes and
+         *     settings files, and the tracker engine restarts. The slot is emptied.
+         */
+        post: operations["confirm_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -1211,6 +1258,42 @@ export interface components {
             version: string;
         };
         /**
+         * AccountImported
+         * @description An import that is done (POST /api/data/import/confirm): the upload slot
+         *     is empty again.
+         */
+        AccountImported: {
+            /** @description The before-import backup of what the account held, taken first; null for an import into an empty account */
+            before_import: components["schemas"]["Backup"] | null;
+            /** @description The account after the import */
+            counts: components["schemas"]["DataCounts"];
+            /**
+             * Customers
+             * @description Per customer, before and after, by name
+             */
+            customers: components["schemas"]["ImportedCustomer"][];
+            /**
+             * Matched
+             * @description Every customer's numbers match
+             */
+            matched: boolean;
+            /**
+             * Note Files
+             * @description The zip's notes written; 0 for any other file
+             */
+            note_files: number;
+            /**
+             * Settings Files
+             * @description The zip's settings files written; 0 for any other file
+             */
+            settings_files: number;
+            /**
+             * Warning
+             * @description The data is imported, but writing the zip's notes and settings failed: "The data is imported, but its notes and settings failed: <error>"; null otherwise
+             */
+            warning?: string | null;
+        };
+        /**
          * AddCustomer
          * @description Add a customer (POST /api/customers): a new one is in SEK.
          */
@@ -1601,6 +1684,18 @@ export interface components {
              * @description Its first day
              */
             valid_from: string;
+        };
+        /**
+         * ConfirmImport
+         * @description Import the waiting file (POST /api/data/import/confirm).
+         */
+        ConfirmImport: {
+            /**
+             * Replace
+             * @description Replace everything in this account: needed when it has data, which is saved as a before-import backup first
+             * @default false
+             */
+            replace: boolean;
         };
         /**
          * ConnectionResult
@@ -2145,6 +2240,88 @@ export interface components {
              * @description The doc's Markdown, from docs/ as written
              */
             markdown: string;
+        };
+        /**
+         * ImportPreview
+         * @description The file waiting in the user's upload slot, checked (POST
+         *     /api/data/import): nothing is written until confirm.
+         */
+        ImportPreview: {
+            /**
+             * Account Empty
+             * @description The account holds nothing to replace: confirm needs no `replace` and takes no backup
+             */
+            account_empty: boolean;
+            /**
+             * Expires
+             * Format: date-time
+             * @description When the file stops waiting, in the user's zone (30 minutes after the upload): confirm then answers 410
+             */
+            expires: string;
+            /** @description The file, as the account will hold it once imported */
+            file: components["schemas"]["DataCounts"];
+            /**
+             * Kind
+             * @description A WorkTimer 5.x database, a zip of a 5.x install's data folder, or a WorkTimer backup (v6 export)
+             * @enum {string}
+             */
+            kind: "5.x database" | "5.x data folder (zip)" | "v6 export";
+            /**
+             * Note Files
+             * @description The notes (.md) a zip brings, written beside the user's own (earlier ones are kept aside); 0 for any other file
+             */
+            note_files: number;
+            /**
+             * Notes
+             * @description What the import leaves out or cannot bring (tracker tokens this server cannot read, to-do tasks, entries without a project)
+             */
+            notes: string[];
+            /** @description The account now */
+            now: components["schemas"]["DataCounts"];
+            /**
+             * Problems
+             * @description What stops the import, to fix in 5.x: confirm answers 409 while there are any
+             */
+            problems: string[];
+            /**
+             * Settings Files
+             * @description The settings files a zip brings (earlier ones are kept aside); 0 for any other file
+             */
+            settings_files: number;
+        };
+        /**
+         * ImportedCustomer
+         * @description One customer's numbers before and after the import (importer.report).
+         */
+        ImportedCustomer: {
+            /** Cost After */
+            cost_after: number;
+            /** Cost Before */
+            cost_before: number;
+            /**
+             * Customer
+             * @description The customer; null for entries without one
+             */
+            customer: string | null;
+            /**
+             * Entries After
+             * @description Its time entries in the account after the import
+             */
+            entries_after: number;
+            /**
+             * Entries Before
+             * @description Its time entries in the file
+             */
+            entries_before: number;
+            /** Hours After */
+            hours_after: number;
+            /** Hours Before */
+            hours_before: number;
+            /**
+             * Match
+             * @description Entries, hours (to 0.0001 h per entry) and cost (to the öre) agree
+             */
+            match: boolean;
         };
         /**
          * ListedCustomer
@@ -4612,6 +4789,177 @@ export interface operations {
                 };
             };
             /** @description The before-restore backup could not be written ("Backup failed: <error>") and nothing was restored, or the restore failed ("Restore failed: <error>") and the account is as it was */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The file: a WorkTimer backup (.json.gz), a 5.x database (.db) or a zip of a 5.x install's data folder; at most 95 MB
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreview"];
+                };
+            };
+            /** @description Not one file as multipart/form-data: "Send one file as multipart/form-data, in the field file" */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The file cannot be read and is not kept: "This file can't be read: <error>" */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The file is over 95 MB and is not kept: "The file is over 95 MB — leave out data\backups" */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The slot is empty: a waiting file is deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountImported"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No file is waiting: none was chosen, or it was imported or cancelled ("No file is waiting: choose one first") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the account has data and `replace` is not true ("This account already has data — import into an empty account, or choose to replace everything"), the file cannot be read ("This file can't be read: <error>") or it has problems ("This file can't be imported: <problems>", with `problems`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRefused"];
+                };
+            };
+            /** @description The file waited 30 minutes and is gone: "The file has expired: choose it again." */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The before-import backup could not be written ("Backup failed: <error>") and nothing was imported, or the import failed ("Import failed: <error>") and the account is as it was; the file still waits */
             500: {
                 headers: {
                     [name: string]: unknown;

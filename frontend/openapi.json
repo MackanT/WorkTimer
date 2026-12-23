@@ -28,6 +28,71 @@
         "title": "About",
         "type": "object"
       },
+      "AccountImported": {
+        "description": "An import that is done (POST /api/data/import/confirm): the upload slot\nis empty again.",
+        "properties": {
+          "before_import": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Backup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The before-import backup of what the account held, taken first; null for an import into an empty account"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account after the import"
+          },
+          "customers": {
+            "description": "Per customer, before and after, by name",
+            "items": {
+              "$ref": "#/components/schemas/ImportedCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "matched": {
+            "description": "Every customer's numbers match",
+            "title": "Matched",
+            "type": "boolean"
+          },
+          "note_files": {
+            "description": "The zip's notes written; 0 for any other file",
+            "title": "Note Files",
+            "type": "integer"
+          },
+          "settings_files": {
+            "description": "The zip's settings files written; 0 for any other file",
+            "title": "Settings Files",
+            "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The data is imported, but writing the zip's notes and settings failed: \"The data is imported, but its notes and settings failed: <error>\"; null otherwise",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "customers",
+          "matched",
+          "counts",
+          "note_files",
+          "settings_files",
+          "before_import"
+        ],
+        "title": "AccountImported",
+        "type": "object"
+      },
       "AddCustomer": {
         "description": "Add a customer (POST /api/customers): a new one is in SEK.",
         "properties": {
@@ -709,6 +774,19 @@
           "amounts"
         ],
         "title": "BonusPlan",
+        "type": "object"
+      },
+      "ConfirmImport": {
+        "description": "Import the waiting file (POST /api/data/import/confirm).",
+        "properties": {
+          "replace": {
+            "default": false,
+            "description": "Replace everything in this account: needed when it has data, which is saved as a before-import backup first",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "ConfirmImport",
         "type": "object"
       },
       "ConnectionResult": {
@@ -1571,6 +1649,139 @@
           "markdown"
         ],
         "title": "HelpDocText",
+        "type": "object"
+      },
+      "ImportPreview": {
+        "description": "The file waiting in the user's upload slot, checked (POST\n/api/data/import): nothing is written until confirm.",
+        "properties": {
+          "account_empty": {
+            "description": "The account holds nothing to replace: confirm needs no `replace` and takes no backup",
+            "title": "Account Empty",
+            "type": "boolean"
+          },
+          "expires": {
+            "description": "When the file stops waiting, in the user's zone (30 minutes after the upload): confirm then answers 410",
+            "format": "date-time",
+            "title": "Expires",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The file, as the account will hold it once imported"
+          },
+          "kind": {
+            "description": "A WorkTimer 5.x database, a zip of a 5.x install's data folder, or a WorkTimer backup (v6 export)",
+            "enum": [
+              "5.x database",
+              "5.x data folder (zip)",
+              "v6 export"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note_files": {
+            "description": "The notes (.md) a zip brings, written beside the user's own (earlier ones are kept aside); 0 for any other file",
+            "title": "Note Files",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What the import leaves out or cannot bring (tracker tokens this server cannot read, to-do tasks, entries without a project)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "now": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account now"
+          },
+          "problems": {
+            "description": "What stops the import, to fix in 5.x: confirm answers 409 while there are any",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "settings_files": {
+            "description": "The settings files a zip brings (earlier ones are kept aside); 0 for any other file",
+            "title": "Settings Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "file",
+          "now",
+          "note_files",
+          "settings_files",
+          "notes",
+          "problems",
+          "account_empty",
+          "expires"
+        ],
+        "title": "ImportPreview",
+        "type": "object"
+      },
+      "ImportedCustomer": {
+        "description": "One customer's numbers before and after the import (importer.report).",
+        "properties": {
+          "cost_after": {
+            "title": "Cost After",
+            "type": "number"
+          },
+          "cost_before": {
+            "title": "Cost Before",
+            "type": "number"
+          },
+          "customer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer; null for entries without one",
+            "title": "Customer"
+          },
+          "entries_after": {
+            "description": "Its time entries in the account after the import",
+            "title": "Entries After",
+            "type": "integer"
+          },
+          "entries_before": {
+            "description": "Its time entries in the file",
+            "title": "Entries Before",
+            "type": "integer"
+          },
+          "hours_after": {
+            "title": "Hours After",
+            "type": "number"
+          },
+          "hours_before": {
+            "title": "Hours Before",
+            "type": "number"
+          },
+          "match": {
+            "description": "Entries, hours (to 0.0001 h per entry) and cost (to the öre) agree",
+            "title": "Match",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "customer",
+          "entries_before",
+          "entries_after",
+          "hours_before",
+          "hours_after",
+          "cost_before",
+          "cost_after",
+          "match"
+        ],
+        "title": "ImportedCustomer",
         "type": "object"
       },
       "ListedCustomer": {
@@ -5373,6 +5584,203 @@
           }
         },
         "summary": "Restore Backup",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/import": {
+      "delete": {
+        "description": "Cancel: the waiting file, if any, is deleted.",
+        "operationId": "cancel_import",
+        "responses": {
+          "204": {
+            "description": "The slot is empty: a waiting file is deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Cancel Import",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Choose a file to import: it waits in the user's upload slot, in place\nof any earlier one, and is checked. Nothing is imported until confirm.",
+        "operationId": "upload_import",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "description": "The file: a WorkTimer backup (.json.gz), a 5.x database (.db) or a zip of a 5.x install's data folder; at most 95 MB",
+                    "format": "binary",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one file as multipart/form-data: \"Send one file as multipart/form-data, in the field file\""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file cannot be read and is not kept: \"This file can't be read: <error>\""
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file is over 95 MB and is not kept: \"The file is over 95 MB — leave out data\\backups\""
+          }
+        },
+        "summary": "Upload Import",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/import/confirm": {
+      "post": {
+        "description": "Import the waiting file: into an account with data only with\n`replace`, after a before-import backup of it; then a zip's notes and\nsettings files, and the tracker engine restarts. The slot is emptied.",
+        "operationId": "confirm_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountImported"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No file is waiting: none was chosen, or it was imported or cancelled (\"No file is waiting: choose one first\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the account has data and `replace` is not true (\"This account already has data — import into an empty account, or choose to replace everything\"), the file cannot be read (\"This file can't be read: <error>\") or it has problems (\"This file can't be imported: <problems>\", with `problems`)"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file waited 30 minutes and is gone: \"The file has expired: choose it again.\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The before-import backup could not be written (\"Backup failed: <error>\") and nothing was imported, or the import failed (\"Import failed: <error>\") and the account is as it was; the file still waits"
+          }
+        },
+        "summary": "Confirm Import",
         "tags": [
           "data"
         ]

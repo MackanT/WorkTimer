@@ -304,16 +304,18 @@ def _render_tracker_defaults_card(core) -> None:
             )
 
 
-IMPORT_MAX_BYTES = 95 * 1024 * 1024  # under Cloudflare's 100 MB request limit
-
-
 def _render_import_card(core) -> None:
     """Import a WorkTimer 5.x database or a v6 export (v6 Phase 4). Checked
     first — nothing is written until Import — then loaded in one transaction,
-    with the numbers before and after, side by side."""
+    with the numbers before and after, side by side. Replace everything in
+    this account saves what it holds as a before-import backup first, as the
+    new app's import does (importer.load_with_backup; spec next-ui-build-6
+    D3)."""
     db = core.query_engine.db
     from .. import import_bundle, importer
     from .notepad import get_notes_dir
+
+    max_bytes = importer.UPLOAD_MAX_BYTES
 
     muted = UI_STYLES.get_layout_classes("muted_text")
     state = {"prepared": None}
@@ -363,12 +365,11 @@ def _render_import_card(core) -> None:
             import os
             import tempfile
 
-            data = e.content.read(IMPORT_MAX_BYTES + 1)
-            if len(data) > IMPORT_MAX_BYTES:
+            data = e.content.read(max_bytes + 1)
+            if len(data) > max_bytes:
                 summary.clear()
                 with summary:
-                    ui.label("✖ The file is over 95 MB — leave out data\\backups").classes(
-                        "text-xs text-negative")
+                    ui.label(f"✖ {importer.TOO_LARGE}").classes("text-xs text-negative")
                 return
             fd, path = tempfile.mkstemp(suffix=Path(e.name).suffix or ".bin")
             try:
@@ -396,32 +397,36 @@ def _render_import_card(core) -> None:
             if prepared is None:
                 return
             import_button.props(add="disable")
-            try:
-                result = await asyncio.to_thread(importer.load, prepared, db, replace.value)
+            try:  # replacing data: a before-import backup of it first
+                loaded = await asyncio.to_thread(
+                    importer.load_with_backup, prepared, db, core.query_engine.file_name,
+                    replace.value)
             except Exception as ex:
                 core.logger.error(f"Import failed: {ex}")
                 ui.notify(f"Import failed: {ex}", type="negative", multi_line=True)
                 _update_button(state.get("empty", True))
                 return
+            result = loaded.result
+            if loaded.backup is not None:
+                core.logger.info(f"Before the import, the account was saved as {loaded.backup.name}")
             placed = []
-            try:  # a zip's notes and settings, into this user's own folders
-                if prepared.note_files:
-                    moved = await asyncio.to_thread(
-                        import_bundle.place_notes, prepared.note_files, get_notes_dir(core.user_key))
-                    placed.append(f"{prepared.counts.get('notes', 0)} notes"
-                                  + (f" (earlier ones kept in {moved.name})" if moved else ""))
-                if prepared.setting_files:
-                    names = await asyncio.to_thread(
-                        import_bundle.place_settings, prepared.setting_files,
-                        core.config_loader.user_folder)
-                    for name in names:
-                        if name != "tracker_defaults.yml":  # read from disk when used
-                            core.config_loader.reload_config(name)
-                    placed.append(f"{len(names)} settings files (reload the page to see them)")
-            except Exception as ex:
-                core.logger.error(f"Placing the zip's notes and settings failed: {ex}")
-                ui.notify(f"The data is imported, but its notes and settings failed: {ex}",
-                          type="warning", multi_line=True)
+            if prepared.note_files or prepared.setting_files:
+                # A zip's notes and settings, into this user's own folders.
+                files = await asyncio.to_thread(
+                    import_bundle.place_files, prepared.note_files, prepared.setting_files,
+                    lambda: get_notes_dir(core.user_key), core.config_loader)
+                if files.notes is not None:
+                    placed.append(f"{files.notes} notes"
+                                  + (f" (earlier ones kept in {files.notes_moved.name})"
+                                     if files.notes_moved else ""))
+                if files.settings is not None:
+                    placed.append(f"{len(files.settings)} settings files "
+                                  "(reload the page to see them)")
+                if files.error is not None:
+                    core.logger.error(
+                        f"Placing the zip's notes and settings failed: {files.error}")
+                    ui.notify(f"{import_bundle.PLACING_FAILED}: {files.error}",
+                              type="warning", multi_line=True)
             state["prepared"] = None
             replace.set_visibility(False)
             result_box.clear()
@@ -440,7 +445,7 @@ def _render_import_card(core) -> None:
             core.force_tracker_reinit()
 
         import_button.on_click(_do_import)
-        ui.upload(on_upload=_on_upload, auto_upload=True, max_file_size=IMPORT_MAX_BYTES,
+        ui.upload(on_upload=_on_upload, auto_upload=True, max_file_size=max_bytes,
                   label="Choose a file").props('accept=".db,.gz,.zip" flat bordered').classes("w-full")
 
 

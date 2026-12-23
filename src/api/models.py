@@ -1488,3 +1488,80 @@ class RestoreRefused(ApiError):
 
     problems: list[str] | None = Field(
         None, description="The backup's problems, when they refused it; left out otherwise")
+
+
+# ── Data: the account import (/api/data/import, spec next-ui-build-6 D3) ────
+
+ImportKind = Literal["5.x database", "5.x data folder (zip)", "v6 export"]
+"""What an uploaded file is (importer.prepare)."""
+
+
+class ImportPreview(BaseModel):
+    """The file waiting in the user's upload slot, checked (POST
+    /api/data/import): nothing is written until confirm."""
+
+    kind: ImportKind = Field(
+        description="A WorkTimer 5.x database, a zip of a 5.x install's data folder, or a "
+                    "WorkTimer backup (v6 export)")
+    file: DataCounts = Field(description="The file, as the account will hold it once imported")
+    now: DataCounts = Field(description="The account now")
+    note_files: int = Field(
+        description="The notes (.md) a zip brings, written beside the user's own (earlier ones "
+                    "are kept aside); 0 for any other file")
+    settings_files: int = Field(
+        description="The settings files a zip brings (earlier ones are kept aside); 0 for any "
+                    "other file")
+    notes: list[str] = Field(
+        description="What the import leaves out or cannot bring (tracker tokens this server "
+                    "cannot read, to-do tasks, entries without a project)")
+    problems: list[str] = Field(
+        description="What stops the import, to fix in 5.x: confirm answers 409 while there "
+                    "are any")
+    account_empty: bool = Field(
+        description="The account holds nothing to replace: confirm needs no `replace` and "
+                    "takes no backup")
+    expires: AwareDatetime = Field(
+        description="When the file stops waiting, in the user's zone (30 minutes after the "
+                    "upload): confirm then answers 410")
+
+
+class ConfirmImport(BaseModel):
+    """Import the waiting file (POST /api/data/import/confirm)."""
+
+    replace: bool = Field(
+        False, description="Replace everything in this account: needed when it has data, "
+                           "which is saved as a before-import backup first")
+
+
+class ImportedCustomer(BaseModel):
+    """One customer's numbers before and after the import (importer.report)."""
+
+    customer: str | None = Field(description="The customer; null for entries without one")
+    entries_before: int = Field(description="Its time entries in the file")
+    entries_after: int = Field(description="Its time entries in the account after the import")
+    hours_before: float
+    hours_after: float
+    cost_before: float
+    cost_after: float
+    match: bool = Field(
+        description="Entries, hours (to 0.0001 h per entry) and cost (to the öre) agree")
+
+
+class AccountImported(BaseModel):
+    """An import that is done (POST /api/data/import/confirm): the upload slot
+    is empty again."""
+
+    customers: list[ImportedCustomer] = Field(
+        description="Per customer, before and after, by name")
+    matched: bool = Field(description="Every customer's numbers match")
+    counts: DataCounts = Field(description="The account after the import")
+    note_files: int = Field(description="The zip's notes written; 0 for any other file")
+    settings_files: int = Field(description="The zip's settings files written; 0 for any other "
+                                            "file")
+    before_import: Backup | None = Field(
+        description="The before-import backup of what the account held, taken first; null "
+                    "for an import into an empty account")
+    warning: str | None = Field(
+        None, description="The data is imported, but writing the zip's notes and settings "
+                          "failed: \"The data is imported, but its notes and settings failed: "
+                          "<error>\"; null otherwise")

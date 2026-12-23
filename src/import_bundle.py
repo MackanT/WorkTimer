@@ -13,6 +13,7 @@ and the unpacked size are capped before anything is read.
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -23,6 +24,7 @@ from .user_paths import NOTE_IMAGE_SUFFIXES
 
 MAX_MEMBERS = 20_000
 MAX_UNPACKED_BYTES = 300 * 1024 * 1024
+PLACING_FAILED = "The data is imported, but its notes and settings failed"
 
 
 @dataclass
@@ -127,3 +129,40 @@ def place_settings(files: dict, settings_dir: Path) -> list[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
     return sorted(n for n in files if n in ConfigLoader.USER_FILES)
+
+
+@dataclass
+class Placed:
+    """What place_files wrote: None for what the zip did not bring, or what
+    failed to be written."""
+
+    notes: int | None = None           # the notes (*.md) written
+    notes_moved: Path | None = None    # where the notes already there went
+    settings: list[str] | None = None  # the settings files written
+    error: Exception | None = None     # what stopped the rest
+
+
+def place_files(notes: dict, settings: dict, notes_dir: Callable[[], Path],
+                loader: ConfigLoader) -> Placed:
+    """A zip's notes and settings files into the user's own folders, as both
+    apps' Import write them (spec next-ui-build-6 D3): the notes into the
+    folder `notes_dir()` gives, asked only when there are notes
+    (place_notes), the settings files into the loader's user folder
+    (place_settings), each then reloaded into `loader`, so the user's tabs
+    and the API read it at once (tracker_defaults.yml is read from disk when
+    used). An error stops the rest and is kept in `error`: the data is
+    imported by then. Blocking."""
+    placed = Placed()
+    try:
+        if notes:
+            placed.notes_moved = place_notes(notes, notes_dir())
+            placed.notes = sum(1 for p in notes if p.endswith(".md"))
+        if settings:
+            names = place_settings(settings, loader.user_folder)
+            for name in names:
+                if name != "tracker_defaults.yml":  # read from disk when used
+                    loader.reload_config(name)
+            placed.settings = names
+    except Exception as e:
+        placed.error = e
+    return placed
