@@ -99,7 +99,9 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   handler at startup in both modes, and that root buffer handler in single-user mode only, so
   module and library lines, and a user logger's warnings, are printed (`docker logs`) with no tab
   open, and in single-user mode kept too; a tab adds neither again. With several users the root
-  logger feeds no buffer.
+  logger feeds no buffer. NiceGUI's Log page shows each line's time, and names its download, on
+  the user's clock (`line_text(item, core.timezone)` and `log_file_name` in src/pages/log.py), as
+  `/api/log` does.
 - **Browser preferences:** `app.storage.user` belongs to the browser, not the person, so every key
   goes through `user_paths.pref_key(core.user_key, name)`. `app.storage.general` is process-wide.
 
@@ -163,6 +165,34 @@ with a bare `datetime.now()` fails there.
   typed rows, and it computes the report. The API never waits for a tracker to connect:
   `start_tracker_engine_in_background` starts it and `/api/tracker/options` answers `syncing`
   meanwhile; a stop's "Store to tracker" uses only a ready engine.
+- **`/api/data`** (src/api/routes_data.py, Settings › Data; its docstring has the details):
+  - the backups: `GET` and `POST /api/data/backups` (the list, Back up now), and `GET
+    /api/data/backups/{name}`, the download, which serves only a name `list_backups` gives this
+    user (anything else, a path included, is 404);
+  - Restore: `GET /api/data/backups/{name}/restore` (the preview) and `POST`, which takes a
+    `before-restore` backup, runs `importer.load(replace=True)` and restarts the user's tracker
+    engine in the background. It restores the database only: notes, settings files and
+    `users.timezone` stay;
+  - the account import: `POST /api/data/import` (the upload, answering its preview), `POST
+    /api/data/import/confirm {replace}` (through `importer.load_with_backup`, then a zip's files
+    through `import_bundle.place_files`, both shared with NiceGUI's import) and `DELETE
+    /api/data/import` (Cancel);
+  - the Excel paste import, stateless (the page sends the text every time and the server parses
+    it again, never trusting entries from the page): `POST /api/data/paste/check` and
+    `/paste/import`, `GET /api/data/paste/imports` and `POST
+    /api/data/paste/imports/{batch}/undo`.
+
+  One import, restore, paste import or Undo runs at a time per user (`one_replace`): a second
+  gets 409 "An import or restore is already running".
+- **The upload slot:** the account import's file waits in `routes_data.UPLOAD_ROOT/<key>/upload`
+  (`<system temp>/worktimer-imports`, this OS user's own: 0700, no symlink, checked), outside the
+  data folder, so neither the backups folder, the daily archive nor the test copy holds it. One
+  per user: a new upload replaces it, and an import or Cancel empties it. A file over 95 MB
+  (`importer.UPLOAD_MAX_BYTES`) gets 413 before more than that is stored. A file waits 30 minutes
+  (`UPLOAD_EXPIRY_SECONDS`) by its mtime, the server's clock, so a restart keeps the count;
+  expired files are swept at the start of any import request and at each upload's expiry.
+  Confirm then answers 410 "The file has expired: choose it again.", or 404 "No file is
+  waiting", as with no file, once a restart has forgotten the expiry (it is kept in memory).
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
@@ -230,6 +260,16 @@ server is the live WorkTimer.
   token key `data-pg/.pat_key` is kept out of them: the owner holds it in a password manager. Off
   the server: Hetzner Backups and scripts/pull_backups.py to the owner's PC. Settings → Backup now
   is one user's own export (`.json.gz` in their backups folder).
+- **A user's backups** (src/services/backups.py; NiceGUI's Backup now, the command palette and
+  `/api/data` write them) are `worktimer_YYYY-MM-DD_HHMMSS.json.gz`, the stamp on the server's
+  clock (a file stamp). One taken before a replace carries its tag before `.json.gz`:
+  `_before-import` (both apps' Import with Replace everything, through
+  `importer.load_with_backup`; an empty account takes none, as there is nothing to save) or
+  `_before-restore` (`/api/data`'s Restore). `create_backup(db, db_file, tag=None)`; tagged ones
+  are listed (`backup_tag` reads the tag) and pruned with the rest, newest first, and count in
+  the `KEEP` (10). An import writes each time entry's `import_batch` (`_IMPORT_TABLES` in
+  src/pg_database.py), so a restore, or a v6 export's import, brings back Excel's earlier imports
+  and their Undo; a file without it imports as before.
 - Runbooks: docs/staging.md (the server, deploys, backups and restores, monitoring),
   docs/hosted.md (Cloudflare, sign-in, a colleague joining), docs/server_setup.md (the box).
 
@@ -308,3 +348,9 @@ a page, an endpoint or front-end code.
   and the accent), Trackers (the tracker list and the sync), Log and Help (the docs and About),
   with Data linking to the old Settings; Log and Documentation left the new rail; and ten NiceGUI
   fixes in Settings, the Log, Documentation and the Excel import.
+- **Build 6 (6.10.0), done:** Data at `/next/settings/data`, on `/api/data`: Backups (Back up
+  now, a download and Restore per backup), Import an account (its preview, Replace everything)
+  and Import time from Excel (the paste, its customers, and Undo of an earlier import); build 5's
+  leftovers (every accent's hover and pressed contrast, Help's heading levels, the app mark in the
+  phone top bar); and NiceGUI's before-import backup, Excel's earlier imports kept through a v6
+  import, About's "Update check unavailable", and the Log on the user's clock and live.
