@@ -24,7 +24,9 @@ from collections import deque
 # tab or the API alike, so the lines are kept with no tab open, and N tabs do
 # not store them N times. In single-user mode the root logger carries one more
 # for user 1 (attach_root_log), which skips the records a per-user logger
-# passed up to it after storing them. Each line gets a process-wide rising
+# passed up to it after storing them. main.py attaches it at startup, with the
+# console's (attach_console_log), so module and library lines are kept from the
+# start, with no tab open (ticket 22). Each line gets a process-wide rising
 # `seq`, which the API's polling asks after, and its time (aware, UTC).
 
 LOG_LINES = 2000
@@ -112,11 +114,40 @@ def user_logger(name: str, user_key: int) -> logging.Logger:
 def attach_root_log(user_key: int) -> None:
     """Store the root logger's records in the user's buffer, once per
     process: single-user mode only (the root logger carries every library's
-    and every user's records), as AppCore._attach_root_logger_handler asks."""
+    and every user's records). main.py's start_server_log attaches it at
+    startup; AppCore._attach_root_logger_handler asks again, and adds none."""
     root = logging.getLogger()
     with _attach_lock:
         if not any(isinstance(h, UserLogHandler) for h in root.handlers):
             root.addHandler(UserLogHandler(user_key, root=True))
+
+
+CONSOLE_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)-12s :: %(message)s"
+CONSOLE_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def log_level(debug: bool) -> int:
+    """The level the root logger and the console run at: DEBUG in debug
+    mode, else INFO."""
+    return logging.DEBUG if debug else logging.INFO
+
+
+def attach_console_log(level: int) -> None:
+    """Print the root logger's records on the server console, once per
+    process: a root logger that has a stream handler already gets none.
+    main.py's start_server_log attaches it at startup in single-user mode,
+    else the first tab does (AppCore._attach_root_logger_handler)."""
+    root = logging.getLogger()
+    with _attach_lock:
+        if not any(
+            isinstance(h, logging.StreamHandler)
+            and not isinstance(h, EventBusLogHandler)
+            for h in root.handlers
+        ):
+            console = logging.StreamHandler()
+            console.setFormatter(logging.Formatter(CONSOLE_FORMAT, datefmt=CONSOLE_DATE_FORMAT))
+            console.setLevel(level)
+            root.addHandler(console)
 
 
 class EventBusLogHandler(logging.Handler):

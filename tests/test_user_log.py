@@ -4,7 +4,9 @@ aware time, whether or not a NiceGUI tab is open. Each per-user logger gets
 one buffer handler when it is first set up, by a tab (AppCore._setup_logger)
 or the API (events.user_logger); a tab's EventBusLogHandler feeds only its own
 buffer and live lines. In single-user mode the root logger's lines reach user
-1's buffer once, however many tabs are open. The buffer keeps 2000 lines.
+1's buffer once, however many tabs are open, and from startup on (ticket 22:
+main.start_server_log attaches its buffer handler and the console's before any
+tab opens). The buffer keeps 2000 lines.
 
 No NiceGUI client and no database: a tab is an AppCore made without its
 __init__ (as tests/test_per_user_files.py does) with a fake event bus, and an
@@ -13,13 +15,16 @@ keys of its own, so the loggers it sets up are new to it.
 """
 
 import asyncio
+import io
 import itertools
 import logging
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import main
 from _access import CONFIG
 from src import auth
 from src.auth import AuthConfig
@@ -309,3 +314,112 @@ def test_with_several_users_root_lines_stay_out_of_every_buffer(monkeypatch):
                        for lines in events._RECENT_LOGS.values() for line in lines)
     finally:
         tab.detach_log_handlers()
+
+
+# ── From startup (ticket 22) ────────────────────────────────────────────────
+
+
+@contextmanager
+def _server_root():
+    """The root logger as a server process starts with it: no handler (not
+    even pytest's, whose stream handlers would count as a console) and
+    Python's WARNING. Its handlers and level are put back afterwards."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    for handler in handlers:
+        root.removeHandler(handler)
+    root.setLevel(logging.WARNING)
+    try:
+        yield root
+    finally:
+        for handler in root.handlers[:]:
+            root.removeHandler(handler)
+        for handler in handlers:
+            root.addHandler(handler)
+        root.setLevel(level)
+
+
+def _consoles(root: logging.Logger) -> list:
+    return [h for h in root.handlers if isinstance(h, logging.StreamHandler)]
+
+
+def _printed(root: logging.Logger) -> io.StringIO:
+    """What the server's one console handler prints from here on."""
+    [console] = _consoles(root)
+    out = io.StringIO()
+    console.setStream(out)
+    return out
+
+
+def test_in_single_user_mode_the_root_logger_feeds_user_1_and_the_console_from_startup(
+        monkeypatch):
+    """No NiceGUI tab has opened: a module's lines enter user 1's buffer once,
+    INFO too, and its warnings and a user logger's reach the console."""
+    monkeypatch.setattr(auth, "_config", AuthConfig())
+    with _server_root() as root:
+        main.start_server_log(debug=False)
+        printed = _printed(root)
+
+        logging.getLogger("src.api.deps").warning("Unknown time zone 'Mars/Base'")
+        logging.getLogger("src.services.update_checker").info("Checked for a newer version")
+        events.user_logger("StartupCheck", 1).warning("Jira is not reachable")
+
+        # (count: the root logger takes any thread's records meanwhile)
+        assert _messages(1).count("Unknown time zone 'Mars/Base'") == 1
+        assert _messages(1).count("Checked for a newer version") == 1
+        assert _messages(1).count("Jira is not reachable") == 1
+        text = printed.getvalue()
+        assert text.count("| WARNING  | src.api.deps :: Unknown time zone 'Mars/Base'") == 1
+        assert text.count("| WARNING  | StartupCheck.user1 :: Jira is not reachable") == 1
+        assert len(_buffer_handlers(root)) == 1
+        assert root.level == _consoles(root)[0].level == logging.INFO
+
+
+def test_debug_mode_logs_from_startup_at_debug(monkeypatch):
+    monkeypatch.setattr(auth, "_config", AuthConfig())
+    with _server_root() as root:
+        main.start_server_log(debug=True)
+
+        assert root.level == _consoles(root)[0].level == logging.DEBUG
+
+
+def test_a_tab_opened_after_startup_adds_no_second_buffer_or_console_handler(monkeypatch):
+    monkeypatch.setattr(auth, "_config", AuthConfig())
+    with _server_root() as root:
+        main.start_server_log(debug=False)
+        printed = _printed(root)
+        first, second = _tab(1), _tab(1)
+        try:
+            first._attach_root_logger_handler()
+            second._attach_root_logger_handler()
+            logging.getLogger("src.api.deps").warning("Unknown time zone 'Mars/Base'")
+            events.user_logger("StartupCheck", 1).warning("Jira is not reachable")
+
+            assert len(_buffer_handlers(root)) == 1
+            assert len(_consoles(root)) == 1
+            for line in ("Unknown time zone 'Mars/Base'", "Jira is not reachable"):
+                assert _messages(1).count(line) == 1
+                assert printed.getvalue().count(line) == 1
+                # Each tab's live lines, as before.
+                assert first.event_bus.seen.count(line) == second.event_bus.seen.count(line) == 1
+        finally:
+            first.detach_log_handlers()
+            second.detach_log_handlers()
+
+
+def test_with_several_users_the_root_logger_feeds_no_buffer_at_startup_or_later(monkeypatch):
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    with _server_root() as root:
+        main.start_server_log(debug=False)
+        assert _buffer_handlers(root) == []
+
+        tab = _tab(_new_key())
+        try:
+            tab._attach_root_logger_handler()
+            logging.getLogger("src.api.deps").warning("Someone's unknown time zone")
+
+            assert _buffer_handlers(root) == []
+            assert not any(line["message"] == "Someone's unknown time zone"
+                           for lines in events._RECENT_LOGS.values() for line in lines)
+        finally:
+            tab.detach_log_handlers()

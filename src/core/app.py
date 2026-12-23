@@ -20,7 +20,7 @@ from ..auth import AuthError
 from ..config import ConfigLoader
 from ..pg_connection import LOCAL_USER
 from ..ui.elements import NavigationBar
-from .events import PageEventBus, attach_root_log, user_logger
+from .events import PageEventBus, attach_console_log, attach_root_log, log_level, user_logger
 
 # Module-level storage for AppCore instances (per-client, by client ID)
 _app_cores: Dict[str, "AppCore"] = {}
@@ -415,29 +415,19 @@ class AppCore:
 
     def _attach_root_logger_handler(self):
         """Attach EventBus + console handlers to root logger for global log capture
-        (single-user mode: also the user's shared buffer's, once per process)."""
+        (single-user mode: also the user's shared buffer's, once per process).
+        In single-user mode main.py attached the console's and the buffer's at
+        startup (ticket 22): their checks keep this tab from adding them twice."""
         if self._root_logger_attached:
             return
 
         from .events import EventBusLogHandler
 
         root = logging.getLogger()
-        level = logging.DEBUG if self.debug else logging.INFO
+        level = log_level(self.debug)
 
         # Console handler — once per process, not per client
-        if not any(
-            isinstance(h, logging.StreamHandler)
-            and not isinstance(h, EventBusLogHandler)
-            for h in root.handlers
-        ):
-            fmt = logging.Formatter(
-                "%(asctime)s | %(levelname)-8s | %(name)-12s :: %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            )
-            console = logging.StreamHandler()
-            console.setFormatter(fmt)
-            console.setLevel(level)
-            root.addHandler(console)
+        attach_console_log(level)
 
         # EventBus handler for this client (other clients keep theirs), and
         # one handler for the user's shared buffer, once per process (spec
