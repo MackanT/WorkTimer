@@ -38,8 +38,8 @@ def api_router() -> APIRouter:
     """Every /api route: each area's router under the one prefix. A request
     without a sign-in gets 401 and an ApiError body (deps.py)."""
     from . import (routes_bonus, routes_customers, routes_entries, routes_exports, routes_me,
-                   routes_order, routes_projects, routes_reports, routes_shell, routes_time,
-                   routes_timers, routes_tracker)
+                   routes_order, routes_projects, routes_reports, routes_settings, routes_shell,
+                   routes_time, routes_timers, routes_tracker)
     from .models import ApiError
 
     router = APIRouter(
@@ -59,6 +59,7 @@ def api_router() -> APIRouter:
     router.include_router(routes_bonus.router)
     router.include_router(routes_reports.router)
     router.include_router(routes_exports.router)
+    router.include_router(routes_settings.router)
     return router
 
 

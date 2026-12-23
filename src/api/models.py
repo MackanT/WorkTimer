@@ -18,6 +18,8 @@ from pydantic import (
     field_validator,
 )
 
+from ..appearance import Accent
+
 
 class ApiError(BaseModel):
     """An error answer, FastAPI's shape: {"detail": "..."}."""
@@ -34,6 +36,9 @@ class Me(BaseModel):
     long_timer_hours: float = Field(
         description="A timer running longer turns red and warns once; 0 = off")
     version: str = Field(description="WorkTimer's version (pyproject's project.version)")
+    accent: Accent = Field(
+        description="The user's accent colour, by key (spec next-ui-build-5 D6): the app's "
+                    "theme; amber unless they picked another")
 
 
 class UpdateInfo(BaseModel):
@@ -1234,3 +1239,61 @@ class ExportFile(BaseModel):
     month: ExportMonth = Field(description="The month, YYYY-MM, on the user's calendar")
     project_ids: list[ProjectKey] = Field(
         description="The ticked projects' keys; 422 \"Tick at least one project\" when empty")
+
+
+# ── General settings (/api/settings, spec next-ui-build-5 D1–D3, D5, D6) ────
+
+MAX_TARGET_HOURS_PER_DAY = 24
+"""The most hours a day's target can be (the mockup's bounds)."""
+
+MAX_TARGET_PERCENT = 1000
+"""The largest target %, of a full workday's hours."""
+
+MAX_LONG_TIMER_HOURS = 24
+"""The longest a timer may run before it warns."""
+
+
+class GeneralSettings(BaseModel):
+    """Settings → General: the user's time zone, time settings and accent
+    (GET /api/settings/general, and every write's answer)."""
+
+    timezone: str = Field(description="The user's IANA time zone: calendar time is theirs")
+    timezones: list[str] = Field(
+        description="The zones the user can pick, in the data layer's order")
+    target_hours_per_day: float = Field(
+        description="The hours of a full workday's target; 0 = no target")
+    target_percent: float = Field(
+        description="The target's percent of those hours when no customer has an expected "
+                    "work %; 0 = no target")
+    long_timer_hours: float = Field(
+        description="A timer running longer turns red and warns once; 0 = off")
+    accent: Accent = Field(description="The user's accent colour, by key: amber by default")
+
+
+class SaveTimezone(BaseModel):
+    """The user's time zone (PUT /api/settings/timezone): one of
+    GeneralSettings.timezones, else 422 "Unknown time zone"."""
+
+    timezone: str = Field(description="An IANA name, such as Europe/Stockholm")
+
+
+class SaveTimeSettings(BaseModel):
+    """The user's time settings (PUT /api/settings/time), all three: saved into
+    their time_settings.yml, its other keys (the rounding, the currency) kept."""
+
+    target_hours_per_day: float = Field(
+        ge=0, le=MAX_TARGET_HOURS_PER_DAY,
+        description="The hours of a full workday's target, 0 to 24; 0 = no target")
+    target_percent: float = Field(
+        ge=0, le=MAX_TARGET_PERCENT,
+        description="The target's percent of those hours when no customer has an expected "
+                    "work %, 0 to 1000; 0 = no target")
+    long_timer_hours: float = Field(
+        ge=0, le=MAX_LONG_TIMER_HOURS,
+        description="A timer running longer turns red and warns once, 0 to 24; 0 = off")
+
+
+class SaveAccent(BaseModel):
+    """The user's accent colour (PUT /api/settings/accent)."""
+
+    accent: Accent = Field(description="One of the seven accents, by key")

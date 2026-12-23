@@ -73,7 +73,14 @@ interface ThingPaths {
 
 describe("typed requests", () => {
   it("gets /api/me as the schema's Me", async () => {
-    const me: Me = { user_key: 1, is_owner: true, timezone: "UTC", long_timer_hours: 0, version: "6.5.0" };
+    const me: Me = {
+      user_key: 1,
+      is_owner: true,
+      timezone: "UTC",
+      long_timer_hours: 0,
+      version: "6.5.0",
+      accent: "amber",
+    };
     stubFetch(json(me));
 
     const answer: Me = await api.get("/api/me");

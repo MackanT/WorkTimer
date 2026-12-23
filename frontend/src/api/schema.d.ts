@@ -406,7 +406,7 @@ export interface paths {
         /**
          * Me
          * @description The user's key, whether they are the owner, their time zone, their
-         *     long-timer limit and the app's version.
+         *     long-timer limit, the app's version and their accent colour.
          */
         get: operations["me"];
         put?: never;
@@ -577,6 +577,90 @@ export interface paths {
          */
         get: operations["reports"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/accent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Accent
+         * @description Make the accent the user's, and answer the general settings.
+         */
+        put: operations["save_accent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/general": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * General Settings
+         * @description The user's time zone and the zones they can pick, their targets and
+         *     long-timer limit, and their accent.
+         */
+        get: operations["general_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Time Settings
+         * @description Save the three time settings into the user's time_settings.yml, its
+         *     other keys kept, and answer the general settings. Reports, /api/me and
+         *     NiceGUI's tabs read them on their next look.
+         */
+        put: operations["save_time_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/timezone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Timezone
+         * @description Make the zone the user's, and answer the general settings. Calendar
+         *     time in the API follows it from the next request.
+         */
+        put: operations["save_timezone"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1713,6 +1797,44 @@ export interface components {
              */
             months: components["schemas"]["ExportMonthOption"][];
         };
+        /**
+         * GeneralSettings
+         * @description Settings → General: the user's time zone, time settings and accent
+         *     (GET /api/settings/general, and every write's answer).
+         */
+        GeneralSettings: {
+            /**
+             * Accent
+             * @description The user's accent colour, by key: amber by default
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
+            /**
+             * Long Timer Hours
+             * @description A timer running longer turns red and warns once; 0 = off
+             */
+            long_timer_hours: number;
+            /**
+             * Target Hours Per Day
+             * @description The hours of a full workday's target; 0 = no target
+             */
+            target_hours_per_day: number;
+            /**
+             * Target Percent
+             * @description The target's percent of those hours when no customer has an expected work %; 0 = no target
+             */
+            target_percent: number;
+            /**
+             * Timezone
+             * @description The user's IANA time zone: calendar time is theirs
+             */
+            timezone: string;
+            /**
+             * Timezones
+             * @description The zones the user can pick, in the data layer's order
+             */
+            timezones: string[];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1747,6 +1869,12 @@ export interface components {
          * @description Who the signed-in user is (GET /api/me).
          */
         Me: {
+            /**
+             * Accent
+             * @description The user's accent colour, by key (spec next-ui-build-5 D6): the app's theme; amber unless they picked another
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
             /**
              * Is Owner
              * @description User 1, who sees the owner-only parts (the update badge)
@@ -2369,6 +2497,18 @@ export interface components {
             timers: components["schemas"]["RunningTimer"][];
         };
         /**
+         * SaveAccent
+         * @description The user's accent colour (PUT /api/settings/accent).
+         */
+        SaveAccent: {
+            /**
+             * Accent
+             * @description One of the seven accents, by key
+             * @enum {string}
+             */
+            accent: "amber" | "orange" | "rose" | "violet" | "sky" | "teal" | "lime";
+        };
+        /**
          * SaveBonus
          * @description Change the bonus (POST /api/bonus): the open period ends the day before.
          */
@@ -2415,6 +2555,40 @@ export interface components {
              * @description An id the device made for this request (crypto.randomUUID()): a repeat within 24 hours gets the first answer and changes nothing
              */
             request_id?: string | null;
+        };
+        /**
+         * SaveTimeSettings
+         * @description The user's time settings (PUT /api/settings/time), all three: saved into
+         *     their time_settings.yml, its other keys (the rounding, the currency) kept.
+         */
+        SaveTimeSettings: {
+            /**
+             * Long Timer Hours
+             * @description A timer running longer turns red and warns once, 0 to 24; 0 = off
+             */
+            long_timer_hours: number;
+            /**
+             * Target Hours Per Day
+             * @description The hours of a full workday's target, 0 to 24; 0 = no target
+             */
+            target_hours_per_day: number;
+            /**
+             * Target Percent
+             * @description The target's percent of those hours when no customer has an expected work %, 0 to 1000; 0 = no target
+             */
+            target_percent: number;
+        };
+        /**
+         * SaveTimezone
+         * @description The user's time zone (PUT /api/settings/timezone): one of
+         *     GeneralSettings.timezones, else 422 "Unknown time zone".
+         */
+        SaveTimezone: {
+            /**
+             * Timezone
+             * @description An IANA name, such as Europe/Stockholm
+             */
+            timezone: string;
         };
         /**
          * SavedCustomer
@@ -4472,6 +4646,164 @@ export interface operations {
                 };
             };
             /** @description An offset above 0, a custom range without both dates, a start after its end, an end after today, or a customer id outside 1 to 2^31 - 1 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_accent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveAccent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the seven accents' keys */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    general_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_time_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveTimeSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The user's time_settings.yml is not settings WorkTimer can read: merging into it would drop what it holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value missing, or outside its bounds */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_timezone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveTimezone"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneralSettings"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A zone the app does not offer: "Unknown time zone" */
             422: {
                 headers: {
                     [name: string]: unknown;

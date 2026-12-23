@@ -1345,6 +1345,63 @@
         "title": "ExportTree",
         "type": "object"
       },
+      "GeneralSettings": {
+        "description": "Settings → General: the user's time zone, time settings and accent\n(GET /api/settings/general, and every write's answer).",
+        "properties": {
+          "accent": {
+            "description": "The user's accent colour, by key: amber by default",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          },
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once; 0 = off",
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "target_hours_per_day": {
+            "description": "The hours of a full workday's target; 0 = no target",
+            "title": "Target Hours Per Day",
+            "type": "number"
+          },
+          "target_percent": {
+            "description": "The target's percent of those hours when no customer has an expected work %; 0 = no target",
+            "title": "Target Percent",
+            "type": "number"
+          },
+          "timezone": {
+            "description": "The user's IANA time zone: calendar time is theirs",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "timezones": {
+            "description": "The zones the user can pick, in the data layer's order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Timezones",
+            "type": "array"
+          }
+        },
+        "required": [
+          "timezone",
+          "timezones",
+          "target_hours_per_day",
+          "target_percent",
+          "long_timer_hours",
+          "accent"
+        ],
+        "title": "GeneralSettings",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1401,6 +1458,20 @@
       "Me": {
         "description": "Who the signed-in user is (GET /api/me).",
         "properties": {
+          "accent": {
+            "description": "The user's accent colour, by key (spec next-ui-build-5 D6): the app's theme; amber unless they picked another",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          },
           "is_owner": {
             "description": "User 1, who sees the owner-only parts (the update badge)",
             "title": "Is Owner",
@@ -1432,7 +1503,8 @@
           "is_owner",
           "timezone",
           "long_timer_hours",
-          "version"
+          "version",
+          "accent"
         ],
         "title": "Me",
         "type": "object"
@@ -2405,6 +2477,30 @@
         "title": "RunningTimers",
         "type": "object"
       },
+      "SaveAccent": {
+        "description": "The user's accent colour (PUT /api/settings/accent).",
+        "properties": {
+          "accent": {
+            "description": "One of the seven accents, by key",
+            "enum": [
+              "amber",
+              "orange",
+              "rose",
+              "violet",
+              "sky",
+              "teal",
+              "lime"
+            ],
+            "title": "Accent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accent"
+        ],
+        "title": "SaveAccent",
+        "type": "object"
+      },
       "SaveBonus": {
         "description": "Change the bonus (POST /api/bonus): the open period ends the day before.",
         "properties": {
@@ -2484,6 +2580,54 @@
           "customers"
         ],
         "title": "SaveOrder",
+        "type": "object"
+      },
+      "SaveTimeSettings": {
+        "description": "The user's time settings (PUT /api/settings/time), all three: saved into\ntheir time_settings.yml, its other keys (the rounding, the currency) kept.",
+        "properties": {
+          "long_timer_hours": {
+            "description": "A timer running longer turns red and warns once, 0 to 24; 0 = off",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Long Timer Hours",
+            "type": "number"
+          },
+          "target_hours_per_day": {
+            "description": "The hours of a full workday's target, 0 to 24; 0 = no target",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Target Hours Per Day",
+            "type": "number"
+          },
+          "target_percent": {
+            "description": "The target's percent of those hours when no customer has an expected work %, 0 to 1000; 0 = no target",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Target Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target_hours_per_day",
+          "target_percent",
+          "long_timer_hours"
+        ],
+        "title": "SaveTimeSettings",
+        "type": "object"
+      },
+      "SaveTimezone": {
+        "description": "The user's time zone (PUT /api/settings/timezone): one of\nGeneralSettings.timezones, else 422 \"Unknown time zone\".",
+        "properties": {
+          "timezone": {
+            "description": "An IANA name, such as Europe/Stockholm",
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timezone"
+        ],
+        "title": "SaveTimezone",
         "type": "object"
       },
       "SavedCustomer": {
@@ -4820,7 +4964,7 @@
     },
     "/api/me": {
       "get": {
-        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit and the app's version.",
+        "description": "The user's key, whether they are the owner, their time zone, their\nlong-timer limit, the app's version and their accent colour.",
         "operationId": "me",
         "responses": {
           "200": {
@@ -5517,6 +5661,183 @@
         "summary": "Reports",
         "tags": [
           "reports"
+        ]
+      }
+    },
+    "/api/settings/accent": {
+      "put": {
+        "description": "Make the accent the user's, and answer the general settings.",
+        "operationId": "save_accent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveAccent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "Not one of the seven accents' keys"
+          }
+        },
+        "summary": "Save Accent",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/general": {
+      "get": {
+        "description": "The user's time zone and the zones they can pick, their targets and\nlong-timer limit, and their accent.",
+        "operationId": "general_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "General Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/time": {
+      "put": {
+        "description": "Save the three time settings into the user's time_settings.yml, its\nother keys kept, and answer the general settings. Reports, /api/me and\nNiceGUI's tabs read them on their next look.",
+        "operationId": "save_time_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTimeSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The user's time_settings.yml is not settings WorkTimer can read: merging into it would drop what it holds"
+          },
+          "422": {
+            "description": "A value missing, or outside its bounds"
+          }
+        },
+        "summary": "Save Time Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/timezone": {
+      "put": {
+        "description": "Make the zone the user's, and answer the general settings. Calendar\ntime in the API follows it from the next request.",
+        "operationId": "save_timezone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTimezone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "A zone the app does not offer: \"Unknown time zone\""
+          }
+        },
+        "summary": "Save Timezone",
+        "tags": [
+          "settings"
         ]
       }
     },

@@ -202,8 +202,12 @@ class ConfigLoader:
     USER_FILES = frozenset({
         "time_settings.yml", "description_templates.yml", "devops_contacts.yml",
         "devops_tags.yml", "tracker_defaults.yml", "config_theme.yml",
+        "appearance.yml",  # the new front end's accent (src/appearance.py)
     })
     INSTALL_FILES = frozenset({"config_notepad.yml"})
+    # USER_FILES read straight from disk each time they are used, so a reload
+    # has nothing to refresh (src/tracker_defaults.py, src/appearance.py).
+    READ_WHEN_USED = frozenset({"tracker_defaults.yml", "appearance.yml"})
 
     _REGISTRY: List[_ConfigSpec] = [
         _ConfigSpec(
@@ -385,6 +389,8 @@ class ConfigLoader:
             "description_templates.yml",
         ):
             self._load_ui_config()
+            return
+        if filename in self.READ_WHEN_USED:  # nothing kept in memory to refresh
             return
         for spec in self._REGISTRY:
             if spec.filename == filename:

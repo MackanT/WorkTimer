@@ -178,7 +178,8 @@ def test_single_user_me_is_user_1_the_owner(monkeypatch, app_db, tmp_path):
     assert response.status_code == 200
     assert response.json() == {"user_key": 1, "is_owner": True, "timezone": "Europe/Stockholm",
                                "long_timer_hours": 4.5,
-                               "version": update_checker._current_version()}
+                               "version": update_checker._current_version(),
+                               "accent": "amber"}  # none picked (next-ui-build-5 D6)
     assert update_checker._current_version() == _pyproject_version()
 
 
