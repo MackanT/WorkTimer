@@ -38,10 +38,10 @@ import main
 from _access import ADA, CONFIG, token, verifier
 from src import api, auth, importer
 from src import globals as wt_globals
-from src.api import routes_data
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
 from src.paste_import import Entry
+from src.services import replacing
 from src.services.backups import create_backup
 
 BUSY = {"detail": "An import or restore is already running"}
@@ -72,7 +72,7 @@ def client(monkeypatch, restarts) -> TestClient:
     and no import or restore running."""
     monkeypatch.setenv(api.SWITCH, "1")
     monkeypatch.setattr(core_app, "_tracker_engines", {})
-    monkeypatch.setattr(routes_data, "_replacing", set())
+    monkeypatch.setattr(replacing, "_replacing", set())
     app = _App()
     main.install_routes(app)
     return TestClient(app)
@@ -417,15 +417,15 @@ def test_a_second_import_or_restore_while_one_runs_answers_409(client, app_db, t
 
 
 def test_the_lock_is_per_user_and_freed_however_the_block_ends():
-    with routes_data.one_replace(7) as first:
-        with routes_data.one_replace(7) as second, routes_data.one_replace(8) as other:
+    with replacing.one_replace(7) as first:
+        with replacing.one_replace(7) as second, replacing.one_replace(8) as other:
             assert (first, second, other) == (True, False, True)
-        with routes_data.one_replace(7) as still:
+        with replacing.one_replace(7) as still:
             assert still is False  # the second's end left the first's hold
     with pytest.raises(RuntimeError):
-        with routes_data.one_replace(7):
+        with replacing.one_replace(7):
             raise RuntimeError("boom")
-    with routes_data.one_replace(7) as free, routes_data.one_replace(8) as free_too:
+    with replacing.one_replace(7) as free, replacing.one_replace(8) as free_too:
         assert (free, free_too) == (True, True)
 
 
@@ -456,7 +456,7 @@ def test_another_user_can_neither_preview_nor_restore_user_1s_backup(client, app
 
     # Ada's own backup restores into her account only, and her lock is hers.
     mine = client.post("/api/data/backups", headers=ada).json()["name"]
-    with routes_data.one_replace(1):
+    with replacing.one_replace(1):
         restored = client.post(_url(mine), headers=ada)
     assert restored.status_code == 200 and restored.json()["counts"] == adas
     assert restarts == [_user_key(app_db, ADA)]

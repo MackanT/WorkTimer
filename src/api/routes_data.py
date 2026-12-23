@@ -72,16 +72,32 @@ The Excel paste import (D4) is stateless: the page sends the pasted text
 with every request, and the server reads it again each time
 (src/paste_import.py, as NiceGUI's Excel card does), never trusting entries
 from the page. POST /api/data/paste/check {text, header, columns} reads the
-table (read_table: more than 20 000 rows get 422), guesses whichever of the
-header and the columns is null (guess_columns), parses the rows (parse) and
-asks the data layer what an import would do (check_pasted_entries); nothing
-is written. It answers the header and columns, the first 5 rows and how many
-more, the first 15 problems and how many in all, each customer (new, here or
-here and disabled; its entries, hours, days and projects; how many are
-already here; whether a rate is asked for; whether it starts Active: a new
-customer whose last day is within 90 days of today, on the user's calendar)
-and the counts to import, already here and without time. A columns list that
-is not one per column of the paste gets 422.
+table (read_table), guesses whichever of the header and the columns is null
+(guess_columns), parses the rows (parse) and asks the data layer what an
+import would do (check_pasted_entries); nothing is written. It answers the
+header and columns, the first 5 rows and how many more, the first 15
+problems and how many in all, each customer (new, here or here and disabled;
+its entries, hours, days and projects; how many are already here; whether a
+rate is asked for; whether it starts Active: a new customer whose last day
+is within 90 days of today, on the user's calendar) and the counts to
+import, already here and without time.
+
+A paste that cannot be read as asked gets 422, from both paste routes, and
+nothing is written. read_table's message, or the columns', is the `detail`:
+more than 20 000 rows ("More than 20 000 rows — import them in parts"),
+more than 100 columns with something in them ("More than 100 columns —
+paste only the time report's columns"), a cell over csv's field limit, as an
+unclosed quote makes one ("A cell is too long — check for a stray " in the
+paste"), a paste csv cannot read otherwise, such as one with a lone carriage
+return ("The paste can't be read — copy the cells from Excel again"), or a
+columns list that is not one per column of the paste ("Choose one field per
+column: the paste has <n> columns"). The models (CheckPaste, ImportPaste)
+refuse the rest before anything is read, with Pydantic's 422 (a list of
+errors as the `detail`, without their inputs): a text over MAX_PASTE_CHARS
+(5 000 000) characters, a columns list of more than 100 or with a value that
+is not a field (or ignore), a field chosen for two columns ("Choose each
+field for one column only: <fields>"), and, for the import, more than
+MAX_PASTE_CUSTOMERS (20 000) customers, rates or inactive names.
 
 POST /api/data/paste/import {text, header, columns, customers, rates,
 inactive} reads and checks the paste again, keeps only the ticked
@@ -140,12 +156,6 @@ from ..http_safety import FILE_HEADERS
 from ..services import backups
 from ..services.backups import BackupTag
 from ..services.replacing import REPLACE_RUNNING, Running, guarded
-# The guard's state and its hold for a block, by the names they had here until
-# the guard moved (ticket 16): tests/test_api_restore.py, test_api_import.py
-# and test_api_paste_import.py hold one_replace through this module, and their
-# fixtures reset _replacing here, which the guard no longer reads (it releases
-# every hold when the work ends).
-from ..services.replacing import _replacing, one_replace  # noqa: F401
 from .deps import ApiUser, CurrentUser
 from .models import (AccountImported, ApiError, Backup, CheckPaste, ConfirmImport, DataCounts,
                      EarlierImport, ImportedCustomer, ImportPaste, ImportPreview, ImportUndone,
@@ -811,10 +821,20 @@ def _empty_slot(user_key: int, only: os.stat_result | None = None) -> None:
 # ── The Excel paste import (D4) ─────────────────────────────────────────────
 
 _PASTE_UNREADABLE = {422: {
-    "description": "The paste cannot be read as asked: more than 20 000 rows (\"More than 20 000 "
-                   "rows — import them in parts\"), columns that are not one per column of the "
-                   "paste (\"Choose one field per column: the paste has <n> columns\"), or a "
-                   "field chosen for two columns"}}
+    "description": "The paste cannot be read as asked, and nothing was written. With its "
+                   "message as `detail`: more than 20 000 rows (\"More than 20 000 rows — "
+                   "import them in parts\"), more than 100 columns with something in them "
+                   "(\"More than 100 columns — paste only the time report's columns\"), a cell "
+                   "over csv's 131 072 characters, as an unclosed quote makes one (\"A cell is "
+                   "too long — check for a stray \" in the paste\"), a paste csv cannot read "
+                   "otherwise, such as one with a lone carriage return (\"The paste can't be "
+                   "read — copy the cells from Excel again\"), or columns that are not one per "
+                   "column of the paste (\"Choose one field per column: the paste has <n> "
+                   "columns\"). With the validation's list of errors as `detail`, before "
+                   "anything is read: a text over 5 000 000 characters, a columns list of more "
+                   "than 100 or with a value that is not a field (or ignore), a field chosen "
+                   "for two columns (\"Choose each field for one column only: <fields>\"), "
+                   "or, for the import, more than 20 000 customers, rates or inactive names"}}
 
 
 @router.post("/data/paste/check", response_model=PasteChecked, responses=_PASTE_UNREADABLE)
@@ -949,9 +969,10 @@ class _Paste:
 
 def _read_paste(body: CheckPaste) -> _Paste:
     """The paste read and parsed as NiceGUI's Excel card reads it, with the
-    header and the columns as asked, or guessed where null. _BadPaste for
-    more than paste_import.MAX_ROWS rows, or columns that are not one per
-    column of the paste. Blocking: a big paste takes a while."""
+    header and the columns as asked, or guessed where null. _BadPaste, with
+    read_table's message, for a paste it refuses (too many rows or columns,
+    or one csv cannot read), and for columns that are not one per column of
+    the paste. Blocking: a big paste takes a while."""
     try:
         rows = paste_import.read_table(body.text)
     except ValueError as e:

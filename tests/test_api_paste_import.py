@@ -41,10 +41,10 @@ import main
 from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth, clock, paste_import
 from src import globals as wt_globals
-from src.api import routes_data
 from src.api.models import MAX_PASTE_CHARS, MAX_PASTE_CUSTOMERS, PasteColumn
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.paste_import import Entry
+from src.services import replacing
 
 CHECK = "/api/data/paste/check"
 IMPORT = "/api/data/paste/import"
@@ -92,7 +92,7 @@ def client(monkeypatch) -> TestClient:
     """The app as main.py sets it up, with the switch on and no import or
     restore running; today is TODAY on every user's calendar."""
     monkeypatch.setenv(api.SWITCH, "1")
-    monkeypatch.setattr(routes_data, "_replacing", set())
+    monkeypatch.setattr(replacing, "_replacing", set())
     monkeypatch.setattr(clock, "now_in", lambda tz: NOON)
     app = _App()
     main.install_routes(app)
@@ -496,7 +496,7 @@ def test_an_import_or_undo_during_another_import_or_restore_gets_409(client, app
     batch = _seed(db)
     held = _entries(db)
 
-    with routes_data.one_replace(1):
+    with replacing.one_replace(1):
         imported = _import(client, ["Acme", "Beta AB"])
         undone = _undo(client, batch)
 

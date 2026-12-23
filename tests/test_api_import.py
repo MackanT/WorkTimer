@@ -47,6 +47,7 @@ from src.api import routes_data
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
 from src.paste_import import Entry
+from src.services import replacing
 
 IMPORT = "/api/data/import"
 CONFIRM = "/api/data/import/confirm"
@@ -96,7 +97,7 @@ def client(monkeypatch, restarts, uploads) -> TestClient:
     and no import or restore running."""
     monkeypatch.setenv(api.SWITCH, "1")
     monkeypatch.setattr(core_app, "_tracker_engines", {})
-    monkeypatch.setattr(routes_data, "_replacing", set())
+    monkeypatch.setattr(replacing, "_replacing", set())
     app = _App()
     main.install_routes(app)
     return TestClient(app)
@@ -583,7 +584,7 @@ def test_confirm_shares_the_restores_one_at_a_time_lock(client, app_db, tmp_path
     export = _export(db, tmp_path / "exports")
     _upload(client, export)
 
-    with routes_data.one_replace(1):
+    with replacing.one_replace(1):
         busy = client.post(CONFIRM, json={"replace": True})
 
     assert busy.status_code == 409 and busy.json() == BUSY

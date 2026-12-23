@@ -5416,7 +5416,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The paste cannot be read as asked: more than 20 000 rows ("More than 20 000 rows — import them in parts"), columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"), or a field chosen for two columns */
+            /** @description The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), a paste csv cannot read otherwise, such as one with a lone carriage return ("The paste can't be read — copy the cells from Excel again"), or columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns ("Choose each field for one column only: <fields>"), or, for the import, more than 20 000 customers, rates or inactive names */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5465,7 +5465,7 @@ export interface operations {
                     "application/json": components["schemas"]["PasteRefused"];
                 };
             };
-            /** @description The paste cannot be read as asked: more than 20 000 rows ("More than 20 000 rows — import them in parts"), columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"), or a field chosen for two columns */
+            /** @description The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), a paste csv cannot read otherwise, such as one with a lone carriage return ("The paste can't be read — copy the cells from Excel again"), or columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns ("Choose each field for one column only: <fields>"), or, for the import, more than 20 000 customers, rates or inactive names */
             422: {
                 headers: {
                     [name: string]: unknown;
