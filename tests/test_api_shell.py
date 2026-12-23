@@ -12,6 +12,7 @@ databases of the dev Postgres; a hosted one carries a simulated Access token
 """
 
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -165,18 +166,21 @@ def app_db(pg_schema_db, pg_logins, tmp_path, monkeypatch):
 @pytest.fixture
 def github(monkeypatch) -> SimpleNamespace:
     """main on GitHub, faked: its version (`latest`, None = the running one)
-    and its changelog (`changelog`, None = the fetch fails). This install runs
-    6.5.0. `fetches` lists what was fetched. The check's daily gate and
-    process cache start empty."""
-    main_branch = SimpleNamespace(latest="99.0.0", changelog=CHANGELOG, fetches=[])
+    and its changelog (`changelog`, None = the fetch fails); `reachable` False
+    fails every fetch. This install runs 6.5.0. `fetches` lists what was
+    fetched. The check's daily gate and process caches start empty."""
+    main_branch = SimpleNamespace(latest="99.0.0", changelog=CHANGELOG, reachable=True,
+                                  fetches=[])
 
     def fetch_latest():
         main_branch.fetches.append("pyproject.toml")
+        if not main_branch.reachable:
+            raise OSError("GitHub is unreachable")
         return main_branch.latest or update_checker._current_version()
 
     def fetch_changelog():
         main_branch.fetches.append("CHANGELOG.md")
-        if main_branch.changelog is None:
+        if main_branch.changelog is None or not main_branch.reachable:
             raise OSError("GitHub is unreachable")
         return main_branch.changelog
 
@@ -184,7 +188,10 @@ def github(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(update_checker, "_fetch_latest_blocking", fetch_latest)
     monkeypatch.setattr(update_checker, "fetch_remote_changelog_blocking", fetch_changelog)
     monkeypatch.setattr(update_checker, "_process_cache", None)
-    monkeypatch.setattr(update_checker, "app", SimpleNamespace(storage=SimpleNamespace(general={})))
+    monkeypatch.setattr(update_checker, "_failed_at", None)
+    main_branch.storage = {}
+    monkeypatch.setattr(update_checker, "app",
+                        SimpleNamespace(storage=SimpleNamespace(general=main_branch.storage)))
     return main_branch
 
 
@@ -237,6 +244,64 @@ def test_the_check_runs_once_a_day_not_once_a_request(monkeypatch, app_db, githu
     assert client.get("/api/update").json()["latest"] == "99.0.0"
 
     assert github.fetches.count("pyproject.toml") == 1
+
+
+@pytest.mark.postgres
+def test_the_owner_hears_the_check_failed_when_github_is_unreachable(monkeypatch, app_db,
+                                                                      github):
+    github.reachable = False
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False, "checked": False}
+    assert github.fetches == ["pyproject.toml"]  # no changelog to read
+
+
+@pytest.mark.postgres
+def test_an_unreadable_answer_from_github_is_a_failed_check(monkeypatch, app_db, github):
+    def unreadable():
+        github.fetches.append("pyproject.toml")
+        raise ValueError("main's pyproject.toml names no version: ''")
+
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", unreadable)
+    client = _client(monkeypatch)
+
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+
+
+@pytest.mark.postgres
+def test_a_failed_check_is_not_kept_as_up_to_date_for_a_day(monkeypatch, app_db, github):
+    github.reachable = False
+    client = _client(monkeypatch)
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+    github.reachable = True  # GitHub is back
+
+    # Not a day's "up to date": the failure holds a short while, then the
+    # next request asks GitHub again.
+    assert client.get("/api/update").json() == {"available": False, "checked": False}
+    assert "update_last_check" not in github.storage
+    monkeypatch.setattr(update_checker, "_failed_at",
+                        time.monotonic() - update_checker._RETRY_SECONDS - 1)
+    response = client.get("/api/update")
+
+    assert response.json()["available"] is True
+    assert "checked" not in response.json()  # existing fields only, as before
+    assert github.fetches.count("pyproject.toml") == 2
+
+
+@pytest.mark.postgres
+def test_another_user_never_hears_of_a_failed_check(monkeypatch, app_db, github):
+    github.reachable = False
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    monkeypatch.setattr(auth, "_verifier", verifier())
+    client = _client(monkeypatch)
+
+    response = client.get("/api/update", headers={ACCESS_HEADER: token(sub=ADA)})
+
+    assert response.json() == {"available": False}
+    assert github.fetches == []
 
 
 @pytest.mark.postgres

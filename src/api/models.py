@@ -43,9 +43,13 @@ class Me(BaseModel):
 
 class UpdateInfo(BaseModel):
     """The owner's update badge (GET /api/update). Everyone else, and the owner
-    while nothing newer is on main, gets {"available": false} alone."""
+    while nothing newer is on main, gets {"available": false} alone; the owner
+    gets {"available": false, "checked": false} when the check failed."""
 
     available: bool = Field(description="A newer version is on main: the badge shows")
+    checked: bool | None = Field(
+        None, description="False when the check could not tell (GitHub unreachable, its answer "
+                          "unreadable): the owner's update status is unknown. Left out otherwise")
     latest: str | None = Field(None, description="The newer version on main")
     current: str | None = Field(None, description="The version running here")
     whats_new: str | None = Field(

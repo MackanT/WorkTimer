@@ -255,6 +255,25 @@ describe("About", () => {
     expect(asked().filter((path) => path === "/api/update")).toHaveLength(1);
   });
 
+  it("says the check is unavailable when the server could not check, not up to date", async () => {
+    mockApi({ update: { available: false, checked: false } });
+    renderAt("/next/settings/help");
+    await findHelp();
+
+    expect(await within(aboutCard()).findByText(UPDATE_UNAVAILABLE)).toBeInTheDocument();
+    expect(aboutCard()).not.toHaveTextContent(UP_TO_DATE);
+    expect(aboutCard()).toHaveTextContent(UPDATE_NOTE);
+  });
+
+  it("is up to date when the server could tell nothing is newer", async () => {
+    mockApi({ update: { available: false, checked: true } });
+    renderAt("/next/settings/help");
+    await findHelp();
+
+    expect(await within(aboutCard()).findByText(UP_TO_DATE)).toBeInTheDocument();
+    expect(aboutCard()).not.toHaveTextContent(UPDATE_UNAVAILABLE);
+  });
+
   it("shows another user no update status, and never asks for it", async () => {
     mockApi({ owner: false });
     renderAt("/next/settings/help");

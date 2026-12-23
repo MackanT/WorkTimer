@@ -1100,7 +1100,8 @@ export interface paths {
         /**
          * Update
          * @description The newer version on main and what's new since the running one, for
-         *     the owner; {"available": false} for everyone else.
+         *     the owner, or that the check could not tell; {"available": false} for
+         *     everyone else.
          */
         get: operations["update"];
         put?: never;
@@ -3367,7 +3368,8 @@ export interface components {
         /**
          * UpdateInfo
          * @description The owner's update badge (GET /api/update). Everyone else, and the owner
-         *     while nothing newer is on main, gets {"available": false} alone.
+         *     while nothing newer is on main, gets {"available": false} alone; the owner
+         *     gets {"available": false, "checked": false} when the check failed.
          */
         UpdateInfo: {
             /**
@@ -3375,6 +3377,11 @@ export interface components {
              * @description A newer version is on main: the badge shows
              */
             available: boolean;
+            /**
+             * Checked
+             * @description False when the check could not tell (GitHub unreachable, its answer unreadable): the owner's update status is unknown. Left out otherwise
+             */
+            checked?: boolean | null;
             /**
              * Current
              * @description The version running here

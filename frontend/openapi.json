@@ -3748,12 +3748,24 @@
         "type": "object"
       },
       "UpdateInfo": {
-        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone.",
+        "description": "The owner's update badge (GET /api/update). Everyone else, and the owner\nwhile nothing newer is on main, gets {\"available\": false} alone; the owner\ngets {\"available\": false, \"checked\": false} when the check failed.",
         "properties": {
           "available": {
             "description": "A newer version is on main: the badge shows",
             "title": "Available",
             "type": "boolean"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "False when the check could not tell (GitHub unreachable, its answer unreadable): the owner's update status is unknown. Left out otherwise",
+            "title": "Checked"
           },
           "current": {
             "anyOf": [
@@ -7264,7 +7276,7 @@
     },
     "/api/update": {
       "get": {
-        "description": "The newer version on main and what's new since the running one, for\nthe owner; {\"available\": false} for everyone else.",
+        "description": "The newer version on main and what's new since the running one, for\nthe owner, or that the check could not tell; {\"available\": false} for\neveryone else.",
         "operationId": "update",
         "responses": {
           "200": {

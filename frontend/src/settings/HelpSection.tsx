@@ -7,7 +7,9 @@
  *   owner also sees the update status from /api/update, asked as the rail's
  *   UpdateBadge asks it (one cached answer for both): "Up to date", "v…
  *   available — update with git pull", or "Update check unavailable" when the
- *   request fails, with the note that only they see it.
+ *   server could not check (`checked: false`: GitHub unreachable, its answer
+ *   unreadable; ticket 15) or the request fails, with the note that only
+ *   they see it.
  * - **Documentation** (GET /api/help/docs, /api/help/docs/{key}): the five
  *   docs as a wrapping row of tabs, each a link to its place,
  *   /next/settings/help/<key> (`useParams().doc`, App.tsx's route; the Guide
@@ -395,23 +397,26 @@ function UpdateStatus() {
   if (!owner) return null;
 
   let status;
-  if (update.data) {
-    status = update.data.available ? (
+  if (update.data?.available) {
+    status = (
       <span className={mergeClasses(styles.status, styles.available)} data-update="available">
         <Icon name="upgrade" size={16} strokeWidth={2.25} />
         {`v${update.data.latest} available — update with git pull`}
       </span>
-    ) : (
-      <span className={mergeClasses(styles.status, styles.upToDate)} data-update="current">
-        <Icon name="check" size={16} strokeWidth={2.25} />
-        {UP_TO_DATE}
-      </span>
     );
-  } else if (update.isError) {
+  } else if (update.data ? update.data.checked === false : update.isError) {
+    // The server could not reach GitHub or read its answer, or the request failed.
     status = (
       <span className={mergeClasses(styles.status, styles.unavailable)} data-update="unavailable">
         <Icon name="warn" size={16} />
         {UPDATE_UNAVAILABLE}
+      </span>
+    );
+  } else if (update.data) {
+    status = (
+      <span className={mergeClasses(styles.status, styles.upToDate)} data-update="current">
+        <Icon name="check" size={16} strokeWidth={2.25} />
+        {UP_TO_DATE}
       </span>
     );
   } else {

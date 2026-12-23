@@ -2,7 +2,9 @@
 
 GET /api/update is the owner's update badge, as the NiceGUI shell gets it
 (src/pages/root.py): the latest version from update_checker's daily check, and
-main's changelog sections newer than the running version. Only user 1 gets
+main's changelog sections newer than the running version. A check that could
+not tell adds `checked: false`, so Help's About says the check is unavailable
+rather than up to date (spec next-ui-build-5 D14, ticket 15). Only user 1 gets
 it; for everyone else the check never runs.
 
 `unknown` answers every other /api path with a JSON 404. api.install adds it
@@ -33,12 +35,15 @@ router = APIRouter(tags=["shell"])
 @router.get("/update", response_model=UpdateInfo, response_model_exclude_none=True)
 async def update(user: CurrentUser) -> UpdateInfo:
     """The newer version on main and what's new since the running one, for
-    the owner; {"available": false} for everyone else."""
+    the owner, or that the check could not tell; {"available": false} for
+    everyone else."""
     from ..services import update_checker
 
     if not user.is_owner:
         return UpdateInfo(available=False)
     result = await update_checker.check_for_update()
+    if result.get("checked") is False:
+        return UpdateInfo(available=False, checked=False)
     if not result.get("available"):
         return UpdateInfo(available=False)
     # The local changelog predates the announced version: main's has it.
