@@ -8,11 +8,12 @@
  *   five sections below, and /next/settings/help/<doc> (Help, which reads
  *   the doc from the address itself). Another section's name shows the app's
  *   "This page does not exist.".
- * - Desktop: the list, 210 px, with each section's name and description and
- *   the open one marked, and the open section beside it. /next/settings
- *   shows General.
+ * - Desktop: the list, 210 px, with each section's name alone in rows of
+ *   40 px and the open one marked, and the open section beside it.
+ *   /next/settings shows General.
  * - Phone width (usePhoneLayout): /next/settings is the list alone, in rows of
- *   64 px, and a section has "‹ Settings" back to it instead.
+ *   64 px with each section's name and description, and a section has
+ *   "‹ Settings" back to it instead.
  * - The page shows the open section's title and description; the section's
  *   own file the rest. Each section is a chunk of its own (lazy() below),
  *   loaded when it is first shown: a section's ticket edits only its file,
@@ -59,9 +60,7 @@ const SECTIONS: readonly Section[] = [
     key: "trackers",
     name: "Trackers",
     description: "Tracker connections and sync",
-    // The mockup draws a sync icon, which icons.tsx does not have: Manage
-    // trackers' own icon until it does.
-    icon: "link",
+    icon: "sync",
     Body: lazy(() =>
       import("../settings/TrackersSection").then((m) => ({ default: m.TrackersSection })),
     ),
@@ -70,8 +69,7 @@ const SECTIONS: readonly Section[] = [
     key: "data",
     name: "Data",
     description: "Backups and imports",
-    // The mockup draws a database, which icons.tsx does not have.
-    icon: "history",
+    icon: "data",
     Body: lazy(() => import("../settings/DataSection").then((m) => ({ default: m.DataSection }))),
   },
   {
@@ -129,6 +127,7 @@ const useStyles = makeStyles({
     listStyleType: "none",
   },
   entriesPhone: { gap: 0 },
+  // A desktop's rows: the name alone, 40 px high.
   entry: {
     position: "relative",
     display: "flex",
@@ -147,7 +146,8 @@ const useStyles = makeStyles({
     },
     ...createFocusOutlineStyle(),
   },
-  // A phone's rows: 64 px, a divider between them, a chevron at the end.
+  // A phone's rows: the name and the description, 64 px, a divider between
+  // them, a chevron at the end.
   entryPhone: {
     minHeight: "64px",
     borderRadius: 0,
@@ -293,12 +293,13 @@ function SectionEntry({
   const styles = useStyles();
   const id = useId();
   return (
-    // Named by the section's name, described by its description.
+    // Named by the section's name; on a phone described by its description,
+    // which only a phone's list shows (the mockup's).
     <Link
       to={`/settings/${section.key}`}
       aria-current={selected ? "page" : undefined}
       aria-labelledby={`${id}name`}
-      aria-describedby={`${id}description`}
+      aria-describedby={phone ? `${id}description` : undefined}
       className={mergeClasses(
         styles.entry,
         phone && styles.entryPhone,
@@ -313,9 +314,11 @@ function SectionEntry({
         >
           {section.name}
         </span>
-        <span id={`${id}description`} className={styles.description}>
-          {section.description}
-        </span>
+        {phone && (
+          <span id={`${id}description`} className={styles.description}>
+            {section.description}
+          </span>
+        )}
       </span>
       {phone && <Icon name="chevron" size={18} className={styles.chevron} />}
     </Link>

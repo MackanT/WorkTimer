@@ -2,9 +2,11 @@
  * Settings at /next/settings (spec next-ui-build-5, D10; ticket 05): the
  * rail's one Settings entry opens it in place, on General; each section opens
  * from the list, each in a chunk of its own; an unknown section does not
- * exist; Data's card loads the old Settings on its Data tab; and at a phone's
- * width the list stands alone, in 64 px rows, and a section has "‹ Settings"
- * back to it, with nothing wider than the screen.
+ * exist; Data's card loads the old Settings on its Data tab; on a desktop the
+ * list shows the names alone, in 40 px rows (ticket 13, the mockup's); and at
+ * a phone's width the list stands alone, in 64 px rows with each name and
+ * description, and a section has "‹ Settings" back to it, with nothing wider
+ * than the screen.
  *
  * What each section shows is its own spec's (settings-general.spec.ts and the
  * others).
@@ -21,7 +23,10 @@ const SECTIONS = [
   ["help", "Help", "Guides, shortcuts, changelog and version"],
 ] as const;
 
-/** The list's rows: each section's name and description. */
+/** A desktop list's rows: each section's name alone. */
+const NAMES = SECTIONS.map(([, name]) => name);
+
+/** A phone list's rows: each section's name and description. */
 const ROWS = SECTIONS.map(([, name, description]) => `${name}${description}`);
 
 test.beforeEach(async ({ page, request }) => {
@@ -65,7 +70,10 @@ test("the rail's Settings opens it in place, on General", async ({ page }) => {
     "page",
   );
   const links = sectionList(page).getByRole("link");
-  await expect(links).toHaveText(ROWS);
+  await expect(links).toHaveText(NAMES);
+  for (const link of await links.all()) {
+    expect((await link.boundingBox())?.height).toBe(40);
+  }
   await expect(sectionList(page).getByRole("link", { name: "General" })).toHaveAttribute(
     "aria-current",
     "page",

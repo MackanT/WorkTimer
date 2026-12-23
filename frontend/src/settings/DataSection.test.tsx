@@ -48,4 +48,15 @@ describe("Data in build 5", () => {
     }
     expect(loads).toBe(true);
   });
+
+  it("marks the link with the mockup's external-link icon, after its text", () => {
+    renderData();
+
+    const link = screen.getByRole("link", { name: OPEN_OLD_SETTINGS });
+    const icon = link.querySelector("[data-icon='external']");
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(link.lastChild?.contains(icon)).toBe(true);
+    expect(link).toHaveTextContent(/^Open the old Settings$/);
+  });
 });

@@ -12,14 +12,22 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** The sections, in the list's order: their place, name and description (the mockup's). */
+/**
+ * The sections, in the list's order: their place, name, description and the
+ * icon of their row (the mockup's).
+ */
 const SECTIONS = [
-  ["general", "General", "Time zone, targets and the accent colour"],
-  ["trackers", "Trackers", "Tracker connections and sync"],
-  ["data", "Data", "Backups and imports"],
-  ["log", "Log", "What WorkTimer did for you, live"],
-  ["help", "Help", "Guides, shortcuts, changelog and version"],
+  ["general", "General", "Time zone, targets and the accent colour", "tune"],
+  ["trackers", "Trackers", "Tracker connections and sync", "sync"],
+  ["data", "Data", "Backups and imports", "data"],
+  ["log", "Log", "What WorkTimer did for you, live", "terminal"],
+  ["help", "Help", "Guides, shortcuts, changelog and version", "book"],
 ] as const;
+
+/** The icons a list row draws, by name (icons.tsx's data-icon). */
+function rowIcons(link: HTMLElement): (string | null)[] {
+  return [...link.querySelectorAll("svg")].map((icon) => icon.getAttribute("data-icon"));
+}
 
 /** A window phone-wide or not: only the phone query matches, and only on a phone. */
 function stubScreen(phone: boolean) {
@@ -95,7 +103,7 @@ beforeEach(() => {
 describe("on a desktop", () => {
   beforeEach(() => stubScreen(false));
 
-  it("lists the sections with their descriptions, and /next/settings shows General", async () => {
+  it("lists the sections by name alone, and /next/settings shows General", async () => {
     renderAt("/next/settings");
 
     // The page is a chunk of its own: it shows once loaded.
@@ -106,10 +114,13 @@ describe("on a desktop", () => {
     expect(links.map((link) => link.getAttribute("href"))).toEqual(
       SECTIONS.map(([key]) => `/next/settings/${key}`),
     );
-    for (const [i, [, name, description]] of SECTIONS.entries()) {
+    // Each row its icon and name; the descriptions only a phone's list shows.
+    expect(links.map((link) => link.textContent)).toEqual(SECTIONS.map(([, name]) => name));
+    for (const [i, [, name, description, icon]] of SECTIONS.entries()) {
       expect(links[i]).toHaveAccessibleName(name);
-      expect(links[i]).toHaveAccessibleDescription(description);
-      expect(links[i]).toHaveTextContent(`${name}${description}`);
+      expect(links[i]).not.toHaveAccessibleDescription();
+      expect(within(sectionList()).queryByText(description)).toBeNull();
+      expect(rowIcons(links[i])).toEqual([icon]); // no chevron
     }
 
     const general = await findSection("General");
@@ -199,14 +210,16 @@ describe("at a phone's width", () => {
       await screen.findByRole("heading", { level: 1, name: "Settings" }),
     ).toBeInTheDocument();
     const links = within(sectionList()).getAllByRole("link");
+    // Each row its icon, name and description, and a chevron at its end.
     expect(links.map((link) => link.textContent)).toEqual(
       SECTIONS.map(([, name, description]) => `${name}${description}`),
     );
-    expect(links.filter((link) => link.hasAttribute("aria-current"))).toEqual([]);
-    // Each row ends in a chevron.
-    for (const link of links) {
-      expect(link.querySelector("[data-icon='chevron']")).not.toBeNull();
+    for (const [i, [, name, description, icon]] of SECTIONS.entries()) {
+      expect(links[i]).toHaveAccessibleName(name);
+      expect(links[i]).toHaveAccessibleDescription(description);
+      expect(rowIcons(links[i])).toEqual([icon, "chevron"]);
     }
+    expect(links.filter((link) => link.hasAttribute("aria-current"))).toEqual([]);
     expect(screen.queryByRole("region")).toBeNull();
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
   });
