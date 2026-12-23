@@ -1,12 +1,13 @@
 /**
  * The B shell around /next/time (spec next-ui-build-1, decisions 9, 21, 24
  * and 25; decision 44 of build 3): the rail collapses and the browser
- * remembers it; it lists config_ui.yml's navigation without Data Input, which
- * only NiceGUI has; the Time Tracker and Reports entries stay in the new app
- * (spec next-ui-build-4, D10) while every other entry loads its NiceGUI page;
- * and at a phone's width (390 px) a top
- * bar with the running timers, the menu as a drawer with the same entries,
- * and the cards in one column.
+ * remembers it; it lists config_ui.yml's navigation without Data Input, Log
+ * and Documentation, which only NiceGUI has (Log and Documentation are inside
+ * Settings: spec next-ui-build-5, D10); the Time Tracker, Reports and
+ * Settings entries stay in the new app (spec next-ui-build-4, D10; build 5,
+ * D10) while every other entry loads its NiceGUI page; and at a phone's width
+ * (390 px) a top bar with the running timers, the menu as a drawer with the
+ * same entries, and the cards in one column.
  */
 import { expect, test, type Page } from "@playwright/test";
 import { discardRunningTimers, noUpdateBadge, projectId, startTimer } from "./global-setup";
@@ -16,22 +17,20 @@ const NICEGUI_PAGES = [
   ["Board", "/board"],
   ["Query Editor", "/query_editor"],
   ["Notepad", "/notepad"],
-  ["Log", "/log"],
-  ["Documentation", "/info"],
-  ["Settings", "/settings"],
 ] as const;
 
-/** The rail's entries, in order: config_ui.yml's navigation without Data Input. */
-const ENTRIES = [
-  "Time Tracker",
-  "Board",
-  "Reports",
-  "Query Editor",
-  "Notepad",
-  "Log",
-  "Documentation",
-  "Settings",
-];
+/** The rail's entries of the new app and their routes. */
+const NEW_PAGES = [
+  ["Time Tracker", "/next/time"],
+  ["Reports", "/next/reports"],
+  ["Settings", "/next/settings"],
+] as const;
+
+/**
+ * The rail's entries, in order: config_ui.yml's navigation without Data
+ * Input, Log and Documentation.
+ */
+const ENTRIES = ["Time Tracker", "Board", "Reports", "Query Editor", "Notepad", "Settings"];
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
@@ -91,21 +90,17 @@ test("the rail collapses to icons, and the browser remembers it", async ({ page 
   await expect(nav.getByText("Time Tracker", { exact: true })).toBeVisible();
 });
 
-test("the Time Tracker and Reports stay in the new app; the rest load NiceGUI pages", async ({
-  page,
-}) => {
+test("the new app's pages stay in it; the rest load NiceGUI pages", async ({ page }) => {
   await page.goto("/next/somewhere");
   await expect(page.getByText("This page does not exist.")).toBeVisible();
   const nav = rail(page);
   await expect(nav.getByRole("listitem")).toHaveText(ENTRIES);
-  await expect(nav.getByText("Data Input")).toHaveCount(0);
-  for (const [label, href] of NICEGUI_PAGES) {
+  for (const gone of ["Data Input", "Log", "Documentation"]) {
+    await expect(nav.getByText(gone, { exact: true })).toHaveCount(0);
+  }
+  for (const [label, href] of [...NICEGUI_PAGES, ...NEW_PAGES]) {
     await expect(nav.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
   }
-  await expect(nav.getByRole("link", { name: "Reports", exact: true })).toHaveAttribute(
-    "href",
-    "/next/reports",
-  );
 
   // A client-side route: the page is not loaded again.
   const loaded = await page.evaluate(() => performance.timeOrigin);
@@ -148,6 +143,10 @@ test.describe("at a phone's width", () => {
     const drawer = page.getByRole("dialog", { name: "Menu" });
     await expect(drawer.getByRole("listitem")).toHaveText(ENTRIES);
     await expect(drawer.getByRole("link", { name: "Reports", exact: true })).toBeVisible();
+    await expect(drawer.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute(
+      "href",
+      "/next/settings",
+    );
     await expect(drawer.getByRole("link", { name: "Time Tracker" })).toBeVisible();
     await drawer.getByRole("button", { name: "Close menu" }).click();
     await expect(drawer).toBeHidden();

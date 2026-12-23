@@ -14,6 +14,7 @@ import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { createQueryClient } from "./api/client";
 import { SIGNED_OUT_TEXT, useSignedOut } from "./api/session";
+import { NOT_FOUND_TEXT } from "./shell/nav";
 import { Shell } from "./shell/Shell";
 import { theme } from "./theme";
 
@@ -25,6 +26,9 @@ const BASENAME = "/next";
 const TimePage = lazy(() => import("./pages/TimePage").then((m) => ({ default: m.TimePage })));
 const ReportsPage = lazy(() =>
   import("./pages/ReportsPage").then((m) => ({ default: m.ReportsPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
 
 const useStyles = makeStyles({
@@ -61,7 +65,13 @@ export default function App() {
                   <Route index element={<Navigate to="/time" replace />} />
                   <Route path="time" element={<TimePage />} />
                   <Route path="reports" element={<ReportsPage />} />
-                  <Route path="*" element={<Text>This page does not exist.</Text>} />
+                  {/* Settings, a section of it, and a doc of Help (spec next-ui-build-5
+                      D10): SettingsPage reads the section and says when there is none
+                      of that name. */}
+                  <Route path="settings" element={<SettingsPage />} />
+                  <Route path="settings/:section" element={<SettingsPage />} />
+                  <Route path="settings/help/:doc" element={<SettingsPage />} />
+                  <Route path="*" element={<Text>{NOT_FOUND_TEXT}</Text>} />
                 </Routes>
               </Suspense>
             </Shell>

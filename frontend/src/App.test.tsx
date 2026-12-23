@@ -88,6 +88,31 @@ describe("the Time Tracker home", () => {
   });
 });
 
+describe("Settings' routes (spec next-ui-build-5 D10)", () => {
+  it.each([
+    ["/next/settings", "General"],
+    ["/next/settings/trackers", "Trackers"],
+    ["/next/settings/help/guide", "Help"],
+  ])("%s opens Settings on %s", async (path, section) => {
+    renderAt(path);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Settings" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: section })).toBeInTheDocument();
+  });
+
+  it.each(["/next/settings/nowhere", "/next/settings/log/more", "/next/settings/help/guide/more"])(
+    "%s does not exist",
+    async (path) => {
+      renderAt(path);
+
+      expect(await screen.findByText("This page does not exist.")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
+    },
+  );
+});
+
 describe("an ended session", () => {
   it.each([
     ["a 401", () => json({ detail: "Not signed in" }, 401)],
