@@ -3078,6 +3078,11 @@
             "title": "Full",
             "type": "boolean"
           },
+          "id": {
+            "description": "Which of the user's syncs it was: one above the one before it, since the server started (the start's result_id). Tells two results apart that ended in the same second",
+            "title": "Id",
+            "type": "integer"
+          },
           "message": {
             "description": "What to show: that it is done, \"The sync did not finish: see the Log\", or the error's text",
             "title": "Message",
@@ -3090,6 +3095,7 @@
           }
         },
         "required": [
+          "id",
           "full",
           "ok",
           "message",
@@ -3098,8 +3104,80 @@
         "title": "SyncResult",
         "type": "object"
       },
+      "SyncStarted": {
+        "description": "The answer of a sync started (POST /api/tracker/sync): the status,\nand the id the sync's result gets.",
+        "properties": {
+          "last_full_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last full sync ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Full Sync"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the user's last Sync now or Full sync ended, since the server started; null for none"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Sync"
+          },
+          "result_id": {
+            "description": "The id of this sync's result: last_result.id once it has ended. A last_result with another id is not this sync's",
+            "title": "Result Id",
+            "type": "integer"
+          },
+          "running": {
+            "description": "A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile",
+            "title": "Running",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "enum": [
+              "none",
+              "connecting",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "running",
+          "last_sync",
+          "last_full_sync",
+          "last_result",
+          "result_id"
+        ],
+        "title": "SyncStarted",
+        "type": "object"
+      },
       "SyncStatus": {
-        "description": "The sync card of Settings → Trackers (GET /api/tracker/sync, and the\nanswer of a sync started).",
+        "description": "The sync card of Settings → Trackers (GET /api/tracker/sync; a sync\nstarted answers it with its result's id, SyncStarted).",
         "properties": {
           "last_full_sync": {
             "anyOf": [
@@ -6819,7 +6897,7 @@
         ]
       },
       "post": {
-        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running: a full sync can take minutes. Poll GET /api/tracker/sync\nwhile it runs; its last_result then says how it ended. 409 \"A sync is\nalready running\" while one runs, and \"Your trackers are still\nconnecting\" while the state is not ready.",
+        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running, with the id its result will get (result_id): a full sync\ncan take minutes. Poll GET /api/tracker/sync while it runs; once it has\nended, the last_result with that id says how. 409 \"A sync is already\nrunning\" while one runs, and \"Your trackers are still connecting\" while\nthe state is not ready.",
         "operationId": "start_sync",
         "requestBody": {
           "content": {
@@ -6836,7 +6914,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SyncStatus"
+                  "$ref": "#/components/schemas/SyncStarted"
                 }
               }
             },

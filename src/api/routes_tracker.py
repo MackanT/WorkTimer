@@ -79,11 +79,15 @@ it; else `ready`), whether a sync of their engine runs, whoever started it
 ended (the engine's server-local stamps, answered in the user's zone), and
 how their last Sync now or Full sync ended (SYNCS, in memory since the
 server started). POST /api/tracker/sync starts refresh_tracker_data in the
-background and answers 202 at once, with the status; 409 while a sync runs
-or while the state is not `ready`. Nothing waits for a sync: the page polls
-the status while it runs. refresh_tracker_data answers nothing, so a sync
-that set neither stamp ended without a status (no connection, or the
-tracker's fetch failed): not ok, "see the Log", where the engine wrote why.
+background and answers 202 at once, with the status and the id its result
+will get; 409 while a sync runs or while the state is not `ready`. Each
+result the route records carries an id one above the user's last (ticket
+17): the page tells its own result by it, as two results can end in the
+same second, which their finished_at cannot tell apart. Nothing waits for
+a sync: the page polls the status while it runs. refresh_tracker_data
+answers nothing, so a sync that set neither stamp ended without a status
+(no connection, or the tracker's fetch failed): not ok, "see the Log",
+where the engine wrote why.
 """
 
 import asyncio
@@ -120,6 +124,7 @@ from .models import (
     DeleteTracker,
     StartSync,
     SyncResult,
+    SyncStarted,
     SyncState,
     SyncStatus,
     Tracker,
@@ -159,16 +164,24 @@ SYNC_DID_NOT_FINISH = "The sync did not finish: see the Log"
 
 class UserSyncs:
     """Each user's Sync now or Full sync started here: the one running (its
-    task, held so it is not collected) and how the last one ended, since
-    the server started. In memory, by user key; on the event loop only."""
+    task, held so it is not collected), how the last one ended and the id
+    the last one started got, since the server started. In memory, by user
+    key; on the event loop only."""
 
     def __init__(self):
         self.tasks: dict[int, asyncio.Task] = {}
         self.results: dict[int, SyncResult] = {}
+        self.last_ids: dict[int, int] = {}
 
     def running(self, user_key: int) -> bool:
         task = self.tasks.get(user_key)
         return task is not None and not task.done()
+
+    def next_id(self, user_key: int) -> int:
+        """The id of a sync the user starts now, its result's: one above
+        their last (1 for their first)."""
+        self.last_ids[user_key] = self.last_ids.get(user_key, 0) + 1
+        return self.last_ids[user_key]
 
 
 SYNCS = UserSyncs()
@@ -272,7 +285,7 @@ async def sync_status(user: CurrentUser) -> JSONResponse:
 
 @router.post(
     "/tracker/sync",
-    response_model=SyncStatus,
+    response_model=SyncStarted,
     status_code=status.HTTP_202_ACCEPTED,
     responses={409: {"model": ApiError,
                      "description": "A sync runs already, or the trackers are not ready"}},
@@ -280,19 +293,21 @@ async def sync_status(user: CurrentUser) -> JSONResponse:
 async def start_sync(user: CurrentUser, body: StartSync) -> JSONResponse:
     """Start a sync of the user's trackers in the background, the latest
     changes only or (full) every work item again, and answer the status at
-    once, running: a full sync can take minutes. Poll GET /api/tracker/sync
-    while it runs; its last_result then says how it ended. 409 "A sync is
-    already running" while one runs, and "Your trackers are still
-    connecting" while the state is not ready."""
+    once, running, with the id its result will get (result_id): a full sync
+    can take minutes. Poll GET /api/tracker/sync while it runs; once it has
+    ended, the last_result with that id says how. 409 "A sync is already
+    running" while one runs, and "Your trackers are still connecting" while
+    the state is not ready."""
     state, engine = await _sync_state(user)
     # No await from here to the task's start: two requests never start two.
     if _sync_running(user.key, engine):
         return JSONResponse({"detail": SYNC_RUNNING}, status_code=409)
     if state != "ready":
         return JSONResponse({"detail": STILL_CONNECTING}, status_code=409)
-    SYNCS.tasks[user.key] = asyncio.create_task(_sync(user.key, engine, body.full))
-    return JSONResponse(jsonable_encoder(await _sync_status(user, state, engine)),
-                        status_code=202)
+    result_id = SYNCS.next_id(user.key)
+    SYNCS.tasks[user.key] = asyncio.create_task(_sync(user.key, engine, body.full, result_id))
+    started = SyncStarted(**dict(await _sync_status(user, state, engine)), result_id=result_id)
+    return JSONResponse(jsonable_encoder(started), status_code=202)
 
 
 async def _sync_state(user: ApiUser) -> tuple[SyncState, object | None]:
@@ -334,8 +349,9 @@ def _in_zone(moment: datetime | None, zone: tzinfo) -> datetime | None:
     return None if moment is None else moment.astimezone(zone).replace(microsecond=0)
 
 
-async def _sync(user_key: int, engine, full: bool) -> None:
-    """Run the sync on `engine` and keep how it ended for the user."""
+async def _sync(user_key: int, engine, full: bool, result_id: int) -> None:
+    """Run the sync on `engine` and keep how it ended for the user, as the
+    result `result_id`."""
     stamps = (engine.last_incremental_sync, engine.last_full_sync)
     try:
         await engine.refresh_tracker_data(incremental=not full)
@@ -348,7 +364,7 @@ async def _sync(user_key: int, engine, full: bool) -> None:
         ok = any(new is not old for new, old in
                  zip((engine.last_incremental_sync, engine.last_full_sync), stamps))
         message = (FULL_SYNC_DONE if full else SYNC_DONE) if ok else SYNC_DID_NOT_FINISH
-    SYNCS.results[user_key] = SyncResult(full=full, ok=ok, message=message,
+    SYNCS.results[user_key] = SyncResult(id=result_id, full=full, ok=ok, message=message,
                                          finished_at=clock.now_utc())
 
 

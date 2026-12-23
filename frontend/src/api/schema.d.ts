@@ -944,10 +944,11 @@ export interface paths {
          * Start Sync
          * @description Start a sync of the user's trackers in the background, the latest
          *     changes only or (full) every work item again, and answer the status at
-         *     once, running: a full sync can take minutes. Poll GET /api/tracker/sync
-         *     while it runs; its last_result then says how it ended. 409 "A sync is
-         *     already running" while one runs, and "Your trackers are still
-         *     connecting" while the state is not ready.
+         *     once, running, with the id its result will get (result_id): a full sync
+         *     can take minutes. Poll GET /api/tracker/sync while it runs; once it has
+         *     ended, the last_result with that id says how. 409 "A sync is already
+         *     running" while one runs, and "Your trackers are still connecting" while
+         *     the state is not ready.
          */
         post: operations["start_sync"];
         delete?: never;
@@ -2992,6 +2993,11 @@ export interface components {
              */
             full: boolean;
             /**
+             * Id
+             * @description Which of the user's syncs it was: one above the one before it, since the server started (the start's result_id). Tells two results apart that ended in the same second
+             */
+            id: number;
+            /**
              * Message
              * @description What to show: that it is done, "The sync did not finish: see the Log", or the error's text
              */
@@ -3003,9 +3009,44 @@ export interface components {
             ok: boolean;
         };
         /**
+         * SyncStarted
+         * @description The answer of a sync started (POST /api/tracker/sync): the status,
+         *     and the id the sync's result gets.
+         */
+        SyncStarted: {
+            /**
+             * Last Full Sync
+             * @description When the last full sync ended, in the user's zone; null for none since the trackers connected
+             */
+            last_full_sync: string | null;
+            /** @description How the user's last Sync now or Full sync ended, since the server started; null for none */
+            last_result: components["schemas"]["SyncResult"] | null;
+            /**
+             * Last Sync
+             * @description When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected
+             */
+            last_sync: string | null;
+            /**
+             * Result Id
+             * @description The id of this sync's result: last_result.id once it has ended. A last_result with another id is not this sync's
+             */
+            result_id: number;
+            /**
+             * Running
+             * @description A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile
+             */
+            running: boolean;
+            /**
+             * State
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
+        };
+        /**
          * SyncStatus
-         * @description The sync card of Settings → Trackers (GET /api/tracker/sync, and the
-         *     answer of a sync started).
+         * @description The sync card of Settings → Trackers (GET /api/tracker/sync; a sync
+         *     started answers it with its result's id, SyncStarted).
          */
         SyncStatus: {
             /**
@@ -5650,7 +5691,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SyncStatus"];
+                    "application/json": components["schemas"]["SyncStarted"];
                 };
             };
             /** @description Not signed in */

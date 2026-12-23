@@ -305,6 +305,10 @@ class SyncResult(BaseModel):
     """How the user's last Sync now or Full sync ended, since the server
     started."""
 
+    id: int = Field(
+        description="Which of the user's syncs it was: one above the one before it, since the "
+                    "server started (the start's result_id). Tells two results apart that "
+                    "ended in the same second")
     full: bool = Field(description="A Full sync; false: Sync now")
     ok: bool = Field(
         description="It finished; false when it ended without a status (no connection) or "
@@ -316,8 +320,8 @@ class SyncResult(BaseModel):
 
 
 class SyncStatus(BaseModel):
-    """The sync card of Settings → Trackers (GET /api/tracker/sync, and the
-    answer of a sync started)."""
+    """The sync card of Settings → Trackers (GET /api/tracker/sync; a sync
+    started answers it with its result's id, SyncStarted)."""
 
     state: SyncState = Field(
         description="none: no customer of the user's uses a tracker; connecting: the "
@@ -336,6 +340,15 @@ class SyncStatus(BaseModel):
     last_result: SyncResult | None = Field(
         description="How the user's last Sync now or Full sync ended, since the server "
                     "started; null for none")
+
+
+class SyncStarted(SyncStatus):
+    """The answer of a sync started (POST /api/tracker/sync): the status,
+    and the id the sync's result gets."""
+
+    result_id: int = Field(
+        description="The id of this sync's result: last_result.id once it has ended. A "
+                    "last_result with another id is not this sync's")
 
 
 class StartSync(BaseModel):

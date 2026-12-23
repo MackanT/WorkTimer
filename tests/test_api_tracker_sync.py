@@ -8,7 +8,8 @@ follows the engine's sync_running: the first sync, a scheduled one and Sync
 now alike. A Sync now or Full sync answers 202 at once and runs in the
 background; 409 while a sync runs or the trackers are not ready, and a
 cross-site start is refused. How it ended is the user's last_result: done,
-"did not finish" for one without a status, or the error's text. The engine
+"did not finish" for one without a status, or the error's text, with the id
+the start's answer gave it (result_id), one above the user's last. The engine
 keeps its stamps on the server's clock; they are answered in the user's
 zone. Each user sees their own engine only.
 
@@ -412,7 +413,7 @@ def test_sync_now_answers_202_at_once_and_runs_in_the_background(client, db, fet
 
     assert time.monotonic() - began < SYNC_SECONDS / 3  # it did not wait for the sync
     assert response.status_code == 202, response.text
-    assert response.json() == {**before, "running": True}
+    assert response.json() == {**before, "running": True, "result_id": 1}
     assert _status(client)["running"] is True  # the event loop answers meanwhile
     again = _start(client)
     assert (again.status_code, again.json()) == (409, {"detail": "A sync is already running"})
@@ -423,8 +424,8 @@ def test_sync_now_answers_202_at_once_and_runs_in_the_background(client, db, fet
     assert status["last_sync"] is not None  # incremental: the cache had items
     assert status["last_full_sync"] == before["last_full_sync"]
     result = status["last_result"]
-    assert {k: result[k] for k in ("full", "ok", "message")} == {
-        "full": False, "ok": True, "message": "Sync done"}
+    assert {k: result[k] for k in ("id", "full", "ok", "message")} == {
+        "id": 1, "full": False, "ok": True, "message": "Sync done"}
     assert datetime.fromisoformat(result["finished_at"]) >= datetime.fromisoformat(
         status["last_sync"])
 
@@ -443,6 +444,30 @@ def test_a_full_sync_fetches_everything_again(client, db):
 
 
 # ── last_result ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.postgres
+def test_two_syncs_in_a_row_get_rising_ids_also_within_one_second(client, db, monkeypatch):
+    _ready(client)
+    # Both end in the same second (ticket 17): finished_at cannot tell them apart.
+    monkeypatch.setattr(clock, "now_utc", lambda: INSTANT)
+
+    first = _start(client)
+    assert first.status_code == 202 and first.json()["result_id"] == 1
+    synced = _settled(client)["last_result"]
+    second = _start(client, full=True)
+    assert second.status_code == 202 and second.json()["result_id"] == 2
+    # The answer holds the result before it, which is not this sync's.
+    assert second.json()["last_result"] == synced
+    full = _settled(client)["last_result"]
+
+    assert (synced["id"], synced["full"], synced["message"]) == (1, False, "Sync done")
+    assert (full["id"], full["full"], full["message"]) == (2, True, "Full sync done")
+    assert full["finished_at"] == synced["finished_at"]
+    # A failed sync gets the next one too.
+    monkeypatch.setattr(core_app.get_tracker_engine(1), "manager", None)
+    assert _start(client).json()["result_id"] == 3
+    assert {k: _settled(client)["last_result"][k] for k in ("id", "ok")} == {"id": 3, "ok": False}
 
 
 @pytest.mark.postgres
@@ -561,8 +586,14 @@ def test_another_users_engine_is_never_answered(client, db, app_db, tmp_path, mo
     assert ada_key not in routes_tracker.SYNCS.results
 
     fetches.set()
+    assert _settled(client, ada)["state"] == "ready"
+    started = _start(client, headers=ada)
+    assert started.status_code == 202, started.text
+    # Her ids are her own: her first sync is 1, whatever user 1 ran.
+    assert started.json()["result_id"] == 1 and started.json()["last_result"] is None
+    assert _settled(client, ada)["last_result"]["id"] == 1
     monkeypatch.setattr(auth, "_config", AuthConfig())  # user 1 again
-    assert _settled(client)["last_result"]["ok"] is True
+    assert {k: _settled(client)["last_result"][k] for k in ("id", "ok")} == {"id": 2, "ok": True}
 
 
 @pytest.mark.postgres

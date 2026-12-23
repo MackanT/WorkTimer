@@ -16,12 +16,15 @@
  *   both buttons disabled then, and while a sync runs, whoever started it.
  *   The one started here (POST /api/tracker/sync, which answers at once)
  *   reads "Syncing…" or "Syncing everything…" until a status says nothing
- *   runs, and its outcome (`last_result`) is then a notification, an error
- *   one when it did not finish. A refusal's message (409: one runs already,
- *   or the trackers still connect) is one too. The status is asked for every
- *   2 s while a sync runs, and while the trackers connect, so the card moves
- *   on by itself; it is asked for again when a tracker is saved or deleted,
- *   which restarts the connection.
+ *   runs, and its outcome is then a notification, an error one when it did
+ *   not finish: the `last_result` with the id the start's answer gave it
+ *   (`result_id`; ticket 17: two results can end in the same second, so
+ *   their times cannot tell them apart). None, or another id (the server
+ *   restarted, or a later sync's), ends it quietly. A refusal's message (409:
+ *   one runs already, or the trackers still connect) is one too. The status
+ *   is asked for every 2 s while a sync runs, and while the trackers connect,
+ *   so the card moves on by itself; it is asked for again when a tracker is
+ *   saved or deleted, which restarts the connection.
  * - **Work item settings:** they move here with the Board; until then "Open
  *   the old Settings" loads NiceGUI's Settings on its Trackers tab.
  */
@@ -201,8 +204,8 @@ function Connections({ openForm }: { openForm: OpenForm }) {
 /** A Sync now or Full sync started here, until a status says nothing runs. */
 interface Started {
   full: boolean;
-  /** When the last result before it ended (null: none): its own is another. */
-  since: string | null;
+  /** The id its result gets, from the start's answer: its own `last_result` has it. */
+  resultId: number;
 }
 
 /** How the one started here ended: its result, or none when the server no longer has it. */
@@ -230,14 +233,13 @@ function Sync() {
   const [started, setStarted] = useState<Started | null>(null);
   const [finished, setFinished] = useState<Finished | null>(null);
   const start = useMutation({
-    mutationFn: ({ full }: { full: boolean; since: string | null }) =>
-      api.post("/api/tracker/sync", { body: { full } }),
+    mutationFn: ({ full }: { full: boolean }) => api.post("/api/tracker/sync", { body: { full } }),
     // A status asked for before the start must not answer after it.
     onMutate: () => queryClient.cancelQueries({ queryKey: SYNC_KEY }),
     // Its answer first: from then on the status is the start's or a later one.
-    onSuccess: (answer, { full, since }) => {
+    onSuccess: (answer, { full }) => {
       queryClient.setQueryData(SYNC_KEY, answer);
-      setStarted({ full, since });
+      setStarted({ full, resultId: answer.result_id });
     },
     onError: (error) => {
       // A signed-out tab says so in its banner.
@@ -251,9 +253,9 @@ function Sync() {
   const data = status.data;
   const result = data?.last_result ?? null;
   // The one started here has ended once a status says nothing runs (its start's
-  // answer, or a later one): its outcome is a result that is not the one before it.
+  // answer, or a later one): its outcome is the result with its id.
   if (started && data && !data.running) {
-    const own = result !== null && result.finished_at !== started.since;
+    const own = result !== null && result.id === started.resultId;
     setStarted(null);
     setFinished({ result: own ? result : null });
   }
@@ -267,7 +269,7 @@ function Sync() {
   const here = start.isPending ? start.variables.full : (started?.full ?? null);
   const ready = data?.state === "ready";
   const disabled = !ready || data.running || here !== null;
-  const run = (full: boolean) => start.mutate({ full, since: result?.finished_at ?? null });
+  const run = (full: boolean) => start.mutate({ full });
   const failure =
     status.isError && !(status.error instanceof SignedOutError) ? status.error : null;
 

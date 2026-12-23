@@ -74,8 +74,8 @@ const READY: SyncStatus = {
   last_result: null,
 };
 
-function result(full: boolean, ok: boolean, message: string, at: string): SyncResult {
-  return { full, ok, message, finished_at: at };
+function result(id: number, full: boolean, ok: boolean, message: string, at: string): SyncResult {
+  return { id, full, ok, message, finished_at: at };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -91,7 +91,12 @@ interface Server {
   trackers: Tracker[];
   /** What GET /api/tracker/sync answers now. */
   status: SyncStatus;
-  /** POST /api/tracker/sync's answer; by default it starts one: running, 202. */
+  /** The id the next sync started gets: by default one above the status's result's. */
+  nextId: number;
+  /**
+   * POST /api/tracker/sync's answer; by default it starts one: running, with
+   * the next id as its result_id, 202.
+   */
   start?: () => Response;
   /** GET /api/tracker/sync's answer in place of the status. */
   statusAnswer?: () => Response;
@@ -103,7 +108,15 @@ let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
 
 function mockServer(changes: Partial<Server> = {}) {
-  server = { zone: STOCKHOLM, trackers: [BOARD, DEMO], status: READY, asked: [], ...changes };
+  const status = changes.status ?? READY;
+  server = {
+    zone: STOCKHOLM,
+    trackers: [BOARD, DEMO],
+    status,
+    nextId: (status.last_result?.id ?? 0) + 1,
+    asked: [],
+    ...changes,
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
@@ -132,7 +145,7 @@ function mockServer(changes: Partial<Server> = {}) {
       if (method === "POST" && path === "/api/tracker/sync") {
         if (server.start) return server.start();
         server.status = { ...server.status, running: true };
-        return json(server.status, 202);
+        return json({ ...server.status, result_id: server.nextId++ }, 202);
       }
       return json({ detail: "Not found" }, 404);
     }),
@@ -352,7 +365,7 @@ describe("Sync", () => {
     server.status = {
       ...READY,
       last_sync: "2026-12-23T15:42:31+01:00",
-      last_result: result(false, true, "Sync done", "2026-12-23T15:42:31+01:00"),
+      last_result: result(1, false, true, "Sync done", "2026-12-23T15:42:31+01:00"),
     };
     await wait(SYNC_POLL_MS);
 
@@ -376,7 +389,7 @@ describe("Sync", () => {
     mockServer({
       status: {
         ...READY,
-        last_result: result(false, true, "Sync done", "2026-12-23T15:40:12+01:00"),
+        last_result: result(1, false, true, "Sync done", "2026-12-23T15:40:12+01:00"),
       },
     });
     const section = renderSection();
@@ -393,7 +406,7 @@ describe("Sync", () => {
     server.status = {
       ...READY,
       last_full_sync: "2026-12-23T15:43:05+01:00",
-      last_result: result(true, true, "Full sync done", "2026-12-23T15:43:05+01:00"),
+      last_result: result(2, true, true, "Full sync done", "2026-12-23T15:43:05+01:00"),
     };
     await wait(SYNC_POLL_MS);
 
@@ -417,7 +430,7 @@ describe("Sync", () => {
     const message = "The sync did not finish: see the Log";
     server.status = {
       ...READY,
-      last_result: result(false, false, message, "2026-12-23T15:42:31+01:00"),
+      last_result: result(1, false, false, message, "2026-12-23T15:42:31+01:00"),
     };
     await wait(SYNC_POLL_MS);
 
@@ -429,7 +442,8 @@ describe("Sync", () => {
     // The start's answer says nothing runs, with its result.
     const done = {
       ...READY,
-      last_result: result(false, true, "Sync done", "2026-12-23T15:42:01+01:00"),
+      last_result: result(1, false, true, "Sync done", "2026-12-23T15:42:01+01:00"),
+      result_id: 1,
     };
     mockServer({ start: () => json(done, 202) });
     const section = renderSection();
@@ -444,11 +458,49 @@ describe("Sync", () => {
     expect(section.syncNow()).toBeEnabled();
   });
 
+  it("notifies each of two syncs whose results end in the same second, told apart by id", async () => {
+    // Full sync clicked within the second Sync now's result ended in (ticket 17).
+    const second = "2026-12-23T15:42:31+01:00";
+    mockServer();
+    const section = renderSection();
+    await waitFor(() => expect(section.syncNow()).toBeEnabled());
+
+    await section.user.click(section.syncNow());
+    await waitFor(() => expect(section.syncNow()).toHaveTextContent(SYNCING));
+    server.status = {
+      ...READY,
+      last_sync: second,
+      last_result: result(1, false, true, "Sync done", second),
+    };
+    await wait(SYNC_POLL_MS);
+    await waitFor(() => expect(section.fullSync()).toBeEnabled());
+    expect(notifications).toEqual([{ text: "Sync done", intent: "success", sticky: false }]);
+
+    await section.user.click(section.fullSync());
+    await waitFor(() => expect(section.fullSync()).toHaveTextContent(SYNCING_ALL));
+    server.status = {
+      ...READY,
+      last_sync: second,
+      last_full_sync: second,
+      last_result: result(2, true, true, "Full sync done", second),
+    };
+    await wait(SYNC_POLL_MS);
+
+    await waitFor(() => expect(section.fullSync()).toHaveTextContent(FULL_SYNC));
+    expect(starts()).toEqual([{ full: false }, { full: true }]);
+    expect(notifications).toEqual([
+      { text: "Sync done", intent: "success", sticky: false },
+      { text: "Full sync done", intent: "success", sticky: false },
+    ]);
+  });
+
   it.each([
     ["none (the server restarted)", null],
-    ["the one before it", result(false, true, "Sync done", "2026-12-23T15:40:12+01:00")],
+    ["the one before it", result(1, false, true, "Sync done", "2026-12-23T15:40:12+01:00")],
+    // Its own (2) replaced already: another tab's, started once it ended.
+    ["a later one's", result(3, true, true, "Full sync done", "2026-12-23T15:42:40+01:00")],
   ])("ends quietly when the outcome a status holds is %s", async (_, kept) => {
-    const before = result(false, true, "Sync done", "2026-12-23T15:40:12+01:00");
+    const before = result(1, false, true, "Sync done", "2026-12-23T15:40:12+01:00");
     mockServer({ status: { ...READY, last_result: before } });
     const section = renderSection();
     await waitFor(() => expect(section.syncNow()).toBeEnabled());
