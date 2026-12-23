@@ -23,7 +23,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api/client";
-import { AMBER, slate } from "../theme";
+import { slate } from "../theme";
 import { Icon } from "../shell/icons";
 import { StopDialog } from "./StopDialog";
 import { elapsedSince, useNow, useRunningTimers, type RunningTimer } from "./useTimers";
@@ -80,8 +80,8 @@ const useStyles = makeStyles({
     alignSelf: "flex-start",
     padding: "0 6px",
     borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: "rgba(251, 191, 36, 0.14)",
-    color: AMBER,
+    backgroundColor: `color-mix(in srgb, ${tokens.colorBrandForeground1} 14%, transparent)`,
+    color: tokens.colorBrandForeground1,
     fontSize: tokens.fontSizeBase200,
     lineHeight: "20px",
     fontWeight: tokens.fontWeightSemibold,
@@ -100,9 +100,9 @@ const useStyles = makeStyles({
     minWidth: "44px",
     maxWidth: "44px",
     height: "40px",
-    color: AMBER,
-    ":hover": { color: AMBER },
-    ":hover:active": { color: AMBER },
+    color: tokens.colorBrandForeground1,
+    ":hover": { color: tokens.colorBrandForeground1 },
+    ":hover:active": { color: tokens.colorBrandForeground1 },
   },
   triggerLong: {
     color: tokens.colorPaletteRedForeground1,
@@ -118,7 +118,7 @@ const useStyles = makeStyles({
     padding: "0 4px",
     boxSizing: "border-box",
     borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: AMBER,
+    backgroundColor: tokens.colorBrandBackground,
     color: slate[900],
     fontSize: "11px",
     lineHeight: "16px",

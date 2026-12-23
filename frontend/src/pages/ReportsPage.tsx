@@ -54,7 +54,6 @@ import { Tiles } from "../reports/Tiles";
 import { offeredCustomers, OPENING, useReport, type Selection } from "../reports/useReport";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
-import { AMBER } from "../theme";
 
 const useStyles = makeStyles({
   page: {
@@ -74,7 +73,7 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase600,
     fontWeight: tokens.fontWeightSemibold,
   },
-  icon: { color: AMBER },
+  icon: { color: tokens.colorBrandForeground1 },
   report: {
     display: "flex",
     flexDirection: "column",

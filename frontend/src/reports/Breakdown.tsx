@@ -17,7 +17,7 @@
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { useId } from "react";
 import type { components } from "../api/schema";
-import { AMBER, slate } from "../theme";
+import { slate } from "../theme";
 import { breakdownRows, type BreakdownSort, type SortKey } from "./csv";
 import { formatNumber, hoursText, moneyText } from "./format";
 
@@ -88,7 +88,7 @@ const useStyles = makeStyles({
       outlineOffset: "1px",
     },
   },
-  arrow: { color: AMBER },
+  arrow: { color: tokens.colorBrandForeground1 },
   left: { textAlign: "left" },
   right: { textAlign: "right", whiteSpace: "nowrap" },
   nameCol: { width: "46%" },

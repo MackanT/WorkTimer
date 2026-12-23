@@ -1,19 +1,20 @@
 import { FluentProvider } from "@fluentui/react-components";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import App, { SignedOutBanner } from "./App";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App, { ACCENT_KEY, SignedOutBanner } from "./App";
 import { markSignedOut } from "./api/session";
 import { notify } from "./shell/notify";
-import { theme } from "./theme";
+import { theme, type Accent } from "./theme";
 
-function me(userKey: number) {
+function me(userKey: number, accent: Accent = "amber") {
   return {
     user_key: userKey,
     is_owner: userKey === 1,
     timezone: "Europe/Stockholm",
     long_timer_hours: 9,
     version: "6.5.0",
+    accent,
   };
 }
 
@@ -43,8 +44,8 @@ const TIME_VIEW = {
  * fresh per call), /api/me as user 1 and /api/time with TIME_VIEW unless
  * given; any other path 404.
  */
-function renderAt(path: string, answers: Record<string, () => Response> = {}) {
-  const routes: Record<string, () => Response> = {
+function renderAt(path: string, answers: Record<string, () => Response | Promise<Response>> = {}) {
+  const routes: Record<string, () => Response | Promise<Response>> = {
     "/api/me": () => json(me(1)),
     "/api/time": () => json(TIME_VIEW),
     ...answers,
@@ -111,6 +112,75 @@ describe("Settings' routes (spec next-ui-build-5 D10)", () => {
       expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
     },
   );
+});
+
+describe("the accent (spec next-ui-build-5 D6)", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem(ACCENT_KEY);
+  });
+
+  /** The brand colour the app's FluentProvider gives its pages: primary buttons and more. */
+  function brand(): string {
+    const provider = document.querySelector<HTMLElement>("[data-app-root]")?.parentElement;
+    if (!provider) throw new Error("no app root");
+    return getComputedStyle(provider).getPropertyValue("--colorBrandBackground").trim();
+  }
+
+  /** An answer that never comes: /api/me still loading. */
+  const loading = () => new Promise<Response>(() => {});
+
+  it.each([
+    ["violet", "#a78bfa"],
+    [null, "#fbbf24"],
+    ["red", "#fbbf24"],
+  ])("while /api/me loads, is the one this browser showed last (%s), else amber", (stored, colour) => {
+    if (stored) window.localStorage.setItem(ACCENT_KEY, stored);
+    renderAt("/next/time", { "/api/me": loading });
+
+    expect(brand()).toBe(colour);
+  });
+
+  it("is /api/me's, remembered for the next page load", async () => {
+    window.localStorage.setItem(ACCENT_KEY, "violet");
+    renderAt("/next/time", { "/api/me": () => json(me(1, "teal")) });
+
+    await waitFor(() => expect(brand()).toBe("#2dd4bf"));
+    expect(window.localStorage.getItem(ACCENT_KEY)).toBe("teal");
+  });
+
+  it("stays the remembered one when /api/me fails", async () => {
+    window.localStorage.setItem(ACCENT_KEY, "sky");
+    const fetchMock = renderAt("/next/time", {
+      "/api/me": () => json({ detail: "Not found" }, 404),
+    });
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Acme" })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/me", expect.anything());
+    expect(brand()).toBe("#38bdf8");
+    expect(window.localStorage.getItem(ACCENT_KEY)).toBe("sky");
+  });
+
+  it("changes the whole app's colour at once when one is picked in Settings", async () => {
+    const general = {
+      timezone: "Europe/Stockholm",
+      timezones: ["Europe/Stockholm"],
+      target_hours_per_day: 8,
+      target_percent: 100,
+      long_timer_hours: 9,
+      accent: "amber",
+    };
+    renderAt("/next/settings/general", {
+      "/api/settings/general": () => json(general),
+      "/api/settings/accent": () => json({ ...general, accent: "lime" }),
+    });
+    const swatches = await screen.findByRole("group", { name: "Accent colour" });
+    expect(brand()).toBe("#fbbf24");
+
+    await userEvent.click(within(swatches).getByRole("button", { name: "Lime" }));
+
+    await waitFor(() => expect(brand()).toBe("#a3e635"));
+    expect(window.localStorage.getItem(ACCENT_KEY)).toBe("lime");
+  });
 });
 
 describe("an ended session", () => {

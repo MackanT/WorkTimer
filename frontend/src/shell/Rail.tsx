@@ -17,7 +17,7 @@ import {
 } from "@fluentui/react-components";
 import type { ReactElement } from "react";
 import { NavLink } from "react-router";
-import { AMBER, slate } from "../theme";
+import { slate } from "../theme";
 import { RunningTimers } from "../timers/RunningTimers";
 import { Icon } from "./icons";
 import { NAV, type NavItem } from "./nav";
@@ -59,7 +59,7 @@ const useStyles = makeStyles({
     width: "28px",
     height: "28px",
     borderRadius: "6px",
-    backgroundColor: AMBER,
+    backgroundColor: tokens.colorBrandBackground,
     color: slate[900],
   },
   name: {
@@ -108,8 +108,8 @@ const useStyles = makeStyles({
     ...createFocusOutlineStyle(),
   },
   itemCollapsed: { justifyContent: "center", padding: 0 },
-  // The selected item (the page shown): a lighter slate and the amber bar at
-  // its left edge.
+  // The selected item (the page shown): a lighter slate and the accent's bar
+  // at its left edge.
   selected: {
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground1,
@@ -122,7 +122,7 @@ const useStyles = makeStyles({
       bottom: "10px",
       width: "3px",
       borderRadius: "2px",
-      backgroundColor: AMBER,
+      backgroundColor: tokens.colorBrandBackground,
     },
   },
   icon: { flexShrink: 0 },

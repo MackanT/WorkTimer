@@ -7,8 +7,8 @@
  * A header with the title, a sub-line with the customer's dot (none without a
  * colour) and ✕, and a back arrow when the form was opened from another; a
  * body that scrolls; a footer with the form's buttons. A question the form
- * asks (a confirmation) shows in the footer in their place, under an amber
- * line, with its text and two buttons, so nothing stacks.
+ * asks (a confirmation) shows in the footer in their place, under a line in
+ * the accent, with its text and two buttons, so nothing stacks.
  *
  * It opens with the cursor in the body's first field (decision 44), so a name
  * can be typed at once: Fluent's dialog puts it on the drawer's first control
@@ -40,7 +40,7 @@ import {
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
-import { amber, slate } from "../theme";
+import { slate } from "../theme";
 
 export const DISCARD_TITLE = "Discard your changes?";
 export const KEEP_EDITING = "Keep editing";
@@ -57,7 +57,7 @@ export interface Confirmation {
   confirmLabel: string;
   /** "Cancel" unless the question has a word of its own. */
   cancelLabel?: string;
-  /** The confirm button is red (a delete, a discard); else the primary, amber. */
+  /** The confirm button is red (a delete, a discard); else the primary, in the accent. */
   danger?: boolean;
   /** Its action runs: both buttons wait. */
   busy?: boolean;
@@ -124,7 +124,7 @@ const useStyles = makeStyles({
     borderTop: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
   },
   asking: {
-    borderTopColor: amber[70],
+    borderTopColor: tokens.colorBrandBackgroundPressed,
     backgroundColor: slate[900],
   },
   buttons: {
