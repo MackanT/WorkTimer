@@ -10,6 +10,52 @@ const APP = "http://127.0.0.1:8080";
 // reload socket sit under the base, /next/, so they stay here.
 const OUTSIDE_NEXT = "^/(?!next(?:[/?]|$))";
 
+// react-markdown and remark-gfm and the packages they bring
+// (`npm ls --all --omit=dev react-markdown remark-gfm`): the unified, remark,
+// micromark, mdast, hast and unist families, vfile, and their helpers.
+const MARKDOWN_PACKAGES = new RegExp(
+  "[\\\\/]node_modules[\\\\/](" +
+    [
+      "react-markdown",
+      "remark-[^\\\\/]+",
+      "unified",
+      "micromark[^\\\\/]*",
+      "mdast-util-[^\\\\/]+",
+      "hast-util-[^\\\\/]+",
+      "unist-util-[^\\\\/]+",
+      "vfile[^\\\\/]*",
+      "@ungap[\\\\/]structured-clone",
+      "bail",
+      "ccount",
+      "character-entities[^\\\\/]*",
+      "character-reference-invalid",
+      "comma-separated-tokens",
+      "decode-named-character-reference",
+      "devlop",
+      "escape-string-regexp",
+      "estree-util-is-identifier-name",
+      "extend",
+      "html-url-attributes",
+      "inline-style-parser",
+      "is-alphabetical",
+      "is-alphanumerical",
+      "is-decimal",
+      "is-hexadecimal",
+      "is-plain-obj",
+      "longest-streak",
+      "markdown-table",
+      "parse-entities",
+      "property-information",
+      "space-separated-tokens",
+      "stringify-entities",
+      "style-to-object",
+      "trim-lines",
+      "trough",
+      "zwitch",
+    ].join("|") +
+    ")[\\\\/]",
+);
+
 export default defineConfig({
   // The app serves the build at /next (src/api/next_static.py), and react-router's
   // basename is /next: the dev server uses the same path, http://localhost:5173/next/.
@@ -48,6 +94,10 @@ export default defineConfig({
             // with the Reports page alone; /next/time never asks for them.
             { name: "zrender", test: /[\\/]node_modules[\\/]zrender[\\/]/ },
             { name: "echarts", test: /[\\/]node_modules[\\/]echarts[\\/]/ },
+            // react-markdown and remark-gfm, with what they use, only Settings ›
+            // Help imports (spec next-ui-build-5 D10, D14): in vendor, which the
+            // entry loads, every page would fetch them; here they load with Help.
+            { name: "markdown", test: MARKDOWN_PACKAGES },
             { name: "fluent", test: /[\\/]node_modules[\\/]@fluentui[\\/]/ },
             { name: "vendor", test: /[\\/]node_modules[\\/]/ },
           ],
