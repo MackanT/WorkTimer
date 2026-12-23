@@ -1779,7 +1779,7 @@ export interface components {
         CheckPaste: {
             /**
              * Columns
-             * @description What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells
              */
             columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
             /**
@@ -1789,7 +1789,7 @@ export interface components {
             header?: boolean | null;
             /**
              * Text
-             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 "More than 20 000 rows — import them in parts"
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), or a lone carriage return ("The paste can't be read — copy the cells from Excel again")
              */
             text: string;
         };
@@ -2401,12 +2401,12 @@ export interface components {
         ImportPaste: {
             /**
              * Columns
-             * @description What each column holds, one per column of the paste (else 422), each field in one column at most; null: guessed from the headers and the cells
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells
              */
             columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
             /**
              * Customers
-             * @description The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported
+             * @description The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported. At most 20 000
              */
             customers: string[];
             /**
@@ -2416,19 +2416,19 @@ export interface components {
             header?: boolean | null;
             /**
              * Inactive
-             * @description The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state
+             * @description The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state. At most 20 000
              */
             inactive?: string[];
             /**
              * Rates
-             * @description A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates
+             * @description A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates. At most 20 000
              */
             rates?: {
                 [key: string]: number;
             };
             /**
              * Text
-             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them. More than 20 000 rows get 422 "More than 20 000 rows — import them in parts"
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), or a lone carriage return ("The paste can't be read — copy the cells from Excel again")
              */
             text: string;
         };

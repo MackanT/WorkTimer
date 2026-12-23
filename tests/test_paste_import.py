@@ -43,6 +43,62 @@ def test_too_many_rows_are_refused(monkeypatch):
         pi.read_table("Date\n" + "2026-03-02\n" * 3)
 
 
+def test_excels_quoted_multi_line_cells_still_read_as_one_cell_each():
+    text = ('Date\tCustomer\tComment\r\n'
+            '2026-03-02\tAcme\t"Line one\nline two"\r\n'
+            '2026-03-03\tAcme\t"Said ""hi""\nthen left"\r\n')
+
+    assert pi.read_table(text) == [["Date", "Customer", "Comment"],
+                                   ["2026-03-02", "Acme", "Line one\nline two"],
+                                   ["2026-03-03", "Acme", 'Said "hi"\nthen left']]
+
+
+def test_an_unclosed_quote_under_the_field_limit_swallows_the_rest_as_before():
+    rows = pi.read_table('Date\tComment\n2026-03-02\t"Stray\n2026-03-03\tNext')
+
+    assert rows == [["Date", "Comment"], ["2026-03-02", "Stray\n2026-03-03\tNext"]]
+
+
+def test_a_cell_over_csvs_field_limit_is_a_value_error_with_a_plain_message():
+    # An unclosed quote takes the rest of the paste into one cell (csv's limit: 131 072).
+    rest = "2026-03-03\tAcme\t1\n" * 10_000
+    text = 'Date\tCustomer\tHours\n2026-03-02\t"Acme\t1\n' + rest
+
+    with pytest.raises(ValueError) as refused:
+        pi.read_table(text)
+
+    assert str(refused.value) == 'A cell is too long — check for a stray " in the paste'
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+def test_a_lone_carriage_return_is_a_value_error_too():
+    with pytest.raises(ValueError, match="^The paste can't be read — copy the cells from Excel "
+                                         "again$"):
+        pi.read_table("Date\tHours\r2026-03-02\t7")
+
+
+def test_more_than_100_columns_are_refused():
+    assert pi.MAX_COLUMNS == 100
+    with pytest.raises(ValueError, match="^More than 100 columns — paste only the time "
+                                         "report's columns$"):
+        pi.read_table("\t".join(["x"] * 101))
+    # Only cells with something in them count: past 100 the row may run on empty...
+    assert pi.read_table("\t".join(["x"] * 100 + [" "] * 1_000_000)) == [["x"] * 100]
+    # ...and a column with something in it, past 100, refuses the paste from any row.
+    with pytest.raises(ValueError, match="More than 100 columns"):
+        pi.read_table("Date\tHours\n" + "\t" * 100 + "x")
+
+
+def test_reading_stops_at_the_first_row_over_a_limit(monkeypatch):
+    monkeypatch.setattr(pi, "MAX_ROWS", 2)
+    after = '\n"' + "x" * 200_000  # a cell csv would refuse, never reached
+
+    with pytest.raises(ValueError, match="More than 2 rows"):
+        pi.read_table("Date\n" + "2026-03-02\n" * 3 + after)
+    with pytest.raises(ValueError, match="More than 100 columns"):
+        pi.read_table("\t".join(["x"] * 101) + after)
+
+
 # ── guessing the columns ────────────────────────────────────────────────────
 
 

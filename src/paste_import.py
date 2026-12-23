@@ -23,6 +23,7 @@ REQUIRED = ("date", "customer")
 DEFAULT_PROJECT = "General"
 DAY_STARTS = time(8, 0)  # where rows with only hours are placed, one after another
 MAX_ROWS = 20_000
+MAX_COLUMNS = 100
 MAX_HOURS = Decimal(24)
 
 _HEADERS = {
@@ -61,12 +62,28 @@ class Problem(NamedTuple):
 
 def read_table(text: str) -> list[list[str]]:
     """The pasted cells, trimmed, without empty rows or empty trailing
-    columns. Raises ValueError for more than MAX_ROWS rows."""
-    rows = [[cell.strip() for cell in row]
-            for row in csv.reader(io.StringIO(text.strip("\r\n")), delimiter="\t")]
-    rows = [row for row in rows if any(row)]
-    if len(rows) > MAX_ROWS + 1:
-        raise ValueError(f"More than {MAX_ROWS:,} rows — import them in parts".replace(",", " "))
+    columns. Raises ValueError for more than MAX_ROWS rows (a header aside),
+    for more than MAX_COLUMNS columns with something in them, and for a paste
+    the csv module can't read: a cell over its field limit (an unclosed quote
+    swallows the rest of the paste) or a lone carriage return. Each row is
+    measured as it is read, before its cells are trimmed, and reading stops
+    at the first row over a limit."""
+    rows: list[list[str]] = []
+    try:
+        for row in csv.reader(io.StringIO(text.strip("\r\n")), delimiter="\t"):
+            if len(row) > MAX_COLUMNS and "".join(row[MAX_COLUMNS:]).strip():
+                raise ValueError(f"More than {MAX_COLUMNS} columns — paste only the time "
+                                 "report's columns")
+            row = [cell.strip() for cell in row[:MAX_COLUMNS]]  # what is cut is empty
+            if any(row):
+                rows.append(row)
+                if len(rows) > MAX_ROWS + 1:
+                    raise ValueError(f"More than {MAX_ROWS:,} rows — import them in parts"
+                                     .replace(",", " "))
+    except csv.Error as e:  # not a ValueError: the apps would answer it with a 500
+        if "field limit" in str(e):
+            raise ValueError("A cell is too long — check for a stray \" in the paste") from None
+        raise ValueError("The paste can't be read — copy the cells from Excel again") from None
     width = max((max((i + 1 for i, c in enumerate(row) if c), default=0) for row in rows),
                 default=0)
     return [(row + [""] * width)[:width] for row in rows]

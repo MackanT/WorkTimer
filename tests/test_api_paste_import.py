@@ -12,7 +12,10 @@ adds only the ticked customers' entries, refused with 409 while the paste has
 problems or nothing is left to import. Earlier imports list their customers,
 made in the user's zone; an undo answers how many entries it removed, 409 the
 second time, 404 for a batch that is not one of the user's. More than 20 000
-rows get 422. The writes share the restore's one-at-a-time lock, every route
+rows, more than 100 columns, or a cell over csv's field limit (an unclosed
+quote) get 422 with read_table's message, never a 500; a text over 5 000 000
+characters, or lists longer than the paste can name, the validation's 422
+(ticket 18). The writes share the restore's one-at-a-time lock, every route
 needs a sign-in, the POSTs refuse a cross-site request, and with the switch
 off none exists.
 
@@ -39,7 +42,7 @@ from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth, clock, paste_import
 from src import globals as wt_globals
 from src.api import routes_data
-from src.api.models import PasteColumn
+from src.api.models import MAX_PASTE_CHARS, MAX_PASTE_CUSTOMERS, PasteColumn
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.paste_import import Entry
 
@@ -53,6 +56,8 @@ NOTHING = {"detail": "Nothing to import: tick a customer with time that is not h
 HAS_PROBLEMS = ("The paste can't be imported: fix its rows in Excel, then copy and paste "
                 "again")
 TOO_MANY = {"detail": "More than 20 000 rows — import them in parts"}
+TOO_WIDE = {"detail": "More than 100 columns — paste only the time report's columns"}
+TOO_LONG_CELL = {"detail": 'A cell is too long — check for a stray " in the paste'}
 REFUSED = {"error": "cross-site request refused"}
 TODAY = date(2026, 4, 1)  # a new customer with time since 2026-01-01 starts Active
 NOON = datetime.combine(TODAY, time(12))
@@ -316,6 +321,89 @@ def test_more_than_20000_rows_are_refused_as_paste_import_does(client, app_db, t
     assert (imported.status_code, imported.json()) == (422, TOO_MANY)
     assert _entries(db) == []
     assert just.status_code == 200 and just.json()["to_import"] == paste_import.MAX_ROWS
+
+
+@pytest.mark.postgres
+def test_an_unclosed_quote_over_csvs_field_limit_gets_422_not_500(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    # The stray quote takes the rest of the paste into one cell: past csv's 131 072 characters.
+    rest = [["2026-03-03", "Acme", "Build", "1", f"Review {n}"] for n in range(10_000)]
+    text = _text(HEADER, ["2026-03-02", "Acme", "Build", "1", '"Stray'], *rest)
+
+    check = client.post(CHECK, json={"text": text})
+    imported = _import(client, ["Acme"], text=text)
+
+    assert (check.status_code, check.json()) == (422, TOO_LONG_CELL)
+    assert (imported.status_code, imported.json()) == (422, TOO_LONG_CELL)
+    assert _entries(db) == []
+
+
+@pytest.mark.postgres
+def test_more_than_100_columns_get_422(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    extras = [f"Extra {n}" for n in range(paste_import.MAX_COLUMNS - len(HEADER) + 1)]
+    wide = _text(HEADER + extras, ROWS[1] + ["x"] * len(extras))  # 101 columns
+    just = _text(HEADER + extras[:-1], ROWS[1] + ["x"] * (len(extras) - 1))
+
+    check = client.post(CHECK, json={"text": wide})
+    imported = _import(client, ["Acme"], text=wide)
+    hundred = client.post(CHECK, json={"text": just})
+
+    assert (check.status_code, check.json()) == (422, TOO_WIDE)
+    assert (imported.status_code, imported.json()) == (422, TOO_WIDE)
+    assert _entries(db) == []
+    assert hundred.status_code == 200
+    assert len(hundred.json()["columns"]) == paste_import.MAX_COLUMNS
+
+
+def _invalid(response) -> list[tuple]:
+    """A validation 422's errors: (type, where), each without the input."""
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])
+    return [(error["type"], error["loc"]) for error in response.json()["detail"]]
+
+
+@pytest.mark.postgres
+def test_an_over_long_text_or_list_gets_the_validations_422(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    too_long = "x" * (MAX_PASTE_CHARS + 1)
+    many = [f"Customer {n}" for n in range(MAX_PASTE_CUSTOMERS + 1)]
+
+    assert _invalid(client.post(CHECK, json={"text": too_long})) == [
+        ("string_too_long", ["body", "text"])]
+    assert _invalid(_import(client, ["Acme"], text=too_long)) == [
+        ("string_too_long", ["body", "text"])]
+    assert _invalid(client.post(CHECK, json={"text": PASTE, "columns": ["ignore"] * 101})) == [
+        ("too_long", ["body", "columns"])]
+    assert _invalid(_import(client, many)) == [("too_long", ["body", "customers"])]
+    assert _invalid(_import(client, ["Acme"], inactive=many)) == [
+        ("too_long", ["body", "inactive"])]
+    assert _invalid(_import(client, ["Acme"], rates=dict.fromkeys(many, 100))) == [
+        ("too_long", ["body", "rates"])]
+    assert _entries(db) == []
+
+    # At the limit the paste is read: trailing line breaks are dropped as before.
+    at_limit = PASTE + "\n" * (MAX_PASTE_CHARS - len(PASTE))
+    assert len(at_limit) == MAX_PASTE_CHARS
+    read = client.post(CHECK, json={"text": at_limit})
+    assert read.status_code == 200
+    assert read.json() == client.post(CHECK, json={"text": PASTE}).json()
+
+
+@pytest.mark.postgres
+def test_a_quoted_multi_line_cell_still_reads_as_one_cell(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    text = _text(HEADER, ["2026-03-04", "Beta AB", "General", "3", '"Kick-off\nand ""plan"""'])
+
+    check = client.post(CHECK, json={"text": text})
+    imported = _import(client, ["Beta AB"], text=text, rates={"Beta AB": 950})
+
+    assert check.status_code == 200
+    assert check.json()["preview"]["rows"] == [
+        ["2026-03-04", "Beta AB", "General", "3", 'Kick-off\nand "plan"']]
+    assert (check.json()["problems_total"], check.json()["to_import"]) == (0, 1)
+    assert imported.status_code == 200
+    assert _entries(db) == [("Beta AB", "General", 20260304, 3.0, 'Kick-off\nand "plan"', 950)]
 
 
 # ── Problems ────────────────────────────────────────────────────────────────

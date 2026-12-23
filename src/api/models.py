@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from ..appearance import Accent
+from ..paste_import import MAX_COLUMNS, MAX_ROWS
 from ..services.backups import BackupTag
 
 
@@ -1577,6 +1578,14 @@ PasteCustomerStatus = Literal["new", "here", "here_disabled"]
 """A pasted customer: not here yet (the import creates it), here, or here and
 disabled."""
 
+MAX_PASTE_CHARS = 5_000_000
+"""The longest paste the API reads (ticket 18): longer gets Pydantic's 422
+before anything is parsed."""
+
+MAX_PASTE_CUSTOMERS = MAX_ROWS
+"""ImportPaste's `customers`, `inactive` and `rates` at most: a paste of
+MAX_ROWS rows names no more customers than that."""
+
 
 class CheckPaste(BaseModel):
     """A time report pasted from Excel, and how to read it (POST
@@ -1584,15 +1593,23 @@ class CheckPaste(BaseModel):
     from an earlier check is kept or trusted."""
 
     text: str = Field(
+        max_length=MAX_PASTE_CHARS,
         description="The pasted cells: tab-separated rows, as Excel and Google Sheets copy "
-                    "them. More than 20 000 rows get 422 \"More than 20 000 rows — import them "
-                    "in parts\"")
+                    "them; at most 5 000 000 characters, else the validation's 422. A paste "
+                    "that can't be read gets 422 with its message: more than 20 000 rows "
+                    "(\"More than 20 000 rows — import them in parts\"), more than 100 "
+                    "columns with something in them (\"More than 100 columns — paste only the "
+                    "time report's columns\"), a cell over csv's 131 072 characters, as an "
+                    "unclosed quote makes one (\"A cell is too long — check for a stray \" in "
+                    "the paste\"), or a lone carriage return (\"The paste can't be read — copy "
+                    "the cells from Excel again\")")
     header: bool | None = Field(
         None, description="The first row is a header; null: guessed from the paste")
     columns: list[PasteColumn] | None = Field(
-        None, description="What each column holds, one per column of the paste (else 422), "
-                          "each field in one column at most; null: guessed from the headers "
-                          "and the cells")
+        None, max_length=MAX_COLUMNS,
+        description="What each column holds, one per column of the paste (else 422), each "
+                    "field in one column at most, at most 100; null: guessed from the headers "
+                    "and the cells")
 
     @field_validator("columns")
     @classmethod
@@ -1683,16 +1700,18 @@ class ImportPaste(CheckPaste):
     paste is read and checked again, as for a check."""
 
     customers: list[str] = Field(
+        max_length=MAX_PASTE_CUSTOMERS,
         description="The ticked customers, by name as the check gives them (case and extra "
-                    "spaces aside): only their entries are imported")
+                    "spaces aside): only their entries are imported. At most 20 000")
     rates: dict[str, Wage] = Field(
-        default_factory=dict,
+        default_factory=dict, max_length=MAX_PASTE_CUSTOMERS,
         description="A new customer's hourly rate, by name, from its first imported day; 0 for "
-                    "one left out. A customer here keeps its rates")
+                    "one left out. A customer here keeps its rates. At most 20 000")
     inactive: list[str] = Field(
-        default_factory=list,
+        default_factory=list, max_length=MAX_PASTE_CUSTOMERS,
         description="The new customers to create disabled (Active unticked), by name: their "
-                    "time still counts in Reports. A customer here keeps its state")
+                    "time still counts in Reports. A customer here keeps its state. At most "
+                    "20 000")
 
 
 class PasteImported(BaseModel):
