@@ -182,8 +182,11 @@ with a bare `datetime.now()` fails there.
     `/paste/import`, `GET /api/data/paste/imports` and `POST
     /api/data/paste/imports/{batch}/undo`.
 
-  One import, restore, paste import or Undo runs at a time per user (`one_replace`): a second
-  gets 409 "An import or restore is already running".
+  One import, restore, paste import or Undo runs at a time per user, in both apps: the guard is
+  src/services/replacing.py's `guarded`, which NiceGUI's Import, Excel import and Undo take too.
+  It holds until the work ends, even when the request is cancelled (the work runs as its own
+  shielded task). A second gets 409 "An import or restore is already running"; NiceGUI warns
+  with it.
 - **The upload slot:** the account import's file waits in `routes_data.UPLOAD_ROOT/<key>/upload`
   (`<system temp>/worktimer-imports`, this OS user's own: 0700, no symlink, checked), outside the
   data folder, so neither the backups folder, the daily archive nor the test copy holds it. One

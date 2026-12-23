@@ -3,7 +3,8 @@ copied from a spreadsheet and pasted in. Its columns are guessed and can be
 corrected, its customers set up in one table (an hourly rate each, active or
 not), and nothing is saved until Import. Earlier imports can be undone.
 Reading the paste: src/paste_import.py; saving it: PgDatabase's pasted-time
-methods.
+methods. Import and Undo hold the user's one import or restore at a time
+(services/replacing.py), as /api/data's paste import and Undo do.
 """
 
 from datetime import timedelta
@@ -12,6 +13,7 @@ from nicegui import ui
 
 from .. import clock, paste_import
 from ..helpers import UI_STYLES
+from ..services import replacing
 
 FIELD_LABELS = {"date": "Date", "customer": "Customer", "project": "Project", "hours": "Hours",
                 "start": "Start", "end": "End", "comment": "Comment",
@@ -36,6 +38,33 @@ def imported_when(imported_at, zone) -> str:
     `zone` (the user's, core.timezone), never the server's. `imported_at` is
     get_imports' stamp: an aware moment (a pandas Timestamp)."""
     return imported_at.to_pydatetime().astimezone(zone).strftime("%Y-%m-%d %H:%M")
+
+
+async def import_entries(core, entries, rates: dict, inactive: set) -> dict | None:
+    """Import's write (import_pasted_entries), holding the user's one import
+    or restore at a time until it ends; its answer. None, with nothing
+    written and REPLACE_RUNNING shown as a warning, while another import or
+    restore of the user's runs, in either app."""
+    return await _one_at_a_time(core, lambda: core.query_engine.function_db(
+        "import_pasted_entries", entries, rates=rates, inactive=inactive))
+
+
+async def undo_entries(core, batch: str) -> int | None:
+    """Undo's write (undo_import), holding the user's one import or restore
+    at a time until it ends; the entries removed. None, with nothing removed
+    and REPLACE_RUNNING shown as a warning, while another import or restore
+    of the user's runs, in either app."""
+    return await _one_at_a_time(core, lambda: core.query_engine.function_db("undo_import", batch))
+
+
+async def _one_at_a_time(core, work):
+    """work()'s answer, run holding the user's guard (services/replacing.py);
+    None, having run nothing and warned, while another holds it."""
+    try:
+        return await replacing.guarded(core.user_key, work)
+    except replacing.Running:
+        ui.notify(replacing.REPLACE_RUNNING, type="warning")
+        return None
 
 
 def render_excel_import_card(core) -> None:
@@ -211,11 +240,13 @@ def render_excel_import_card(core) -> None:
         rates = {name: w.value for name, w in state["rates"].items() if w.value}
         inactive = {name for name, box in state["active"].items() if not box.value}
         try:
-            result = await core.query_engine.function_db(
-                "import_pasted_entries", state["entries"], rates=rates, inactive=inactive)
+            result = await import_entries(core, state["entries"], rates, inactive)
         except Exception as ex:
             core.logger.error(f"Excel import failed: {ex}")
             ui.notify(f"Import failed: {ex}", type="negative", multi_line=True)
+            e.sender.props(remove="loading")
+            return
+        if result is None:  # another import or restore of the user's runs: nothing ran
             e.sender.props(remove="loading")
             return
         parts = [f"Imported {result['entries']} time entries"]
@@ -271,9 +302,11 @@ def render_excel_import_card(core) -> None:
         if not confirmed:
             return
         try:
-            removed = await core.query_engine.function_db("undo_import", batch)
+            removed = await undo_entries(core, batch)
         except Exception as ex:
             ui.notify(f"Undo failed: {ex}", type="negative")
+            return
+        if removed is None:  # another import or restore of the user's runs: nothing ran
             return
         ui.notify(f"Import undone: {removed} time entries removed", type="positive")
         core.event_bus.emit("ui_refresh_requested")

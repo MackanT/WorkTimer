@@ -34,8 +34,11 @@ prune it. Only the database is restored, as a backup holds it: notes,
 settings files and the user's time zone (users.timezone) stay as they are.
 A timer running in the backup runs again from its start. A backup that
 cannot be read, or has problems, is refused with 409 and nothing is written;
-so is a second import or restore of the user's while one runs (one_replace,
-which the account import shares).
+so is a second import or restore of the user's while one runs, in either app:
+the guard is services/replacing.py's, which the account import, the paste
+import and Undo share here, as NiceGUI's Import, Excel import and Undo do.
+Each route's steps run as one guarded task (_replace), so the guard holds
+until they end, even when the request is cancelled (its client left).
 
 POST /api/data/import takes the file to import an account from (D3): one
 multipart file, in the field `file`, of at most importer.UPLOAD_MAX_BYTES
@@ -57,8 +60,7 @@ empty account takes none), then a zip's notes and settings files as NiceGUI
 writes them (import_bundle.place_files), then the tracker engine restarts in
 the background. It answers importer.report's rows, the account's counts,
 the files written and the backup's entry, and empties the slot; it shares
-one_replace with the restore. DELETE /api/data/import (Cancel) empties the
-slot.
+the restore's guard. DELETE /api/data/import (Cancel) empties the slot.
 
 A file waits UPLOAD_EXPIRY_SECONDS (30 minutes) from its upload, timed by
 the server's clock (the file's own time: technical timing). After that it is
@@ -89,7 +91,7 @@ customer gets its rate from `rates`, 0 without one, and is created disabled
 when in `inactive`). It answers the import's id, the entries added, those
 skipped (already here, without time) and the customers created. Problems,
 or nothing left to import, are refused with 409; so is an import while
-another import or restore of the user's runs (one_replace): an import that a
+another import or restore of the user's runs (the guard): an import that a
 restore then replaced would be lost.
 
 GET /api/data/paste/imports lists the earlier imports, newest first (get_
@@ -97,7 +99,7 @@ imports): when each was made, in the user's zone, its entries still here,
 its first and last day, its customers, and whether it is undone (no entry
 left). POST /api/data/paste/imports/{batch}/undo removes its entries
 (undo_import; its customers and projects stay) and answers how many; it
-shares one_replace too. A batch that is not one of the user's imports gets
+shares the guard too. A batch that is not one of the user's imports gets
 404 (row-level security keeps another user's out of the list), an undone
 one 409.
 
@@ -117,8 +119,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path as FilePath
@@ -138,6 +139,13 @@ from ..core.events import user_logger
 from ..http_safety import FILE_HEADERS
 from ..services import backups
 from ..services.backups import BackupTag
+from ..services.replacing import REPLACE_RUNNING, Running, guarded
+# The guard's state and its hold for a block, by the names they had here until
+# the guard moved (ticket 16): tests/test_api_restore.py, test_api_import.py
+# and test_api_paste_import.py hold one_replace through this module, and their
+# fixtures reset _replacing here, which the guard no longer reads (it releases
+# every hold when the work ends).
+from ..services.replacing import _replacing, one_replace  # noqa: F401
 from .deps import ApiUser, CurrentUser
 from .models import (AccountImported, ApiError, Backup, CheckPaste, ConfirmImport, DataCounts,
                      EarlierImport, ImportedCustomer, ImportPaste, ImportPreview, ImportUndone,
@@ -148,7 +156,6 @@ from .routes_exports import attachment
 NO_BACKUP = "No such backup"
 NOT_BACKED_UP = "Backup failed"
 NOT_RESTORED = "Restore failed"
-REPLACE_RUNNING = "An import or restore is already running"
 UNREADABLE = "This backup can't be read"
 HAS_PROBLEMS = "This backup can't be restored"
 GZIP = "application/gzip"
@@ -192,30 +199,21 @@ router = APIRouter(tags=["data"])
 _NOT_FOUND = {404: {"model": ApiError,
                     "description": "Not one of the user's listed backups: \"No such backup\""}}
 
-# The users with an import or restore running (one_replace).
-_replacing: set[int] = set()
-_replacing_lock = threading.Lock()
-
 # The users whose waiting file expired, until they upload again or cancel.
 _expired: set[int] = set()
 _expired_lock = threading.Lock()
 
 
-@contextmanager
-def one_replace(user_key: int) -> Iterator[bool]:
-    """The user's one import or restore at a time (spec next-ui-build-6 D2;
-    the account import shares it): True when this request holds it until the
-    block ends, False while another of the user's holds it, when the route
-    answers 409 REPLACE_RUNNING and runs nothing."""
-    with _replacing_lock:
-        mine = user_key not in _replacing
-        _replacing.add(user_key)
+async def _replace(user: ApiUser, work: Callable[[], Awaitable[object]]) -> object:
+    """`work()`'s answer, its steps run holding the user's one import or
+    restore at a time (services/replacing.py, spec next-ui-build-6 D2) until
+    they end, even when the request is cancelled meanwhile; 409
+    REPLACE_RUNNING, with nothing run, while another of the user's runs, in
+    either app."""
     try:
-        yield mine
-    finally:
-        if mine:
-            with _replacing_lock:
-                _replacing.discard(user_key)
+        return await guarded(user.key, work)
+    except Running:
+        return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
 
 
 @router.get("/data/backups", response_model=list[Backup])
@@ -312,33 +310,35 @@ async def restore_backup(
     """Restore the backup: a before-restore backup of the account first, then
     the backup replaces the account's data and the tracker engine restarts.
     Notes, settings files and the time zone stay as they are."""
-    with one_replace(user.key) as mine:
-        if not mine:
-            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
-        # Read before the before-restore backup is taken, which may prune it.
-        prepared = await _prepared(user, name)
-        if isinstance(prepared, JSONResponse):
-            return prepared
-        if prepared.problems:
-            return JSONResponse({"detail": f"{HAS_PROBLEMS}: {'; '.join(prepared.problems)}",
-                                 "problems": prepared.problems}, status_code=409)
-        zone = await user.timezone()
-        try:
-            saved = await asyncio.to_thread(_back_up, user, zone, "before-restore")
-        except Exception as e:
-            logger.exception(NOT_BACKED_UP)
-            return JSONResponse({"detail": f"{NOT_BACKED_UP}: {str(e) or type(e).__name__}"},
-                                status_code=500)
-        try:
-            await asyncio.to_thread(importer.load, prepared, user.query_engine.db, True)
-        except Exception as e:
-            logger.exception(NOT_RESTORED)
-            return JSONResponse({"detail": f"{NOT_RESTORED}: {str(e) or type(e).__name__}"},
-                                status_code=500)
-        user_logger("Data", user.key).info(
-            f"Restored the backup {name}; what the account held is saved as {saved.name}")
-        core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
-        counts = await user.call("account_counts")
+    return await _replace(user, lambda: _restore(user, name))
+
+
+async def _restore(user: ApiUser, name: str) -> Restored | JSONResponse:
+    """The restore's steps, run holding the user's guard (_replace)."""
+    # Read before the before-restore backup is taken, which may prune it.
+    prepared = await _prepared(user, name)
+    if isinstance(prepared, JSONResponse):
+        return prepared
+    if prepared.problems:
+        return JSONResponse({"detail": f"{HAS_PROBLEMS}: {'; '.join(prepared.problems)}",
+                             "problems": prepared.problems}, status_code=409)
+    zone = await user.timezone()
+    try:
+        saved = await asyncio.to_thread(_back_up, user, zone, "before-restore")
+    except Exception as e:
+        logger.exception(NOT_BACKED_UP)
+        return JSONResponse({"detail": f"{NOT_BACKED_UP}: {str(e) or type(e).__name__}"},
+                            status_code=500)
+    try:
+        await asyncio.to_thread(importer.load, prepared, user.query_engine.db, True)
+    except Exception as e:
+        logger.exception(NOT_RESTORED)
+        return JSONResponse({"detail": f"{NOT_RESTORED}: {str(e) or type(e).__name__}"},
+                            status_code=500)
+    user_logger("Data", user.key).info(
+        f"Restored the backup {name}; what the account held is saved as {saved.name}")
+    core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
+    counts = await user.call("account_counts")
     return Restored(counts=DataCounts(**counts), before_restore=saved)
 
 
@@ -493,54 +493,56 @@ async def confirm_import(user: CurrentUser, body: ConfirmImport) -> AccountImpor
     """Import the waiting file: into an account with data only with
     `replace`, after a before-import backup of it; then a zip's notes and
     settings files, and the tracker engine restarts. The slot is emptied."""
-    with one_replace(user.key) as mine:
-        if not mine:
-            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
-        waiting = await asyncio.to_thread(_waiting, user.key)
-        if waiting is None:
-            return JSONResponse({"detail": NO_FILE}, status_code=404)
-        if waiting == _EXPIRED:
-            return JSONResponse({"detail": EXPIRED}, status_code=410)
-        path, stat = waiting
-        db = user.query_engine.db
-        try:  # read and checked again: the server never keeps a file's contents
-            prepared = await asyncio.to_thread(importer.prepare, path, db)
-        except Exception as e:
-            await asyncio.to_thread(_empty_slot, user.key, stat)
-            if isinstance(e, FileNotFoundError):  # cancelled meanwhile, in another tab
-                return JSONResponse({"detail": NO_FILE}, status_code=404)
-            logger.warning(f"{FILE_UNREADABLE}: {e}")
-            return JSONResponse({"detail": f"{FILE_UNREADABLE}: {str(e) or type(e).__name__}"},
-                                status_code=409)
-        if prepared.problems:
-            return JSONResponse({"detail": f"{FILE_HAS_PROBLEMS}: {'; '.join(prepared.problems)}",
-                                 "problems": prepared.problems}, status_code=409)
-        zone = await user.timezone()
-        try:
-            loaded = await asyncio.to_thread(importer.load_with_backup, prepared, db,
-                                             user.query_engine.file_name, body.replace)
-        except importer.NeedsReplace as e:
-            return JSONResponse({"detail": str(e)}, status_code=409)
-        except importer.BackupFailed as e:
-            logger.exception(NOT_BACKED_UP)
-            return JSONResponse({"detail": str(e)}, status_code=500)
-        except Exception as e:
-            logger.exception(NOT_IMPORTED)
-            return JSONResponse({"detail": f"{NOT_IMPORTED}: {str(e) or type(e).__name__}"},
-                                status_code=500)
-        files = await asyncio.to_thread(_place, user, prepared)
+    return await _replace(user, lambda: _confirm(user, body.replace))
+
+
+async def _confirm(user: ApiUser, replace: bool) -> AccountImported | JSONResponse:
+    """The import's steps, run holding the user's guard (_replace)."""
+    waiting = await asyncio.to_thread(_waiting, user.key)
+    if waiting is None:
+        return JSONResponse({"detail": NO_FILE}, status_code=404)
+    if waiting == _EXPIRED:
+        return JSONResponse({"detail": EXPIRED}, status_code=410)
+    path, stat = waiting
+    db = user.query_engine.db
+    try:  # read and checked again: the server never keeps a file's contents
+        prepared = await asyncio.to_thread(importer.prepare, path, db)
+    except Exception as e:
         await asyncio.to_thread(_empty_slot, user.key, stat)
-        log = user_logger("Data", user.key)
-        log.info(f"Imported a {prepared.kind}"
-                 + (f"; what the account held is saved as {loaded.backup.name}"
-                    if loaded.backup else ""))
-        warning = None
-        if files.error is not None:
-            warning = f"{import_bundle.PLACING_FAILED}: {files.error}"
-            log.warning(warning)
-        core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
-        counts = await user.call("account_counts")
-        before = await asyncio.to_thread(_entry, loaded.backup, zone) if loaded.backup else None
+        if isinstance(e, FileNotFoundError):  # cancelled meanwhile, in another tab
+            return JSONResponse({"detail": NO_FILE}, status_code=404)
+        logger.warning(f"{FILE_UNREADABLE}: {e}")
+        return JSONResponse({"detail": f"{FILE_UNREADABLE}: {str(e) or type(e).__name__}"},
+                            status_code=409)
+    if prepared.problems:
+        return JSONResponse({"detail": f"{FILE_HAS_PROBLEMS}: {'; '.join(prepared.problems)}",
+                             "problems": prepared.problems}, status_code=409)
+    zone = await user.timezone()
+    try:
+        loaded = await asyncio.to_thread(importer.load_with_backup, prepared, db,
+                                         user.query_engine.file_name, replace)
+    except importer.NeedsReplace as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    except importer.BackupFailed as e:
+        logger.exception(NOT_BACKED_UP)
+        return JSONResponse({"detail": str(e)}, status_code=500)
+    except Exception as e:
+        logger.exception(NOT_IMPORTED)
+        return JSONResponse({"detail": f"{NOT_IMPORTED}: {str(e) or type(e).__name__}"},
+                            status_code=500)
+    files = await asyncio.to_thread(_place, user, prepared)
+    await asyncio.to_thread(_empty_slot, user.key, stat)
+    log = user_logger("Data", user.key)
+    log.info(f"Imported a {prepared.kind}"
+             + (f"; what the account held is saved as {loaded.backup.name}"
+                if loaded.backup else ""))
+    warning = None
+    if files.error is not None:
+        warning = f"{import_bundle.PLACING_FAILED}: {files.error}"
+        log.warning(warning)
+    core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
+    counts = await user.call("account_counts")
+    before = await asyncio.to_thread(_entry, loaded.backup, zone) if loaded.backup else None
     result = loaded.result
     return AccountImported(
         customers=_customers(result), matched=bool(result["match"].all()),
@@ -848,29 +850,31 @@ async def import_paste(user: CurrentUser, body: ImportPaste) -> PasteImported | 
     """Import the ticked customers' entries of the paste, read and checked
     again: new customers and projects are created, entries already here
     skipped."""
-    with one_replace(user.key) as mine:
-        if not mine:
-            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
-        try:
-            paste = await asyncio.to_thread(_read_paste, body)
-        except _BadPaste as e:
-            return JSONResponse({"detail": str(e)}, status_code=422)
-        if paste.problems:
-            return JSONResponse({"detail": PASTE_HAS_PROBLEMS,
-                                 "problems": jsonable_encoder(_problems(paste.problems)),
-                                 "problems_total": len(paste.problems)}, status_code=409)
-        ticked = {_name_key(name) for name in body.customers}
-        entries = [e for e in paste.entries if _name_key(e.customer) in ticked]
-        check = await user.call("check_pasted_entries", entries) if entries else {}
-        if len(entries) == sum(info["already_here"] for info in check.values()):
-            return JSONResponse({"detail": NOTHING_TO_IMPORT}, status_code=409)
-        try:
-            result = await user.call("import_pasted_entries", entries, rates=body.rates,
-                                     inactive=body.inactive)
-        except Exception as e:
-            logger.exception(NOT_IMPORTED)
-            return JSONResponse({"detail": f"{NOT_IMPORTED}: {str(e) or type(e).__name__}"},
-                                status_code=500)
+    return await _replace(user, lambda: _import_paste(user, body))
+
+
+async def _import_paste(user: ApiUser, body: ImportPaste) -> PasteImported | JSONResponse:
+    """The paste import's steps, run holding the user's guard (_replace)."""
+    try:
+        paste = await asyncio.to_thread(_read_paste, body)
+    except _BadPaste as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    if paste.problems:
+        return JSONResponse({"detail": PASTE_HAS_PROBLEMS,
+                             "problems": jsonable_encoder(_problems(paste.problems)),
+                             "problems_total": len(paste.problems)}, status_code=409)
+    ticked = {_name_key(name) for name in body.customers}
+    entries = [e for e in paste.entries if _name_key(e.customer) in ticked]
+    check = await user.call("check_pasted_entries", entries) if entries else {}
+    if len(entries) == sum(info["already_here"] for info in check.values()):
+        return JSONResponse({"detail": NOTHING_TO_IMPORT}, status_code=409)
+    try:
+        result = await user.call("import_pasted_entries", entries, rates=body.rates,
+                                 inactive=body.inactive)
+    except Exception as e:
+        logger.exception(NOT_IMPORTED)
+        return JSONResponse({"detail": f"{NOT_IMPORTED}: {str(e) or type(e).__name__}"},
+                            status_code=500)
     return PasteImported(batch=result["import_batch"], imported=result["entries"],
                          already_here=result["skipped"], without_time=paste.without_time,
                          customers=result["customers"])
@@ -904,24 +908,26 @@ async def undo_paste_import(
 ) -> ImportUndone | JSONResponse:
     """Undo an earlier import: its time entries are removed; the customers
     and projects it created stay."""
-    with one_replace(user.key) as mine:
-        if not mine:
-            return JSONResponse({"detail": REPLACE_RUNNING}, status_code=409)
-        frame = await user.call("get_imports")
-        listed = next((row for row in frame.itertuples(index=False)
-                       if row.import_batch == batch), None)
-        if listed is None:
-            return JSONResponse({"detail": NO_IMPORT}, status_code=404)
-        if not int(listed.entries):
-            return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
-        try:
-            removed = await user.call("undo_import", listed.import_batch)
-        except Exception as e:
-            logger.exception(NOT_UNDONE)
-            return JSONResponse({"detail": f"{NOT_UNDONE}: {str(e) or type(e).__name__}"},
-                                status_code=500)
-        if not removed:  # undone meanwhile, in another tab
-            return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
+    return await _replace(user, lambda: _undo(user, batch))
+
+
+async def _undo(user: ApiUser, batch: str) -> ImportUndone | JSONResponse:
+    """Undo's steps, run holding the user's guard (_replace)."""
+    frame = await user.call("get_imports")
+    listed = next((row for row in frame.itertuples(index=False)
+                   if row.import_batch == batch), None)
+    if listed is None:
+        return JSONResponse({"detail": NO_IMPORT}, status_code=404)
+    if not int(listed.entries):
+        return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
+    try:
+        removed = await user.call("undo_import", listed.import_batch)
+    except Exception as e:
+        logger.exception(NOT_UNDONE)
+        return JSONResponse({"detail": f"{NOT_UNDONE}: {str(e) or type(e).__name__}"},
+                            status_code=500)
+    if not removed:  # undone meanwhile, in another tab
+        return JSONResponse({"detail": ALREADY_UNDONE}, status_code=409)
     return ImportUndone(removed=removed)
 
 

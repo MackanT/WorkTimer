@@ -26,6 +26,7 @@ from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
 from ..pg_connection import LOCAL_USER
+from ..services import replacing
 from ..services.backups import KEEP, backups_dir, create_backup, list_backups
 from ..user_paths import pref_key
 from .excel_import import render_excel_import_card
@@ -304,6 +305,35 @@ def _render_tracker_defaults_card(core) -> None:
             )
 
 
+async def import_account(core, prepared, replace: bool):
+    """Import's writes, holding the user's one import or restore at a time
+    until they end (services/replacing.py), as /api/data's import does:
+    importer.load_with_backup, then a zip's notes and settings files
+    (import_bundle.place_files, None when it has none), as (loaded, placed).
+    None, with nothing run and REPLACE_RUNNING shown as a warning, while
+    another import or restore of the user's runs, in either app."""
+    from .. import import_bundle, importer
+    from .notepad import get_notes_dir
+
+    async def work():
+        loaded = await asyncio.to_thread(
+            importer.load_with_backup, prepared, core.query_engine.db,
+            core.query_engine.file_name, replace)
+        placed = None
+        if prepared.note_files or prepared.setting_files:
+            # A zip's notes and settings, into this user's own folders.
+            placed = await asyncio.to_thread(
+                import_bundle.place_files, prepared.note_files, prepared.setting_files,
+                lambda: get_notes_dir(core.user_key), core.config_loader)
+        return loaded, placed
+
+    try:
+        return await replacing.guarded(core.user_key, work)
+    except replacing.Running:
+        ui.notify(replacing.REPLACE_RUNNING, type="warning")
+        return None
+
+
 def _render_import_card(core) -> None:
     """Import a WorkTimer 5.x database or a v6 export (v6 Phase 4). Checked
     first — nothing is written until Import — then loaded in one transaction,
@@ -313,7 +343,6 @@ def _render_import_card(core) -> None:
     D3)."""
     db = core.query_engine.db
     from .. import import_bundle, importer
-    from .notepad import get_notes_dir
 
     max_bytes = importer.UPLOAD_MAX_BYTES
 
@@ -398,23 +427,21 @@ def _render_import_card(core) -> None:
                 return
             import_button.props(add="disable")
             try:  # replacing data: a before-import backup of it first
-                loaded = await asyncio.to_thread(
-                    importer.load_with_backup, prepared, db, core.query_engine.file_name,
-                    replace.value)
+                done = await import_account(core, prepared, replace.value)
             except Exception as ex:
                 core.logger.error(f"Import failed: {ex}")
                 ui.notify(f"Import failed: {ex}", type="negative", multi_line=True)
                 _update_button(state.get("empty", True))
                 return
+            if done is None:  # another import or restore of the user's runs: nothing ran
+                _update_button(state.get("empty", True))
+                return
+            loaded, files = done
             result = loaded.result
             if loaded.backup is not None:
                 core.logger.info(f"Before the import, the account was saved as {loaded.backup.name}")
             placed = []
-            if prepared.note_files or prepared.setting_files:
-                # A zip's notes and settings, into this user's own folders.
-                files = await asyncio.to_thread(
-                    import_bundle.place_files, prepared.note_files, prepared.setting_files,
-                    lambda: get_notes_dir(core.user_key), core.config_loader)
+            if files is not None:
                 if files.notes is not None:
                     placed.append(f"{files.notes} notes"
                                   + (f" (earlier ones kept in {files.notes_moved.name})"
