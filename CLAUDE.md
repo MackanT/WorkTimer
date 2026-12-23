@@ -101,7 +101,13 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   open, and in single-user mode kept too; a tab adds neither again. With several users the root
   logger feeds no buffer. NiceGUI's Log page shows each line's time, and names its download, on
   the user's clock (`line_text(item, core.timezone)` and `log_file_name` in src/pages/log.py), as
-  `/api/log` does.
+  `/api/log` does. Its new lines come live through the tab's event bus, which runs `on_new_log`
+  outside every NiceGUI slot, so it asks the log widget's own client whether the tab is still
+  there, never `context.client`. A live line is skipped only as the live copy of one the history
+  has just shown: `push_history` counts each (timestamp, logger, message) it pushed
+  (`from_history`, a Counter: the time has whole seconds), a matching live line takes one count,
+  and every other line shows, an identical one in the same second included. Clear Log empties
+  the counter.
 - **Browser preferences:** `app.storage.user` belongs to the browser, not the person, so every key
   goes through `user_paths.pref_key(core.user_key, name)`. `app.storage.general` is process-wide.
 
@@ -180,7 +186,12 @@ with a bare `datetime.now()` fails there.
   - the Excel paste import, stateless (the page sends the text every time and the server parses
     it again, never trusting entries from the page): `POST /api/data/paste/check` and
     `/paste/import`, `GET /api/data/paste/imports` and `POST
-    /api/data/paste/imports/{batch}/undo`.
+    /api/data/paste/imports/{batch}/undo`. The text takes at most 5,000,000 characters
+    (`models.MAX_PASTE_CHARS`, the validation's 422). `paste_import.read_table`, shared with
+    NiceGUI's Excel import, refuses more than 20,000 rows (`MAX_ROWS`) or 100 columns with
+    something in them (`MAX_COLUMNS`, checked as each row is read), and turns csv's errors (a
+    cell over its field limit, as a stray `"` makes, or a lone carriage return) into a
+    ValueError: a 422 with its message from the API, a message under the paste in NiceGUI.
 
   One import, restore, paste import or Undo runs at a time per user, in both apps: the guard is
   src/services/replacing.py's `guarded`, which NiceGUI's Import, Excel import and Undo take too.
@@ -267,12 +278,14 @@ server is the live WorkTimer.
   `/api/data` write them) are `worktimer_YYYY-MM-DD_HHMMSS.json.gz`, the stamp on the server's
   clock (a file stamp). One taken before a replace carries its tag before `.json.gz`:
   `_before-import` (both apps' Import with Replace everything, through
-  `importer.load_with_backup`; an empty account takes none, as there is nothing to save) or
-  `_before-restore` (`/api/data`'s Restore). `create_backup(db, db_file, tag=None)`; tagged ones
-  are listed (`backup_tag` reads the tag) and pruned with the rest, newest first, and count in
-  the `KEEP` (10). An import writes each time entry's `import_batch` (`_IMPORT_TABLES` in
-  src/pg_database.py), so a restore, or a v6 export's import, brings back Excel's earlier imports
-  and their Undo; a file without it imports as before.
+  `importer.load_with_backup`; an empty account takes none, as there is nothing to save, and is
+  loaded without replace, so data that reaches it meanwhile is refused inside the import's
+  transaction, as `NeedsReplace`, never deleted unsaved) or `_before-restore` (`/api/data`'s
+  Restore). `create_backup(db, db_file, tag=None)`; tagged ones are listed (`backup_tag` reads
+  the tag) and pruned with the rest, newest first, and count in the `KEEP` (10). An import
+  writes each time entry's `import_batch` (`_IMPORT_TABLES` in src/pg_database.py), so a
+  restore, or a v6 export's import, brings back Excel's earlier imports and their Undo; a file
+  without it imports as before.
 - Runbooks: docs/staging.md (the server, deploys, backups and restores, monitoring),
   docs/hosted.md (Cloudflare, sign-in, a colleague joining), docs/server_setup.md (the box).
 

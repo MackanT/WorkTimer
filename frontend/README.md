@@ -122,9 +122,10 @@ section needs loads with it alone.
     /api/data/import` (a file over 95 MB is refused in the page, unsent), which keeps it in the
     user's upload slot and answers the preview: the file beside the account now, the notes and
     settings files a zip brings, its notes and problems. "Replace everything in this account",
-    on an account with data only, enables Import (`POST /api/data/import/confirm`), which answers
-    each customer's numbers before and after; Cancel is `DELETE /api/data/import`. 30 minutes
-    after the preview the card starts over with "The file has expired: choose it again.".
+    only on an account with data and for a file without problems, enables Import (`POST
+    /api/data/import/confirm`), which answers each customer's numbers before and after; Cancel
+    is `DELETE /api/data/import`. 30 minutes after the preview the card starts over with "The
+    file has expired: choose it again.".
   - **Import time from Excel** (`ExcelImportCard.tsx`): the paste is checked on the server each
     time (`POST /api/data/paste/check`, then `.../paste/import`), the page sending the text, the
     header and the columns, never entries of its own; the earlier imports are `GET
