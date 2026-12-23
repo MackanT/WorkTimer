@@ -13,6 +13,10 @@
 - New lines (spec next-ui-build-6 D6, mid-build Q14): a line logged while
   the page is open shows on it, as a loaded line does and only when it
   matches the filter, and never twice.
+- Repeats (next-ui-build-6 ticket 19): a line's time has whole seconds only,
+  so two identical lines in the same second share a key. A live line is
+  skipped only as the live copy of a line the history has just shown (one
+  count each); a repeat shows, and after Clear Log every live line shows.
 """
 
 import ast
@@ -326,6 +330,75 @@ async def test_a_new_line_shows_only_when_it_matches_the_filter_and_once(
     assert len(_lines(user, f"{USER_TIME} | INFO     | AppCore   :: Report sent")) == 1
     assert len(_lines(user, invoice)) == 1
     assert not _lines(user, saved)
+
+
+@on_a_page
+async def test_two_identical_lines_in_the_same_second_both_show(
+        log_app, server_in_tokyo, user):
+    core = await _open_log(user)
+    fetched = f"{USER_TIME} | INFO     | AppCore   :: Fetched 0 work items"
+
+    # Both made at AT: the same (timestamp, logger, message), two lines.
+    for _ in range(2):
+        core.logger.handle(_record("Fetched 0 work items", core.logger.name))
+    core.logger.handle(_record("Invoice sent", core.logger.name))
+    await user.should_see(f"{USER_TIME} | INFO     | AppCore   :: Invoice sent")
+    assert len(_lines(user, fetched)) == 2
+
+    # The history holds both, and shows both (the tab's own buffer's copies
+    # of them are not shown a second time).
+    _filter_by(user, "AppCore")
+    assert len(_lines(user, fetched)) == 2
+
+
+@on_a_page
+async def test_a_line_in_the_history_and_then_arriving_live_shows_once(
+        log_app, server_in_tokyo, user):
+    core = await _open_log(user)
+    report = f"{USER_TIME} | INFO     | AppCore   :: Report sent"
+
+    # Logged just before the filter changes: the history shows it, and its
+    # live copy, which comes after, is skipped.
+    core.logger.handle(_record("Report sent", core.logger.name))
+    _filter_by(user, "AppCore")
+    core.logger.handle(_record("Reminder sent", core.logger.name))
+    await user.should_see(f"{USER_TIME} | INFO     | AppCore   :: Reminder sent")
+    assert len(_lines(user, report)) == 1
+
+    # That live copy took the history's count: the same line again, in the
+    # same second, is a new line and shows.
+    core.logger.handle(_record("Report sent", core.logger.name))
+    core.logger.handle(_record("Invoice sent", core.logger.name))
+    await user.should_see(f"{USER_TIME} | INFO     | AppCore   :: Invoice sent")
+    assert len(_lines(user, report)) == 2
+
+
+@on_a_page
+async def test_after_clear_log_a_line_shown_before_shows_again(
+        log_app, server_in_tokyo, user):
+    from nicegui import ui
+
+    from src.core import events
+    from src.pg_connection import LOCAL_USER
+
+    # In the user's buffer only, so no live copy of it ever comes: the
+    # history's count for its key stays until Clear Log.
+    events.UserLogHandler(LOCAL_USER).emit(_record("Acme saved", "Database.user1"))
+    core = await _open_log(user)
+    saved = f"{USER_TIME} | INFO     | Database  :: Acme saved"
+    assert len(_lines(user, saved)) == 1
+
+    user.find(kind=ui.button, content="Clear Log").click()
+    await user.should_see("--- Log cleared ---")
+    assert not _lines(user, saved)
+
+    database = logging.getLogger(f"Database.user{core.user_key}")
+    database.handle(_record("Acme saved", database.name))
+    await user.should_see(saved)
+    [log] = user.find(kind=ui.log).elements
+    texts = [line.text for line in log.default_slot.children]
+    assert texts[0] == "--- Log cleared ---"
+    assert texts.count(saved) == 1
 
 
 @on_a_page

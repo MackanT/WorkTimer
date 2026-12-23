@@ -9,6 +9,7 @@ Its lines' times, and its download's name, are on the user's clock
 answers them.
 """
 
+from collections import Counter
 from datetime import datetime, tzinfo
 
 from nicegui import ui
@@ -107,40 +108,50 @@ async def log_page():
             )
         )
 
-        # The (timestamp, logger, message) of each line shown since the history
-        # was last pushed: a line logged just before it was read is in it, and
-        # its live push, which the event bus runs later, is skipped.
-        shown = set()
+        # How many lines of each (timestamp, logger, message) push_history has
+        # shown whose live copy has not come yet: a line logged just before the
+        # history was read is in it, and its live push, which the event bus
+        # runs later, takes one count and is skipped. Every other live line
+        # shows, a repeat in the same second included (the time has whole
+        # seconds only), so this counts and is no set (ticket 19).
+        from_history: Counter = Counter()
 
         def push_history(filter_value: str = "All"):
             """Render global + client-local log history (deduped, optionally filtered).
 
             Shared by the initial load and the filter handler so both show the
             same merged set — the old filter re-render dropped local entries.
+            The tab's own buffer holds copies of the user's buffer's lines: its
+            n-th line with a key is the user's buffer's n-th, so it shows only
+            when the user's buffer has fewer than n. Lines repeated within one
+            buffer all show.
             """
-            shown.clear()
+            from_history.clear()
             try:
-                merged = get_recent_logs(core.user_key) + list(core.log_buffer)
+                sources = [get_recent_logs(core.user_key), list(core.log_buffer)]
             except Exception:
-                merged = []
-            for item in merged:
-                if filter_value != "All":
-                    if filter_value.lower() not in str(item.get("logger", "")).lower():
-                        continue
-                key = (
-                    item.get("timestamp"),
-                    item.get("logger"),
-                    item.get("message"),
-                )
-                if key in shown:
-                    continue
-                shown.add(key)
-                formatted = line_text(item, core.timezone)
-                color = log_colors.get(item.get("level", "INFO"), "white")
-                try:
-                    log_widget.push(formatted, classes=f"text-{color}")
-                except Exception:
-                    log_widget.push(formatted)
+                sources = []
+            for source in sources:
+                copies: Counter = Counter()
+                for item in source:
+                    if filter_value != "All":
+                        if filter_value.lower() not in str(item.get("logger", "")).lower():
+                            continue
+                    key = (
+                        item.get("timestamp"),
+                        item.get("logger"),
+                        item.get("message"),
+                    )
+                    copies[key] += 1
+                    if copies[key] <= from_history[key]:
+                        continue  # shown from the other buffer already
+                    from_history[key] += 1
+                    formatted = line_text(item, core.timezone)
+                    color = log_colors.get(item.get("level", "INFO"), "white")
+                    try:
+                        log_widget.push(formatted, classes=f"text-{color}")
+                    except Exception:
+                        log_widget.push(formatted)
 
         # Load historical logs (no filter applied initially)
         push_history()
@@ -168,9 +179,9 @@ async def log_page():
                     return  # Skip this log entry
 
             key = (timestamp, logger, message)
-            if key in shown:
-                return  # in the history pushed already
-            shown.add(key)
+            if from_history[key] > 0:
+                from_history[key] -= 1
+                return  # the live copy of a line the history has shown
 
             formatted = line_text(
                 {"timestamp": timestamp, "level": level, "logger": logger,
@@ -205,8 +216,10 @@ async def log_page():
         # Bind filter change
         filter_select.on("update:model-value", apply_filter)
 
-        # Clear handler - clears widget only, not the buffer
+        # Clear handler - clears widget only, not the buffer. What the history
+        # showed is gone with it, so every live line after the clear shows.
         def clear_log():
+            from_history.clear()
             try:
                 log_widget.clear()
                 log_widget.push("--- Log cleared ---", classes="text-gray-400")
