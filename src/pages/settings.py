@@ -570,7 +570,10 @@ async def _render_about_card(core) -> None:
 
     The update status is user 1's only, like the nav badge (spec D3, D41):
     hosted, the owner, whose deploy it is; single-user, the only user. Anyone
-    else sees the version, and the update check never runs for them."""
+    else sees the version, and the update check never runs for them. A check
+    that could not tell (`checked: False`: GitHub unreachable, its answer
+    unreadable) says "Update check unavailable", never "Up to date"
+    (next-ui-build-6 D6)."""
     from ..services.update_checker import (
         _current_version,
         check_for_update,
@@ -587,7 +590,7 @@ async def _render_about_card(core) -> None:
             if result.get("available"):
                 status = (f"v{result['latest']} available — update with git pull",
                           "upgrade", "text-amber-400")
-            else:
+            elif result.get("checked"):
                 status = ("Up to date", "check_circle", "text-green-500")
         except Exception:
             pass

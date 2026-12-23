@@ -3,15 +3,52 @@ Log Page
 
 Display application logs with real-time updates via event bus.
 Uses per-client AppCore and event-driven updates.
+
+Its lines' times, and its download's name, are on the user's clock
+(core.timezone), never the server's (next-ui-build-6 D6), as GET /api/log
+answers them.
 """
 
-from datetime import datetime
+from datetime import datetime, tzinfo
 
 from nicegui import ui
+from .. import clock
 from ..core.app import AppCore
 from ..core.events import get_recent_logs
 from ..helpers import UI_STYLES
 from ..ui.elements import toolbar, toolbar_group, page_card
+
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def line_time(item: dict, zone: tzinfo) -> str:
+    """A log line's time, "YYYY-MM-DD HH:MM:SS" on the clock of `zone` (the
+    user's, core.timezone). A line of the user's buffer carries its moment
+    (`time`, aware); a line a tab's event bus hands over carries only its
+    `timestamp`, the server's clock as text (src/core/events.py), and is read
+    on that clock, as settings._fmt_time reads a sync stamp. A text that is
+    no time is shown as it is."""
+    moment = item.get("time")
+    if isinstance(moment, datetime) and moment.tzinfo is not None:
+        return moment.astimezone(zone).strftime(TIME_FORMAT)
+    text = str(item.get("timestamp") or "")
+    try:
+        return datetime.strptime(text, TIME_FORMAT).astimezone(zone).strftime(TIME_FORMAT)
+    except ValueError:
+        return text
+
+
+def line_text(item: dict, zone: tzinfo) -> str:
+    """A log line as the page shows it and the download holds it, its time on
+    the clock of `zone` (the user's)."""
+    return (f"{line_time(item, zone)} | {item.get('level') or 'INFO':<8} | "
+            f"{item.get('logger') or 'App':<9} :: {item.get('message', '')}")
+
+
+def log_file_name(zone: tzinfo) -> str:
+    """The download's name, worktimer_log_<date>_<time>.txt, stamped on the
+    clock of `zone` (the user's)."""
+    return f"worktimer_log_{clock.now_local(zone).strftime('%Y%m%d_%H%M%S')}.txt"
 
 
 async def log_page():
@@ -93,10 +130,7 @@ async def log_page():
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
-                formatted = item.get("formatted") or (
-                    f"{item.get('timestamp')} | {item.get('level', 'INFO'):<8} | "
-                    f"{item.get('logger', 'App'):<9} :: {item.get('message', '')}"
-                )
+                formatted = line_text(item, core.timezone)
                 color = log_colors.get(item.get("level", "INFO"), "white")
                 try:
                     log_widget.push(formatted, classes=f"text-{color}")
@@ -130,7 +164,11 @@ async def log_page():
                 if selected_filter["value"].lower() not in logger.lower():
                     return  # Skip this log entry
 
-            formatted = f"{timestamp} | {level:<8} | {logger:<9} :: {message}"
+            formatted = line_text(
+                {"timestamp": timestamp, "level": level, "logger": logger,
+                 "message": message},
+                core.timezone,
+            )
             color = log_colors.get(level, "white")
             try:
                 log_widget.push(formatted, classes=f"text-{color}")
@@ -175,18 +213,9 @@ async def log_page():
             try:
                 logs = get_recent_logs(core.user_key)
 
-                # Format logs as text
-                log_text = "\n".join(
-                    [
-                        f"{item.get('timestamp')} | {item.get('level'):<8} | {item.get('logger'):<9} :: {item.get('message')}"
-                        for item in logs
-                    ]
-                )
-
-                # Generate filename with timestamp
-                filename = (
-                    f"worktimer_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-                )
+                # The lines and the name on the user's clock, as shown
+                log_text = "\n".join(line_text(item, core.timezone) for item in logs)
+                filename = log_file_name(core.timezone)
 
                 # Trigger download
                 ui.download(log_text.encode("utf-8"), filename)

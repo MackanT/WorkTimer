@@ -1,12 +1,28 @@
-"""NiceGUI's Log page fix (spec next-ui-build-5 D15 fix 7; decision 53 Q10):
-the Log page's "j" test line is gone with its keyboard handler,
-src/ui/keyboard_handlers.py, which the Time Tracker, the Query Editor and the
-Log page called. These fail if anything under src/ brings it back: the module,
-its function, its message, or a key handler that answers "j".
+"""NiceGUI's Log page fixes.
+
+- The "j" test line (spec next-ui-build-5 D15 fix 7; decision 53 Q10) is gone
+  with its keyboard handler, src/ui/keyboard_handlers.py, which the Time
+  Tracker, the Query Editor and the Log page called. These fail if anything
+  under src/ brings it back: the module, its function, its message, or a key
+  handler that answers "j".
+- The user's clock (spec next-ui-build-6 D6; decision 55 Q2): the page shows
+  its lines' times, and names its download, on the user's clock
+  (core.timezone), not the server's. The page tests run the app as user 1 on
+  tests/_smoke.py's seeded Postgres database, with the server's clock in
+  Tokyo and the user in New York.
 """
 
 import ast
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
+
+from _smoke import app_url, readonly_url  # noqa: F401  (the page tests' database)
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -94,3 +110,151 @@ def test_the_guards_recognise_the_removed_handler():
     for other in ('if e.modifiers.ctrl and e.key == "k": pass', "if e.key.f5: pass",
                   'if e.key == "Escape": pass', 'if key == "j": pass'):
         assert _j_handlers(other) == [], other
+
+
+# ── the Log page on the user's clock (next-ui-build-6 D6) ───────────────────
+
+# A line logged at 00:30 UTC: 09:30 on the server's clock in Tokyo (UTC+9),
+# and 19:30 the day before in New York (UTC-5 in March, before its DST).
+AT = datetime(2026, 3, 4, 0, 30, tzinfo=timezone.utc)
+SERVER_TIME = "2026-03-04 09:30:00"
+USER_TIME = "2026-03-03 19:30:00"
+USER_ZONE = "America/New_York"
+
+
+def on_a_page(test):
+    """A page test: the app on a simulated browser (NiceGUI's user fixture).
+    The guards above need neither the app nor a database."""
+    from src.pages import root
+
+    for mark in (pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scope="module"),
+                 pytest.mark.postgres):
+        test = mark(test)
+    return test
+
+
+@pytest.fixture
+def server_in_tokyo():
+    """The server's own clock (what a log record's local text is written on)
+    in Tokyo, UTC+9, and back afterwards."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("sets the server's zone with time.tzset (Unix only)")
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Tokyo"
+    time.tzset()
+    try:
+        assert datetime.fromtimestamp(AT.timestamp()).strftime("%Y-%m-%d %H:%M:%S") == SERVER_TIME
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+@pytest.fixture
+def log_app(app_url, readonly_url, tmp_path_factory, monkeypatch):  # noqa: F811
+    """The app on the seeded database, offline, as user 1 in New York, with an
+    empty log buffer: tests/_smoke.py's isolated_app, for these tests only.
+    Listed before `user`, so it runs before NiceGUI's fixtures reset storage."""
+    from nicegui.storage import Storage
+
+    from _smoke import REAL_STORAGE
+    from src.core import app as core_app
+    from src.core import events
+    from src.pg_connection import PgConfig, Pools
+    from src.pg_database import PgDatabase
+    from src.services import update_checker
+
+    assert Storage.path.resolve() != REAL_STORAGE
+    monkeypatch.setenv("DATABASE_URL", app_url)
+    monkeypatch.setenv("DATABASE_URL_READONLY", readonly_url)
+    monkeypatch.setenv("DB_NAME", str(tmp_path_factory.mktemp("data") / "worktimer.db"))
+    monkeypatch.setattr(core_app, "_config_loaders", {})
+    monkeypatch.setattr(update_checker, "_fetch_latest_blocking", update_checker._current_version)
+    monkeypatch.setattr(events, "_RECENT_LOGS", {})
+
+    async def offline(self):
+        return False  # skips tracker initialisation, which would need network
+
+    monkeypatch.setattr(core_app.AppCore, "_check_internet", offline)
+    quiet = logging.getLogger("log_page.zone")
+    quiet.handlers, quiet.propagate = [logging.NullHandler()], False
+    pools = Pools(PgConfig(app_url), max_size=1)
+    db = PgDatabase(pools, quiet, secrets_dir=str(tmp_path_factory.mktemp("zone")))
+    before = db.get_user_timezone()
+    db.set_user_timezone(USER_ZONE)
+    try:
+        yield
+    finally:
+        db.set_user_timezone(before)
+        pools.close()
+
+
+def _record(message: str, name: str) -> logging.LogRecord:
+    """A record of the logger `name`, made at AT."""
+    record = logging.LogRecord(name, logging.INFO, __file__, 0, message, (), None)
+    record.created = AT.timestamp()
+    return record
+
+
+async def _open_log(user):
+    from _smoke import page_built
+    from src.core import app as core_app
+
+    user.javascript_rules[re.compile(r".*resolvedOptions\(\)\.timeZone")] = lambda _: None
+    await user.open("/log")
+    await page_built()
+    core = core_app._app_cores[user.client.id]
+    assert core.timezone.key == USER_ZONE
+    return core
+
+
+@on_a_page
+async def test_the_logs_lines_and_its_download_are_on_the_users_clock(
+        log_app, server_in_tokyo, user, monkeypatch):
+    from nicegui import ui
+
+    from src import clock
+    from src.core import events
+    from src.pg_connection import LOCAL_USER
+
+    # In the user's buffer before the page opens: the page's history.
+    events.UserLogHandler(LOCAL_USER).emit(_record("Acme saved", "Database.user1"))
+    [stored] = [i for i in events.get_recent_logs(LOCAL_USER) if i["message"] == "Acme saved"]
+    assert stored["timestamp"] == SERVER_TIME  # the server's clock, as events.py keeps it
+
+    await _open_log(user)
+
+    await user.should_see(f"{USER_TIME} | INFO     | Database  :: Acme saved")
+    await user.should_not_see(SERVER_TIME)
+
+    # Saved at AT: the name and the lines on the user's clock too.
+    monkeypatch.setattr(clock, "now_local",
+                        lambda zone=None: AT.astimezone(zone).replace(tzinfo=None))
+    user.find(kind=ui.button, content="Save to File").click()
+    download = await user.download.next()
+    await user.should_see("Log saved to worktimer_log_20260303_193000.txt")
+    await user.should_not_see("worktimer_log_20260304_093000.txt")  # the server's clock
+    lines = download.content.decode("utf-8").splitlines()
+    assert f"{USER_TIME} | INFO     | Database  :: Acme saved" in lines
+    assert not [line for line in lines if SERVER_TIME in line]
+
+
+def test_a_lines_time_is_on_the_given_zone_from_either_kind_of_line(server_in_tokyo):
+    """A line of the user's buffer carries its moment; a tab's own line (its
+    log_buffer, and a live line's event) only the server's clock as text."""
+    from zoneinfo import ZoneInfo
+
+    from src.pages.log import line_text, line_time
+
+    zone = ZoneInfo(USER_ZONE)
+    buffered = {"time": AT, "timestamp": SERVER_TIME, "level": "INFO", "logger": "Database",
+                "message": "Acme saved"}
+    live = {"timestamp": SERVER_TIME, "level": "WARNING", "logger": "DevOps",
+            "message": "Slow"}
+    assert line_time(buffered, zone) == USER_TIME
+    assert line_time(live, zone) == USER_TIME  # read on the server's clock (Tokyo)
+    assert line_time({"timestamp": "soon"}, zone) == "soon"
+    assert line_text(live, zone) == f"{USER_TIME} | WARNING  | DevOps    :: Slow"
