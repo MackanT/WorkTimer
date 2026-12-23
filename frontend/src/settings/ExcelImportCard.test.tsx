@@ -148,6 +148,15 @@ const NOV_2: EarlierImport = {
   customers: 1,
   undone: false,
 };
+const OCT_20: EarlierImport = {
+  batch: "9a8b7c6d-1111-4222-8333-444455556666",
+  imported: "2026-10-20T08:00:00+02:00",
+  entries: 7,
+  first: "2026-10-05",
+  last: "2026-10-16",
+  customers: 2,
+  undone: false,
+};
 const OCT_1: EarlierImport = {
   batch: "c3d4e5f6-0000-4000-8000-000000000001",
   imported: "2026-10-01T09:05:00+02:00",
@@ -328,11 +337,16 @@ function importButton(card: HTMLElement): HTMLElement {
   return buttons[buttons.length - 1];
 }
 
-/** The earlier imports' rows, each as its text. */
+/**
+ * The earlier imports' rows, each as its text. Found also while the page is
+ * aria-hidden: Fluent's focus manager can leave it so after the Undo dialog
+ * closes, under load and for long (ticket 21 saw 12 s), so waiting would not
+ * help. The e2e spec checks the list is reachable in a real browser.
+ */
 function earlierRows(card: HTMLElement): string[] {
-  const list = within(card).getByRole("list", { name: EARLIER_HEAD });
+  const list = within(card).getByRole("list", { name: EARLIER_HEAD, hidden: true });
   return within(list)
-    .getAllByRole("listitem")
+    .getAllByRole("listitem", { hidden: true })
     .map((item) => item.textContent ?? "");
 }
 
@@ -801,8 +815,8 @@ describe("Import", () => {
     expect(queryClient.getQueryState(["time", "Day"])?.isInvalidated).toBe(true);
     await waitFor(() =>
       expect(earlierRows(card)).toEqual([
-        "23 Dec 2026, 15:42 · 16 entries · 3 customersUndo",
-        "2 Nov 2026, 10:31 · 48 entries · 1 customerUndo",
+        "23 Dec 2026, 15:42 · 16 entries · 2 – 27 Nov 2026 · 3 customersUndo",
+        "2 Nov 2026, 10:31 · 48 entries · 1 – 30 Oct 2026 · 1 customerUndo",
       ]),
     );
     expect(asked("GET", "/api/data/paste/imports")).toHaveLength(2);
@@ -902,16 +916,16 @@ describe("the earlier imports", () => {
     expect(within(card).queryByRole("list", { name: EARLIER_HEAD })).toBeNull();
   });
 
-  it("show each with its date in the user's zone, entries and customers, and Undo", async () => {
+  it("show each with its time in the user's zone, entries, days, customers and Undo", async () => {
     mockServer({ imports: [DEC_23, NOV_2, OCT_1] });
 
     const { card } = renderCard();
 
     await within(card).findByRole("list", { name: EARLIER_HEAD });
     expect(earlierRows(card)).toEqual([
-      "23 Dec 2026, 15:42 · 16 entries · 3 customersUndo",
-      "2 Nov 2026, 10:31 · 48 entries · 1 customerUndo",
-      `1 Oct 2026, 09:05 · 0 entries · 2 customers${UNDONE}`,
+      "23 Dec 2026, 15:42 · 16 entries · 2 – 27 Nov 2026 · 3 customersUndo",
+      "2 Nov 2026, 10:31 · 48 entries · 1 – 30 Oct 2026 · 1 customerUndo",
+      `1 Oct 2026, 09:05 · 0 entries · 1 – 30 Sep 2026 · 2 customers${UNDONE}`,
     ]);
     // The time as the API gives it, in the user's zone, not the browser's.
     const time = within(card).getByText("2 Nov 2026, 10:31");
@@ -924,6 +938,38 @@ describe("the earlier imports", () => {
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual(["Undo the import of 23 Dec 2026, 15:42", "Undo the import of 2 Nov 2026, 10:31"]);
     expect(within(card).queryByText(NONE_YET)).toBeNull();
+  });
+
+  it("name their days: in one month, across months and years, one day, also undone", async () => {
+    mockServer({
+      imports: [
+        { ...DEC_23, first: "2026-10-28", last: "2026-11-27" },
+        { ...NOV_2, first: "2026-10-30", last: "2026-10-30" },
+        OCT_20,
+        { ...OCT_1, first: "2025-12-01", last: "2026-01-12" },
+        {
+          ...OCT_1,
+          batch: "c3d4e5f6-0000-4000-8000-000000000002",
+          first: "2026-09-14",
+          last: "2026-09-14",
+        },
+      ],
+    });
+
+    const { card } = renderCard();
+
+    await within(card).findByRole("list", { name: EARLIER_HEAD });
+    expect(earlierRows(card)).toEqual([
+      "23 Dec 2026, 15:42 · 16 entries · 28 Oct – 27 Nov 2026 · 3 customersUndo",
+      "2 Nov 2026, 10:31 · 48 entries · 30 Oct 2026 · 1 customerUndo",
+      "20 Oct 2026, 08:00 · 7 entries · 5 – 16 Oct 2026 · 2 customersUndo",
+      `1 Oct 2026, 09:05 · 0 entries · 1 Dec 2025 – 12 Jan 2026 · 2 customers${UNDONE}`,
+      `1 Oct 2026, 09:05 · 0 entries · 14 Sep 2026 · 2 customers${UNDONE}`,
+    ]);
+    // A range breaks only after its dash, as in the customers grid.
+    const list = within(card).getByRole("list", { name: EARLIER_HEAD });
+    expect(within(list).getByText("28 Oct –")).toBeInTheDocument();
+    expect(within(list).getByText("1 Dec 2025 –")).toBeInTheDocument();
   });
 });
 
@@ -981,8 +1027,12 @@ describe("the Undo dialog", () => {
     expect(notifications).toEqual([
       { text: "Import undone: 48 entries removed.", intent: "success", sticky: false },
     ]);
-    expect(earlierRows(card)).toEqual([`2 Nov 2026, 10:31 · 0 entries · 1 customer${UNDONE}`]);
-    expect(within(card).queryByRole("button", { name: /^Undo the import of/ })).toBeNull();
+    expect(earlierRows(card)).toEqual([
+      `2 Nov 2026, 10:31 · 0 entries · 1 – 30 Oct 2026 · 1 customer${UNDONE}`,
+    ]);
+    expect(
+      within(card).queryByRole("button", { name: /^Undo the import of/, hidden: true }),
+    ).toBeNull();
     expect(asked("POST", `/api/data/paste/imports/${NOV_2.batch}/undo`)).toHaveLength(1);
     // The earlier imports, and the rest of the account's data.
     expect(invalidated).toHaveBeenCalledWith();
@@ -1006,7 +1056,9 @@ describe("the Undo dialog", () => {
       { text: "This import is already undone", intent: "warning", sticky: false },
     ]);
     await waitFor(() =>
-      expect(earlierRows(card)).toEqual([`2 Nov 2026, 10:31 · 0 entries · 1 customer${UNDONE}`]),
+      expect(earlierRows(card)).toEqual([
+        `2 Nov 2026, 10:31 · 0 entries · 1 – 30 Oct 2026 · 1 customer${UNDONE}`,
+      ]),
     );
   });
 

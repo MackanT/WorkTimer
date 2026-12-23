@@ -45,12 +45,14 @@
  *
  * EARLIER IMPORTS (GET /api/data/paste/imports, newest first): "None yet.", or
  * per import when it was made, in the user's zone as the API gives it ("2 Nov
- * 2026, 10:31"), its entries and customers, and Undo; an undone import shows
- * "Undone" and no button. Undo opens a small alert dialog that closes only
- * with Cancel or Undo import (54's Q17), in NiceGUI's words; after it, the
- * toast "Import undone: N entries removed." and every /api query loads again.
- * A 404 or 409 (not there, undone already, another import or restore runs) is
- * a warning toast and the dialog closes; any other failure stays in it.
+ * 2026, 10:31"), its entries, the days it brought time for in the customers
+ * grid's form ("2 – 27 Nov 2026", as NiceGUI's list names them; ticket 22),
+ * its customers, and Undo; an undone import shows "Undone" and no button.
+ * Undo opens a small alert dialog that closes only with Cancel or Undo import
+ * (54's Q17), in NiceGUI's words; after it, the toast "Import undone: N
+ * entries removed." and every /api query loads again. A 404 or 409 (not
+ * there, undone already, another import or restore runs) is a warning toast
+ * and the dialog closes; any other failure stays in it.
  *
  * At a phone's width the preview and the customers grid keep their
  * min-widths and scroll sideways inside the card, and the dialog fits the
@@ -168,7 +170,10 @@ function dayParts(iso: string): { day: number; month: string; year: string } | n
   return { day: Number(parts[3]), month: MONTHS[Number(parts[2]) - 1], year: parts[1] };
 }
 
-/** A customer's pasted days, as the mockup writes them: "2 – 27 Nov 2026". */
+/**
+ * A customer's pasted days, or an earlier import's, as the mockup writes them:
+ * "2 – 27 Nov 2026".
+ */
 function periodText(first: string, last: string): string {
   const a = dayParts(first);
   const b = dayParts(last);
@@ -231,14 +236,6 @@ function customerNote(customer: PasteCustomer): string {
 /** The toast after an import, as the mockup's. */
 function importedText(entries: number): string {
   return `Imported ${counted(entries, "entry", "entries")}. Undo is under Earlier imports.`;
-}
-
-/** An earlier import's line after its time. */
-function importLine(earlier: EarlierImport): string {
-  return (
-    `${counted(earlier.entries, "entry", "entries")} · ` +
-    counted(earlier.customers, "customer", "customers")
-  );
 }
 
 /** The Undo dialog's title. */
@@ -1055,6 +1052,21 @@ function Period({ first, last }: { first: string; last: string }) {
   );
 }
 
+/**
+ * An earlier import's line after its time, as NiceGUI's names its days:
+ * "· 16 entries · 2 – 27 Nov 2026 · 3 customers". The days are the import's
+ * own (an undone one's too), in the customers grid's form.
+ */
+function ImportLine({ earlier }: { earlier: EarlierImport }) {
+  return (
+    <>
+      · {counted(earlier.entries, "entry", "entries")} ·{" "}
+      <Period first={earlier.first} last={earlier.last} /> ·{" "}
+      {counted(earlier.customers, "customer", "customers")}
+    </>
+  );
+}
+
 interface EarlierImportsProps {
   imports: EarlierImport[] | undefined;
   loading: boolean;
@@ -1088,7 +1100,7 @@ function EarlierImports({ imports, loading, failure, onUndo }: EarlierImportsPro
                   <time dateTime={earlier.imported} className={styles.when}>
                     {when}
                   </time>{" "}
-                  · {importLine(earlier)}
+                  <ImportLine earlier={earlier} />
                 </span>
                 {earlier.undone ? (
                   <span className={styles.undone}>{UNDONE}</span>

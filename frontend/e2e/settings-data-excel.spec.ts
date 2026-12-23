@@ -224,11 +224,19 @@ test("rows pasted for two customers import the ticked one's, and Undo removes th
   ]);
   expect(await pastedEntries(request, "Route planning", comment)).toHaveLength(1);
   expect(await customerNames(request)).not.toContain("Nordvik Konsult");
-  // Earlier imports lists it at the top: its date, entries and customers.
+  // Earlier imports lists it at the top: its date, entries, days (Granvik's
+  // two, 3 and 5 Nov) and customers.
   const earlier = (await earlierImports(request))[0];
-  expect(earlier).toMatchObject({ batch: imported.batch, entries: 2, customers: 1, undone: false });
+  expect(earlier).toMatchObject({
+    batch: imported.batch,
+    entries: 2,
+    first: FIRST,
+    last: LAST,
+    customers: 1,
+    undone: false,
+  });
   const row = earlierList(page).getByRole("listitem").first();
-  await expect(row).toContainText(`${when(earlier)} · 2 entries · 1 customer`);
+  await expect(row).toContainText(`${when(earlier)} · 2 entries · 3 – 5 Nov 2025 · 1 customer`);
   await expect(row.locator("time")).toHaveAttribute("datetime", earlier.imported);
 
   await row.getByRole("button", { name: `Undo the import of ${when(earlier)}` }).click();
