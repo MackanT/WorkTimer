@@ -4,7 +4,8 @@
  * tracker an empty one, each closing back to the section with no back arrow,
  * a tracker added showing in the list; Sync now and Full sync on the seed's
  * Demo tracker, each reading "Syncing…" / "Syncing everything…" while it runs,
- * notified when done, with its time updated; the Work item settings' link to
+ * notified when done, with its time updated (each sync told from those before
+ * it by its time against the click's, ticket 16); the Work item settings' link to
  * the old Settings on its Trackers tab; and the section at a phone's width.
  *
  * The specs share one seeded database: the tracker added here is this spec's
@@ -67,6 +68,28 @@ async function syncStatus(request: APIRequestContext): Promise<SyncStatus> {
   const response = await request.get("/api/tracker/sync");
   expect(response.ok()).toBe(true);
   return (await response.json()) as SyncStatus;
+}
+
+/**
+ * The second a click counts from (ms), taken once the clock is past the second
+ * of each of `status`'s times. The API keeps them to the second (D7), and the
+ * Demo tracker can sync within one: a sync started after this ends in a later
+ * second than any of them, so its result and its stamp are told apart from
+ * those before by their time, however fast it runs. (The app runs on this
+ * machine's clock.)
+ */
+async function aNewSecond(page: Page, status: SyncStatus): Promise<number> {
+  const times = [status.last_sync, status.last_full_sync, status.last_result?.finished_at];
+  const latest = Math.max(0, ...times.map((time) => (time ? Date.parse(time) : 0)));
+  const wait = latest + 1_000 - Date.now();
+  if (wait > 0) await page.waitForTimeout(wait);
+  return Math.floor(Date.now() / 1_000) * 1_000;
+}
+
+/** `iso` (an API time, to the second) as ms. */
+function msOf(iso: string | null | undefined): number {
+  expect(iso).toBeTruthy();
+  return Date.parse(iso!);
 }
 
 /** Today in the user's zone, YYYY-MM-DD. */
@@ -207,6 +230,7 @@ test("Sync now and Full sync each read Syncing… while they run, then notify, t
   await expect(fullSync).toBeEnabled();
   const before = await syncStatus(request);
   expect(before).toMatchObject({ state: "ready", running: false });
+  const clicked = await aNewSecond(page, before);
 
   await syncNow.click();
 
@@ -218,10 +242,12 @@ test("Sync now and Full sync each read Syncing… while they run, then notify, t
   await expect(syncNow).toHaveText("Sync now");
   await expect(syncNow).toBeEnabled();
   const synced = await syncStatus(request);
+  // It ran after the click: its result and its Last sync are from the click's second on.
   expect(synced.last_result).toMatchObject({ full: false, ok: true, message: "Sync done" });
-  expect(synced.last_sync).not.toBeNull();
-  expect(synced.last_sync).not.toBe(before.last_sync);
+  expect(msOf(synced.last_result?.finished_at)).toBeGreaterThanOrEqual(clicked);
+  expect(msOf(synced.last_sync)).toBeGreaterThanOrEqual(clicked);
   await expect(shownTime(sync, "Last sync")).toHaveText(syncText(synced.last_sync!, day));
+  const fullClicked = await aNewSecond(page, synced);
 
   await fullSync.click();
 
@@ -233,8 +259,8 @@ test("Sync now and Full sync each read Syncing… while they run, then notify, t
   await expect(fullSync).toBeEnabled();
   const full = await syncStatus(request);
   expect(full.last_result).toMatchObject({ full: true, ok: true, message: "Full sync done" });
-  expect(full.last_full_sync).not.toBeNull();
-  expect(full.last_full_sync).not.toBe(before.last_full_sync);
+  expect(msOf(full.last_result?.finished_at)).toBeGreaterThanOrEqual(fullClicked);
+  expect(msOf(full.last_full_sync)).toBeGreaterThanOrEqual(fullClicked);
   await expect(shownTime(sync, "Last full sync")).toHaveText(syncText(full.last_full_sync!, day));
   await expect(shownTime(sync, "Last sync")).toHaveText(syncText(full.last_sync!, day));
 });
