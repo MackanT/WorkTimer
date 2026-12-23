@@ -492,15 +492,47 @@ describe("Cumulative vs target", () => {
     );
 
     // 7.5 h × 60 % = 4.5 h a workday: 1, 4, 4 and 6 workdays by then.
-    expect(series.points.map((point) => point.target)).toEqual([4.5, 18, 18, 27]);
-    expect(series.targetLabel).toBe("Target 27 h");
+    expect(series.pace).toEqual({ values: [4.5, 18, 18, 27], label: "Target 27 h" });
     expect(series.subtitle).toBe("Dashed: the target, rising each workday (7.5 h × 60 %)");
   });
 
   it("names the target as the tile does", () => {
     const series = cumulative(report(days("2026-12-01", TODAY, { "2026-12-01": { 1: 1 } })));
 
-    expect(series.targetLabel).toBe("Target 120 h");
+    expect(series.pace?.label).toBe("Target 120 h");
+    expect(series.subtitle).toBe("Dashed: the target, rising each workday (8 h × 100 %)");
+  });
+
+  it.each([
+    ["target hours per day", { hours_per_day: 0, percent: 100, workdays: 15, hours: 0 }],
+    ["target %", { hours_per_day: 8, percent: 0, workdays: 15, hours: 0 }],
+  ])("has no pace line with a %s of 0, and says nothing of one", (_, target) => {
+    const list = days("2026-12-01", "2026-12-08", {
+      "2026-12-01": { 1: 6 },
+      "2026-12-03": { 2: 2 },
+    });
+    const series = cumulative(report(list, { target }));
+
+    expect(series.pace).toBeNull();
+    expect(series.subtitle).toBe("");
+    // The hours so far are drawn as with a target.
+    expect(series.points.map((point) => point.hours)).toEqual([
+      [6, 0],
+      [6, 2],
+    ]);
+  });
+
+  it("keeps a real target's pace line at 0 before the range's first workday", () => {
+    // August 2026 starts on a Saturday: time on the weekend of 1 and 2 only.
+    const list = days("2026-08-01", "2026-08-31", {
+      "2026-08-01": { 1: 3 },
+      "2026-08-02": { 1: 2 },
+    });
+    const series = cumulative(
+      report(list, { target: { hours_per_day: 8, percent: 100, workdays: 21, hours: 168 } }),
+    );
+
+    expect(series.pace).toEqual({ values: [0, 0], label: "Target 168 h" });
     expect(series.subtitle).toBe("Dashed: the target, rising each workday (8 h × 100 %)");
   });
 

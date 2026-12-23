@@ -29,12 +29,18 @@ beforeEach(() => {
 const TODAY = "2026-12-21";
 
 /**
- * December to date, with these hours per day; Granvik and Acme have colours,
- * Tallbacka none. The target is 8 h a workday at 50 %, unless `target` says.
+ * December to date, or the days `range` gives, with these hours per day;
+ * Granvik and Acme have colours, Tallbacka none. The target is 8 h a workday
+ * at 50 %, unless `target` says.
  */
-function report(hours: Record<string, Hours>, target?: Report["target"]): Report {
+function report(
+  hours: Record<string, Hours>,
+  target?: Report["target"],
+  range: [string, string] = ["2026-12-01", TODAY],
+): Report {
+  const [start, end] = range;
   const days: Report["days"] = [];
-  for (let day = "2026-12-01"; day <= TODAY; day = addDays(day, 1)) {
+  for (let day = start; day <= end; day = addDays(day, 1)) {
     days.push({ date: day, workday: (dayNumber(day) + 3) % 7 < 5, hours: hours[day] ?? {} });
   }
   const customer = (id: number, name: string, color: string | null) => ({
@@ -47,13 +53,13 @@ function report(hours: Record<string, Hours>, target?: Report["target"]): Report
   });
   return {
     range: {
-      start: "2026-12-01",
-      end: TODAY,
+      start,
+      end,
       prev_start: "2026-11-01",
       prev_end: "2026-11-21",
       today: TODAY,
-      current: true,
-      label: { period: "month", first_day: "2026-12-01" },
+      current: end === TODAY,
+      label: { period: "month", first_day: start },
     },
     customers: [
       customer(1, "Granvik Logistik", "#38bdf8"),
@@ -211,6 +217,34 @@ describe("Cumulative vs target", () => {
     expect(tooltip(option, 1)).toBe(
       "Wed 2 Dec 2026Granvik Logistik6.0 hAcme Analytics2.0 hTallbacka Bygg1.0 hTotal so far9.0 h",
     );
+    // Its name follows the subtitle, which says nothing of a pace line.
+    expect(screen.getByRole("img")).toHaveAttribute("aria-label", "");
+  });
+
+  it("draws a real target's pace line at 0 before the range's first workday", () => {
+    // August 2026 starts on a Saturday: time on the weekend of 1 and 2 only.
+    const option = renderChart(
+      report(
+        { "2026-08-01": { 1: 3 }, "2026-08-02": { 1: 2 } },
+        { hours_per_day: 8, percent: 100, workdays: 21, hours: 168 },
+        ["2026-08-01", "2026-08-31"],
+      ),
+    );
+
+    const [area, pace] = allSeries(option);
+    expect(area).toMatchObject({ name: "Granvik Logistik", data: [3, 5] });
+    expect(pace).toMatchObject({ name: "Target", lineStyle: { type: [6, 4] } });
+    const data = pace.data as unknown[];
+    expect(data[0]).toBe(0);
+    const last = data[1] as { value: number; label: { formatter: () => string } };
+    expect(last.value).toBe(0);
+    expect(last.label.formatter()).toBe("Target 168 h");
+    expect(tooltip(option, 1)).toBe(
+      "Sun 2 Aug 2026Granvik Logistik5.0 hTotal so far5.0 hTarget by then0.0 h",
+    );
+    expect(
+      screen.getByRole("img", { name: "Dashed: the target, rising each workday (8 h × 100 %)" }),
+    ).toBeInTheDocument();
   });
 
   it("marks a single day's point, which draws no line", () => {

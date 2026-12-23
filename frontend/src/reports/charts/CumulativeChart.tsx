@@ -5,10 +5,11 @@
  * line in its colour; and the target as a dashed pace line, rising on each
  * workday from the range's start, labelled "Target N h" at the right.
  *
- * Without a target (a target of 0 hours, spec next-ui-build-5 D4) there is no
- * pace line: the pace is 0 on every day then. A range whose days with time
- * all come before its first workday has a pace of 0 on each of them too, and
- * draws none either.
+ * The pace line is drawn exactly when the report has a target (its
+ * `target.hours` above 0, spec next-ui-build-5 D4): a target of 0 draws none,
+ * and the card's subtitle and the chart's name say nothing of one. A real
+ * target whose first workday comes after the days with time (weekend time at
+ * the start of a month) draws its line at 0 there.
  *
  * A legend with two or more customers; one customer selected shows that
  * customer's colour alone. The tooltip of the day under the pointer: each
@@ -39,15 +40,9 @@ const HEIGHT = 224;
 /** The pace line: dashed, in the muted ink (the mockup's). */
 const PACE_INK = slate[400];
 
-/** Whether the chart has a pace line: a target above 0 by some day shown (D4). */
-function hasPace(series: CumulativeSeries): boolean {
-  return series.points.some((point) => point.target > 0);
-}
-
 /** The ECharts option: an area per customer, stacked, the pace line and the tooltip. */
 function cumulativeOption(series: CumulativeSeries, phone: boolean): ChartOption {
-  const { groups, points } = series;
-  const withPace = hasPace(series);
+  const { groups, points, pace } = series;
   const wanted = phone ? AXIS_LABELS.phone : AXIS_LABELS.desktop;
   const ticks = new Set(tickIndices(points.length, wanted));
   // One day alone draws no line: its point shows instead.
@@ -65,13 +60,10 @@ function cumulativeOption(series: CumulativeSeries, phone: boolean): ChartOption
     areaStyle: { color: group.color, opacity: FILL_OPACITY },
     emphasis: { disabled: true },
   }));
-  const pace = {
+  const paceLine = pace && {
     type: "line" as const,
     name: "Target",
-    data: labelledAtEnd(
-      points.map((point) => point.target),
-      series.targetLabel,
-    ),
+    data: labelledAtEnd(pace.values, pace.label),
     symbol: "none",
     showAllSymbol: true,
     silent: true,
@@ -91,7 +83,7 @@ function cumulativeOption(series: CumulativeSeries, phone: boolean): ChartOption
         : [],
     );
     lines.push({ name: "Total so far", value: hoursLabel(point.total), strong: true });
-    if (withPace) lines.push({ name: "Target by then", value: hoursLabel(point.target) });
+    if (pace) lines.push({ name: "Target by then", value: hoursLabel(pace.values[index]) });
     return tooltipHtml(point.title, lines);
   };
 
@@ -112,7 +104,7 @@ function cumulativeOption(series: CumulativeSeries, phone: boolean): ChartOption
         return tooltip(first?.dataIndex ?? -1);
       },
     },
-    series: withPace ? [...areas, pace] : areas,
+    series: paceLine ? [...areas, paceLine] : areas,
   };
 }
 

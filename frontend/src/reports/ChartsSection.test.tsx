@@ -246,3 +246,41 @@ describe("the bar charts", () => {
     expect(drawn.charts).toEqual([]);
   });
 });
+
+describe("Cumulative vs target's card", () => {
+  // Two days with time, so the chart draws; the other charts show their empty states.
+  const TIMED: Report = {
+    ...REPORT,
+    customers: CUSTOMERS,
+    days: [
+      { date: "2026-12-01", workday: true, hours: { 1: 6 } },
+      { date: "2026-12-02", workday: true, hours: { 1: 2 } },
+    ],
+  };
+
+  it("says what the dashed pace line is, and names its chart so", () => {
+    renderSection(TIMED);
+
+    const subtitle = "Dashed: the target, rising each workday (8 h × 100 %)";
+    expect(screen.getByRole("region", { name: "Cumulative vs target" })).toHaveTextContent(
+      `Cumulative vs target${subtitle}`,
+    );
+    const chart = chartIn("Cumulative vs target");
+    expect(chart.label).toBe(subtitle);
+    expect(chart.option.series).toHaveLength(2);
+  });
+
+  it.each([
+    ["target hours per day", { hours_per_day: 0, percent: 100, workdays: 15, hours: 0 }],
+    ["target %", { hours_per_day: 8, percent: 0, workdays: 15, hours: 0 }],
+  ])("says nothing of a pace line with a %s of 0", (_, target) => {
+    renderSection({ ...TIMED, target });
+
+    expect(screen.getByRole("region", { name: "Cumulative vs target" })).toHaveTextContent(
+      /^Cumulative vs target$/,
+    );
+    const chart = chartIn("Cumulative vs target");
+    expect(chart.label).toBe("");
+    expect(chart.option.series).toHaveLength(1);
+  });
+});
