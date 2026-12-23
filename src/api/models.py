@@ -290,6 +290,58 @@ class TrackerOptions(BaseModel):
                     "\"Store to tracker\" starts on when there is one")
 
 
+# ── The tracker sync (GET/POST /api/tracker/sync, spec next-ui-build-5 D7) ──
+
+SyncState = Literal["none", "connecting", "ready"]
+"""Where the user's trackers are: no customer uses one, the engine is
+connecting (or waits out its pause after a connect that failed), or ready."""
+
+
+class SyncResult(BaseModel):
+    """How the user's last Sync now or Full sync ended, since the server
+    started."""
+
+    full: bool = Field(description="A Full sync; false: Sync now")
+    ok: bool = Field(
+        description="It finished; false when it ended without a status (no connection) or "
+                    "with an error")
+    message: str = Field(
+        description="What to show: that it is done, \"The sync did not finish: see the Log\", "
+                    "or the error's text")
+    finished_at: AwareDatetime = Field(description="When it ended, in the user's zone")
+
+
+class SyncStatus(BaseModel):
+    """The sync card of Settings → Trackers (GET /api/tracker/sync, and the
+    answer of a sync started)."""
+
+    state: SyncState = Field(
+        description="none: no customer of the user's uses a tracker; connecting: the "
+                    "trackers are connecting, or wait out a minute's pause after a connect "
+                    "that failed (asking starts them); ready: they can be synced")
+    running: bool = Field(
+        description="A sync is under way, whoever started it: the first one after "
+                    "connecting, the hourly and nightly ones, or Sync now. Poll every 2 s "
+                    "meanwhile")
+    last_sync: AwareDatetime | None = Field(
+        description="When the last sync (incremental) ended, in the user's zone; null for none "
+                    "since the trackers connected")
+    last_full_sync: AwareDatetime | None = Field(
+        description="When the last full sync ended, in the user's zone; null for none since "
+                    "the trackers connected")
+    last_result: SyncResult | None = Field(
+        description="How the user's last Sync now or Full sync ended, since the server "
+                    "started; null for none")
+
+
+class StartSync(BaseModel):
+    """Start a sync (POST /api/tracker/sync): it runs in the background."""
+
+    full: bool = Field(
+        description="Fetch every work item again (Full sync); false: the latest changes only "
+                    "(Sync now)")
+
+
 # ── Projects (GET /api/projects, POST /api/projects, PUT /api/projects/{id}) ─
 
 MAX_WORK_ITEM_ID = 2**63 - 1

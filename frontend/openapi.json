@@ -2692,6 +2692,21 @@
         "title": "SavedOrder",
         "type": "object"
       },
+      "StartSync": {
+        "description": "Start a sync (POST /api/tracker/sync): it runs in the background.",
+        "properties": {
+          "full": {
+            "description": "Fetch every work item again (Full sync); false: the latest changes only (Sync now)",
+            "title": "Full",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "full"
+        ],
+        "title": "StartSync",
+        "type": "object"
+      },
       "StartTimer": {
         "description": "Start a project's timer (POST /api/timers/start).",
         "properties": {
@@ -2909,6 +2924,106 @@
           "hours"
         ],
         "title": "StoppedEntry",
+        "type": "object"
+      },
+      "SyncResult": {
+        "description": "How the user's last Sync now or Full sync ended, since the server\nstarted.",
+        "properties": {
+          "finished_at": {
+            "description": "When it ended, in the user's zone",
+            "format": "date-time",
+            "title": "Finished At",
+            "type": "string"
+          },
+          "full": {
+            "description": "A Full sync; false: Sync now",
+            "title": "Full",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "What to show: that it is done, \"The sync did not finish: see the Log\", or the error's text",
+            "title": "Message",
+            "type": "string"
+          },
+          "ok": {
+            "description": "It finished; false when it ended without a status (no connection) or with an error",
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "full",
+          "ok",
+          "message",
+          "finished_at"
+        ],
+        "title": "SyncResult",
+        "type": "object"
+      },
+      "SyncStatus": {
+        "description": "The sync card of Settings → Trackers (GET /api/tracker/sync, and the\nanswer of a sync started).",
+        "properties": {
+          "last_full_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last full sync ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Full Sync"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the user's last Sync now or Full sync ended, since the server started; null for none"
+          },
+          "last_sync": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected",
+            "title": "Last Sync"
+          },
+          "running": {
+            "description": "A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile",
+            "title": "Running",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "enum": [
+              "none",
+              "connecting",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "running",
+          "last_sync",
+          "last_full_sync",
+          "last_result"
+        ],
+        "title": "SyncStatus",
         "type": "object"
       },
       "TimeCustomer": {
@@ -6329,6 +6444,98 @@
           }
         },
         "summary": "Tracker Options",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
+    "/api/tracker/sync": {
+      "get": {
+        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background (not\nwithin a minute after a connect that failed).",
+        "operationId": "sync_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Sync Status",
+        "tags": [
+          "tracker"
+        ]
+      },
+      "post": {
+        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running: a full sync can take minutes. Poll GET /api/tracker/sync\nwhile it runs; its last_result then says how it ended. 409 \"A sync is\nalready running\" while one runs, and \"Your trackers are still\nconnecting\" while the state is not ready.",
+        "operationId": "start_sync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSync"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "A sync runs already, or the trackers are not ready"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Sync",
         "tags": [
           "tracker"
         ]

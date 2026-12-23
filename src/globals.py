@@ -223,6 +223,17 @@ class TrackerEngine:
         # the Board says "Syncing…" meanwhile when nothing is cached.
         self.syncing = False
         self._first_sync_task: asyncio.Task | None = None
+        # refresh_tracker_data() calls under way, waiting for their turn included.
+        self._syncs_under_way = 0
+
+    @property
+    def sync_running(self) -> bool:
+        """A sync of this engine is under way, whoever started it: the first
+        sync after connecting (`syncing`), the hourly and nightly ones, or a
+        manual one (NiceGUI's, the API's Sync now), one waiting for the
+        user's lock or a sync slot included. The API's sync status reads it
+        (spec next-ui-build-5 D7)."""
+        return bool(self.syncing or getattr(self, "_syncs_under_way", 0))
 
     def _user_key(self) -> int:
         return getattr(self.query_engine, "user_key", 1)
@@ -680,9 +691,13 @@ class TrackerEngine:
             self.log.warning("No DevOps connections available")
             return None
 
-        async with self._update_lock:
-            async with _sync_slot():  # shared by every user's syncs
-                await self._update_devops_locked(incremental)
+        self._syncs_under_way += 1  # sync_running, until it ends however it ends
+        try:
+            async with self._update_lock:
+                async with _sync_slot():  # shared by every user's syncs
+                    await self._update_devops_locked(incremental)
+        finally:
+            self._syncs_under_way -= 1
 
     async def _update_devops_locked(self, incremental: bool):
         max_ids = None

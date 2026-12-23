@@ -840,6 +840,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracker/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sync Status
+         * @description The user's tracker sync: whether their trackers are ready, whether a
+         *     sync runs (whoever started it), when the last incremental and full
+         *     syncs ended and how their last Sync now or Full sync ended, the times
+         *     in the user's zone. Never waits: while the trackers are not connected
+         *     the answer is connecting, and they are started in the background (not
+         *     within a minute after a connect that failed).
+         */
+        get: operations["sync_status"];
+        put?: never;
+        /**
+         * Start Sync
+         * @description Start a sync of the user's trackers in the background, the latest
+         *     changes only or (full) every work item again, and answer the status at
+         *     once, running: a full sync can take minutes. Poll GET /api/tracker/sync
+         *     while it runs; its last_result then says how it ended. 409 "A sync is
+         *     already running" while one runs, and "Your trackers are still
+         *     connecting" while the state is not ready.
+         */
+        post: operations["start_sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/trackers": {
         parameters: {
             query?: never;
@@ -2632,6 +2666,17 @@ export interface components {
             };
         };
         /**
+         * StartSync
+         * @description Start a sync (POST /api/tracker/sync): it runs in the background.
+         */
+        StartSync: {
+            /**
+             * Full
+             * @description Fetch every work item again (Full sync); false: the latest changes only (Sync now)
+             */
+            full: boolean;
+        };
+        /**
          * StartTimer
          * @description Start a project's timer (POST /api/timers/start).
          */
@@ -2742,6 +2787,64 @@ export interface components {
             start_local: string;
             /** @description Storing the comment to the tracker, only when the stop asked for it: the entry is saved whatever it answered */
             tracker?: components["schemas"]["TrackerStored"] | null;
+        };
+        /**
+         * SyncResult
+         * @description How the user's last Sync now or Full sync ended, since the server
+         *     started.
+         */
+        SyncResult: {
+            /**
+             * Finished At
+             * Format: date-time
+             * @description When it ended, in the user's zone
+             */
+            finished_at: string;
+            /**
+             * Full
+             * @description A Full sync; false: Sync now
+             */
+            full: boolean;
+            /**
+             * Message
+             * @description What to show: that it is done, "The sync did not finish: see the Log", or the error's text
+             */
+            message: string;
+            /**
+             * Ok
+             * @description It finished; false when it ended without a status (no connection) or with an error
+             */
+            ok: boolean;
+        };
+        /**
+         * SyncStatus
+         * @description The sync card of Settings → Trackers (GET /api/tracker/sync, and the
+         *     answer of a sync started).
+         */
+        SyncStatus: {
+            /**
+             * Last Full Sync
+             * @description When the last full sync ended, in the user's zone; null for none since the trackers connected
+             */
+            last_full_sync: string | null;
+            /** @description How the user's last Sync now or Full sync ended, since the server started; null for none */
+            last_result: components["schemas"]["SyncResult"] | null;
+            /**
+             * Last Sync
+             * @description When the last sync (incremental) ended, in the user's zone; null for none since the trackers connected
+             */
+            last_sync: string | null;
+            /**
+             * Running
+             * @description A sync is under way, whoever started it: the first one after connecting, the hourly and nightly ones, or Sync now. Poll every 2 s meanwhile
+             */
+            running: boolean;
+            /**
+             * State
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
         };
         /**
          * TimeCustomer
@@ -5141,6 +5244,86 @@ export interface operations {
             };
             /** @description The user has no such project */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start_sync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSync"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A sync runs already, or the trackers are not ready */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
