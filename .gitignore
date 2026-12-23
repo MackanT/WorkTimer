@@ -25,6 +25,7 @@ config/config_notepad.yml
 config/tracker_defaults.yml
 config/time_settings.yml
 config/description_templates.yml
+config/appearance.yml
 
 data-pg/
 backups-pg/
