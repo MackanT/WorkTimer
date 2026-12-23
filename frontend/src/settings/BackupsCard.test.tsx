@@ -168,15 +168,26 @@ function renderCard() {
   return { card, invalidated };
 }
 
-/** The list's rows, each as its cells' texts. */
+const LIST_NAME = "Your backups, newest first";
+
+/**
+ * The list's rows, each as its cells' texts: the list's content, also while
+ * the Restore dialog is open or has just closed. Fluent's focus manager marks
+ * the rest of the page aria-hidden while an alert is open, a moment late, and
+ * in jsdom on a busy machine it sometimes leaves that on after the dialog has
+ * gone (seen 3 times in 16 loaded runs, still there 12 s later), so a role
+ * query without `hidden: true` misses the table then, however long it waits.
+ * That the list is reachable after a restore is e2e's to check, in a browser
+ * (e2e/settings-data-backups.spec.ts).
+ */
 function rows(card: HTMLElement): string[][] {
-  const table = within(card).getByRole("table", { name: "Your backups, newest first" });
+  const table = within(card).getByRole("table", { name: LIST_NAME, hidden: true });
   return within(table)
-    .getAllByRole("row")
+    .getAllByRole("row", { hidden: true })
     .slice(1)
     .map((row) =>
       within(row)
-        .getAllByRole("cell")
+        .getAllByRole("cell", { hidden: true })
         .map((cell) => cell.textContent ?? ""),
     );
 }
@@ -259,7 +270,7 @@ describe("the list", () => {
 
     const { card } = renderCard();
 
-    await within(card).findByRole("table", { name: "Your backups, newest first" });
+    await within(card).findByRole("table", { name: LIST_NAME });
     expect(rows(card)).toEqual([
       ["23 Dec 2026, 15:31" + DEC_23.name, "418 KB", RESTORE],
       ["18 Dec 2026, 17:40Before import" + DEC_18.name, "402 KB", RESTORE],
