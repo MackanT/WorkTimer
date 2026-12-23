@@ -6,21 +6,51 @@ All UI operations from background threads MUST go through this system.
 """
 
 import asyncio
+import itertools
 import re
+import threading
 from typing import Callable, Optional
 from nicegui import ui
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from collections import deque
 
-# Recent logs per user, shared by that user's tabs and pages (helps when
-# pages reload) — never another user's (v6 Phase 6).
+# ── The user's log (spec next-ui-build-5 D8) ─────────────────────────────────
+#
+# Each user's recent lines, oldest first, shared by their NiceGUI tabs (the Log
+# page's history) and GET /api/log — never another user's (v6 Phase 6). Each
+# record enters it once: every per-user logger ("<name>.user<key>") carries one
+# UserLogHandler, attached when the logger is first set up (user_logger), by a
+# tab or the API alike, so the lines are kept with no tab open, and N tabs do
+# not store them N times. In single-user mode the root logger carries one more
+# for user 1 (attach_root_log), which skips the records a per-user logger
+# passed up to it after storing them. Each line gets a process-wide rising
+# `seq`, which the API's polling asks after, and its time (aware, UTC).
+
+LOG_LINES = 2000
+"""The lines kept per user."""
+
 _RECENT_LOGS: dict = {}
+_seq = itertools.count(1)
+_log_lock = threading.Lock()  # the buffers and the seq
+_attach_lock = threading.Lock()  # attaching a buffer's handler: once per logger
+_STORED = "worktimer_user_log"  # a record's mark: in a user's buffer already
 
 
 def get_recent_logs(user_key: int):
     """A copy of the user's recent logs (oldest first)."""
-    return list(_RECENT_LOGS.get(user_key, ()))
+    with _log_lock:
+        return list(_RECENT_LOGS.get(user_key, ()))
+
+
+def log_lines_after(user_key: int, after: int) -> tuple[list[dict], int]:
+    """The user's lines with a seq above `after`, oldest first, and the
+    newest seq in their buffer (0 while it is empty). An `after` above that
+    is a page that polled before the server restarted: nothing is after it."""
+    with _log_lock:
+        lines = list(_RECENT_LOGS.get(user_key, ()))
+    last = lines[-1]["seq"] if lines else 0
+    return [line for line in lines if line["seq"] > after], last
 
 
 def _display_name(logger_name: str) -> str:
@@ -28,11 +58,74 @@ def _display_name(logger_name: str) -> str:
     return re.sub(r"\.user\d+$", "", logger_name)
 
 
+def _log_item(record: logging.LogRecord) -> dict:
+    """A record as the Log page shows it: its message, level, the server's
+    local time as text (NiceGUI's) and the logger's name without .user<key>."""
+    return dict(
+        message=record.getMessage(),
+        level=record.levelname,
+        timestamp=datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S"),
+        logger=_display_name(record.name),
+    )
+
+
+class UserLogHandler(logging.Handler):
+    """Stores each record in its user's buffer, with the next seq and its
+    time: one per per-user logger, and in single-user mode one on the root
+    logger (`root`), which leaves out the records stored already."""
+
+    def __init__(self, user_key: int, root: bool = False):
+        super().__init__()
+        self.user_key = user_key
+        self.root = root
+
+    def emit(self, record: logging.LogRecord):
+        if self.root and record.__dict__.get(_STORED):
+            return  # a per-user logger's, passed up to the root: stored once
+        try:
+            item = _log_item(record)
+            item["time"] = datetime.fromtimestamp(record.created, tz=timezone.utc)
+            with _log_lock:
+                item["seq"] = next(_seq)
+                _RECENT_LOGS.setdefault(self.user_key, deque(maxlen=LOG_LINES)).append(item)
+            record.__dict__[_STORED] = True
+        except Exception:
+            self.handleError(record)
+
+
+def user_logger(name: str, user_key: int) -> logging.Logger:
+    """The user's logger "<name>.user<key>", with the handler that stores its
+    lines in their buffer: attached the first time, so a record enters the
+    buffer once, whichever app made the logger and however many tabs carry
+    their own EventBusLogHandler on it. A logger without a level of its own
+    gets INFO, so its lines are kept before a tab opens (a tab's
+    AppCore._setup_logger sets INFO, or DEBUG in debug mode)."""
+    logger = logging.getLogger(f"{name}.user{user_key}")
+    with _attach_lock:
+        if not any(isinstance(h, UserLogHandler) for h in logger.handlers):
+            logger.addHandler(UserLogHandler(user_key))
+            if logger.level == logging.NOTSET:
+                logger.setLevel(logging.INFO)
+    return logger
+
+
+def attach_root_log(user_key: int) -> None:
+    """Store the root logger's records in the user's buffer, once per
+    process: single-user mode only (the root logger carries every library's
+    and every user's records), as AppCore._attach_root_logger_handler asks."""
+    root = logging.getLogger()
+    with _attach_lock:
+        if not any(isinstance(h, UserLogHandler) for h in root.handlers):
+            root.addHandler(UserLogHandler(user_key, root=True))
+
+
 class EventBusLogHandler(logging.Handler):
     """
     Custom logging handler that emits log records to the EventBus.
 
-    This bridges standard Python logging to the EventBus so logs appear in the UI.
+    This bridges standard Python logging to the EventBus so logs appear in the UI:
+    one per tab on each of its user's loggers, feeding that tab's own buffer and
+    live lines. The user's shared buffer is UserLogHandler's.
     """
 
     def __init__(self, event_bus: "EventBus", user_key: int = 1):
@@ -43,29 +136,16 @@ class EventBusLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord):
         """Emit a log record to the event bus"""
         try:
-            timestamp = datetime.fromtimestamp(record.created).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
             # Mark record as forwarded so other handlers can skip duplicates
             try:
                 record.__dict__["forwarded_to_ui"] = True
             except Exception:
                 pass
 
-            log_item = dict(
-                message=record.getMessage(),
-                level=record.levelname,
-                timestamp=timestamp,
-                logger=_display_name(record.name),
-            )
+            log_item = _log_item(record)
             # Store in per-event-bus recent logs buffer for replay
             try:
                 self.event_bus._recent_logs.append(log_item)
-            except Exception:
-                pass
-            # Store in the user's buffer so their new pages/tabs see history
-            try:
-                _RECENT_LOGS.setdefault(self.user_key, deque(maxlen=2000)).append(log_item)
             except Exception:
                 pass
 

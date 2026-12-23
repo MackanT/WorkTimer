@@ -1349,3 +1349,54 @@ class SaveAccent(BaseModel):
     """The user's accent colour (PUT /api/settings/accent)."""
 
     accent: Accent = Field(description="One of the seven accents, by key")
+
+
+# ── The log (GET /api/log, spec next-ui-build-5 D8) ─────────────────────────
+
+
+class LogLine(BaseModel):
+    """One of the user's log lines."""
+
+    seq: int = Field(description="The line's number: rises across the server, never repeats "
+                                 "while it runs")
+    time: AwareDatetime = Field(description="When it was logged, in the user's zone")
+    level: str = Field(description="The logging level's name: DEBUG, INFO, WARNING, ERROR or "
+                                   "CRITICAL")
+    source: str = Field(description="Where it comes from: the logger's name, such as AppCore, "
+                                    "DevOps or Database")
+    message: str
+
+
+class LogLines(BaseModel):
+    """The user's log lines after a seq (GET /api/log)."""
+
+    lines: list[LogLine] = Field(description="The lines after `after`, oldest first")
+    last: int = Field(
+        description="The newest seq the server keeps for the user; 0 for none. Below the "
+                    "`after` asked with, the server restarted: ask again from 0")
+
+
+# ── Help (GET /api/help/docs, /docs/{key} and /about; next-ui-build-5 D9) ───
+
+
+class HelpDoc(BaseModel):
+    """One of the docs Settings → Help lists (config_ui.yml's info_page)."""
+
+    key: str = Field(description="The doc's key, as in /api/help/docs/{key}: info is the Guide")
+    label: str = Field(description="Its name in the list")
+
+
+class HelpDocText(HelpDoc):
+    """A doc and its text (GET /api/help/docs/{key})."""
+
+    markdown: str = Field(description="The doc's Markdown, from docs/ as written")
+
+
+class About(BaseModel):
+    """Settings → Help's About (GET /api/help/about)."""
+
+    version: str = Field(description="WorkTimer's version (pyproject's project.version)")
+    bug_url: str = Field(description="GitHub's new-issue page for a bug, prefilled with the "
+                                     "version")
+    feature_url: str = Field(description="GitHub's new-issue page for a feature request, "
+                                         "prefilled with the version")

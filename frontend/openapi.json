@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "About": {
+        "description": "Settings → Help's About (GET /api/help/about).",
+        "properties": {
+          "bug_url": {
+            "description": "GitHub's new-issue page for a bug, prefilled with the version",
+            "title": "Bug Url",
+            "type": "string"
+          },
+          "feature_url": {
+            "description": "GitHub's new-issue page for a feature request, prefilled with the version",
+            "title": "Feature Url",
+            "type": "string"
+          },
+          "version": {
+            "description": "WorkTimer's version (pyproject's project.version)",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "bug_url",
+          "feature_url"
+        ],
+        "title": "About",
+        "type": "object"
+      },
       "AddCustomer": {
         "description": "Add a customer (POST /api/customers): a new one is in SEK.",
         "properties": {
@@ -1415,6 +1442,54 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HelpDoc": {
+        "description": "One of the docs Settings → Help lists (config_ui.yml's info_page).",
+        "properties": {
+          "key": {
+            "description": "The doc's key, as in /api/help/docs/{key}: info is the Guide",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "description": "Its name in the list",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "HelpDoc",
+        "type": "object"
+      },
+      "HelpDocText": {
+        "description": "A doc and its text (GET /api/help/docs/{key}).",
+        "properties": {
+          "key": {
+            "description": "The doc's key, as in /api/help/docs/{key}: info is the Guide",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "description": "Its name in the list",
+            "title": "Label",
+            "type": "string"
+          },
+          "markdown": {
+            "description": "The doc's Markdown, from docs/ as written",
+            "title": "Markdown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "markdown"
+        ],
+        "title": "HelpDocText",
+        "type": "object"
+      },
       "ListedCustomer": {
         "description": "A customer as GET /api/customers lists it: also its colour, the\ndisabled ones' too (Add customer's disabled rows show it).",
         "properties": {
@@ -1453,6 +1528,69 @@
           "color"
         ],
         "title": "ListedCustomer",
+        "type": "object"
+      },
+      "LogLine": {
+        "description": "One of the user's log lines.",
+        "properties": {
+          "level": {
+            "description": "The logging level's name: DEBUG, INFO, WARNING, ERROR or CRITICAL",
+            "title": "Level",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "seq": {
+            "description": "The line's number: rises across the server, never repeats while it runs",
+            "title": "Seq",
+            "type": "integer"
+          },
+          "source": {
+            "description": "Where it comes from: the logger's name, such as AppCore, DevOps or Database",
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "description": "When it was logged, in the user's zone",
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "level",
+          "source",
+          "message"
+        ],
+        "title": "LogLine",
+        "type": "object"
+      },
+      "LogLines": {
+        "description": "The user's log lines after a seq (GET /api/log).",
+        "properties": {
+          "last": {
+            "description": "The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0",
+            "title": "Last",
+            "type": "integer"
+          },
+          "lines": {
+            "description": "The lines after `after`, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            },
+            "title": "Lines",
+            "type": "array"
+          }
+        },
+        "required": [
+          "lines",
+          "last"
+        ],
+        "title": "LogLines",
         "type": "object"
       },
       "Me": {
@@ -5074,6 +5212,194 @@
         "summary": "Export Tree",
         "tags": [
           "exports"
+        ]
+      }
+    },
+    "/api/help/about": {
+      "get": {
+        "description": "The version, and the GitHub links to report a bug or ask for a\nfeature, each prefilled with it.",
+        "operationId": "about",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/About"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "About",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/help/docs": {
+      "get": {
+        "description": "The docs Help lists, in config_ui.yml's order.",
+        "operationId": "help_docs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HelpDoc"
+                  },
+                  "title": "Response Help Docs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Help Docs",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/help/docs/{key}": {
+      "get": {
+        "description": "One doc and its Markdown, as written in docs/.",
+        "operationId": "help_doc",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelpDocText"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the docs Help lists"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Help Doc",
+        "tags": [
+          "help"
+        ]
+      }
+    },
+    "/api/log": {
+      "get": {
+        "description": "The user's log lines after `after`, oldest first, and the newest seq\nthe server keeps for them.",
+        "operationId": "log_lines",
+        "parameters": [
+          {
+            "description": "The last seq the page has; 0 for all",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "The last seq the page has; 0 for all",
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLines"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Log Lines",
+        "tags": [
+          "log"
         ]
       }
     },

@@ -77,6 +77,7 @@ class ApiUser:
 async def api_user(request: Request) -> ApiUser:
     """The request's user, or 401 {"detail": "Not signed in"}."""
     from ..core import get_config_loader
+    from ..core.events import user_logger
     from ..globals import QueryEngine, signed_in_user
 
     key = await signed_in_user(request)
@@ -86,9 +87,11 @@ async def api_user(request: Request) -> ApiUser:
     # the user's first request in this process loads their settings and opens
     # their data layer, later ones find both. With one thread making them, the
     # API and the user's tabs always share the same ones.
+    # The data layer's logger is the user's own, its lines kept in their log
+    # (GET /api/log) with no tab open too (spec next-ui-build-5 D8).
     loader = get_config_loader(key)
     engine = QueryEngine(file_name=loader.get("settings").db_path,
-                         log_engine=logging.getLogger(f"Database.user{key}"), user_key=key)
+                         log_engine=user_logger("Database", key), user_key=key)
     return ApiUser(key, engine, loader)
 
 

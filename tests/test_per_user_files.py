@@ -81,4 +81,6 @@ def test_only_a_single_user_tab_listens_to_the_root_logger(monkeypatch, config, 
         assert attached is listens
     finally:
         core.detach_log_handlers()
+        for handler in [h for h in root.handlers if isinstance(h, events.UserLogHandler)]:
+            root.removeHandler(handler)  # the user's buffer's: kept by the process otherwise
         root.setLevel(level)

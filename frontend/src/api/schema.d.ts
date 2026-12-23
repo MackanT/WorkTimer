@@ -396,6 +396,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/help/about": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * About
+         * @description The version, and the GitHub links to report a bug or ask for a
+         *     feature, each prefilled with it.
+         */
+        get: operations["about"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/help/docs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Help Docs
+         * @description The docs Help lists, in config_ui.yml's order.
+         */
+        get: operations["help_docs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/help/docs/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Help Doc
+         * @description One doc and its Markdown, as written in docs/.
+         */
+        get: operations["help_doc"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Log Lines
+         * @description The user's log lines after `after`, oldest first, and the newest seq
+         *     the server keeps for them.
+         */
+        get: operations["log_lines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -1033,6 +1115,27 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * About
+         * @description Settings → Help's About (GET /api/help/about).
+         */
+        About: {
+            /**
+             * Bug Url
+             * @description GitHub's new-issue page for a bug, prefilled with the version
+             */
+            bug_url: string;
+            /**
+             * Feature Url
+             * @description GitHub's new-issue page for a feature request, prefilled with the version
+             */
+            feature_url: string;
+            /**
+             * Version
+             * @description WorkTimer's version (pyproject's project.version)
+             */
+            version: string;
+        };
         /**
          * AddCustomer
          * @description Add a customer (POST /api/customers): a new one is in SEK.
@@ -1875,6 +1978,43 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * HelpDoc
+         * @description One of the docs Settings → Help lists (config_ui.yml's info_page).
+         */
+        HelpDoc: {
+            /**
+             * Key
+             * @description The doc's key, as in /api/help/docs/{key}: info is the Guide
+             */
+            key: string;
+            /**
+             * Label
+             * @description Its name in the list
+             */
+            label: string;
+        };
+        /**
+         * HelpDocText
+         * @description A doc and its text (GET /api/help/docs/{key}).
+         */
+        HelpDocText: {
+            /**
+             * Key
+             * @description The doc's key, as in /api/help/docs/{key}: info is the Guide
+             */
+            key: string;
+            /**
+             * Label
+             * @description Its name in the list
+             */
+            label: string;
+            /**
+             * Markdown
+             * @description The doc's Markdown, from docs/ as written
+             */
+            markdown: string;
+        };
+        /**
          * ListedCustomer
          * @description A customer as GET /api/customers lists it: also its colour, the
          *     disabled ones' too (Add customer's disabled rows show it).
@@ -1897,6 +2037,51 @@ export interface components {
             id: number;
             /** Name */
             name: string;
+        };
+        /**
+         * LogLine
+         * @description One of the user's log lines.
+         */
+        LogLine: {
+            /**
+             * Level
+             * @description The logging level's name: DEBUG, INFO, WARNING, ERROR or CRITICAL
+             */
+            level: string;
+            /** Message */
+            message: string;
+            /**
+             * Seq
+             * @description The line's number: rises across the server, never repeats while it runs
+             */
+            seq: number;
+            /**
+             * Source
+             * @description Where it comes from: the logger's name, such as AppCore, DevOps or Database
+             */
+            source: string;
+            /**
+             * Time
+             * Format: date-time
+             * @description When it was logged, in the user's zone
+             */
+            time: string;
+        };
+        /**
+         * LogLines
+         * @description The user's log lines after a seq (GET /api/log).
+         */
+        LogLines: {
+            /**
+             * Last
+             * @description The newest seq the server keeps for the user; 0 for none. Below the `after` asked with, the server restarted: ask again from 0
+             */
+            last: number;
+            /**
+             * Lines
+             * @description The lines after `after`, oldest first
+             */
+            lines: components["schemas"]["LogLine"][];
         };
         /**
          * Me
@@ -4254,6 +4439,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportTree"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    about: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["About"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    help_docs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HelpDoc"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    help_doc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HelpDocText"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the docs Help lists */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    log_lines: {
+        parameters: {
+            query?: {
+                /** @description The last seq the page has; 0 for all */
+                after?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLines"];
                 };
             };
             /** @description Not signed in */
