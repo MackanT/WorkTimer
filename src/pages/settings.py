@@ -678,10 +678,14 @@ def _nearest_tailwind_token(hex_color: str) -> str:
     return best or hex_color
 
 
-def _fmt_time(dt) -> str:
+def _fmt_time(dt, zone) -> str:
+    """A tracker engine's sync stamp, "YYYY-MM-DD HH:MM:SS" on the clock of
+    `zone` (the user's, core.timezone), never the server's; "Never" for none.
+    `dt` is naive on the server's clock, as the engine keeps it (the API's
+    routes_tracker._in_zone reads it the same way)."""
     if dt is None:
         return "Never"
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+    return dt.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _config_path(core: AppCore, filename: str) -> Path:
@@ -1722,13 +1726,13 @@ SYNC_CARD_POLL_SECONDS = 2.0
 
 async def _render_sync_card(core: AppCore) -> None:
     """The tracker sync controls (spec next-ui-build-5 D15 fix 6): the last
-    syncs with Incremental and Full Sync once the user's tracker engine is
-    ready, whichever tab or the API started it; "Connecting to your
-    trackers…" until then; "No tracker configured …" when no customer of
-    theirs has a tracker; the error when the database read fails. It follows
-    the engine every SYNC_CARD_POLL_SECONDS without a reload: that look is in
-    memory, and the database is read again only when the engine's readiness
-    changes."""
+    syncs, on the user's clock (core.timezone), with Incremental and Full
+    Sync once the user's tracker engine is ready, whichever tab or the API
+    started it; "Connecting to your trackers…" until then; "No tracker
+    configured …" when no customer of theirs has a tracker; the error when
+    the database read fails. It follows the engine every
+    SYNC_CARD_POLL_SECONDS without a reload: that look is in memory, and the
+    database is read again only when the engine's readiness changes."""
     from ..services.services import CONNECTING, NONE, READY, TrackerSyncService
 
     svc = TrackerSyncService(core)
@@ -1739,8 +1743,8 @@ async def _render_sync_card(core: AppCore) -> None:
         engine = svc.engine()
         if engine is None:
             return ""
-        return (f"incr: {_fmt_time(engine.last_incremental_sync)}  ·  "
-                f"full: {_fmt_time(engine.last_full_sync)}")
+        return (f"incr: {_fmt_time(engine.last_incremental_sync, core.timezone)}  ·  "
+                f"full: {_fmt_time(engine.last_full_sync, core.timezone)}")
 
     def _refresh_times():
         try:

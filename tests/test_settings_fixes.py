@@ -7,8 +7,9 @@ decision 53 Q10):
 2. editing a tag's name renames that tag, never adding a second one;
 6. the Trackers tab says when the database read failed, and its sync card
    says "Connecting to your trackers…" until the user's engine is ready and
-   then shows its buttons, without a reload; the sync service tells "not
-   connected yet" from "no tracker";
+   then shows its buttons, without a reload, and its last syncs on the
+   user's clock, not the server's; the sync service tells "not connected
+   yet" from "no tracker";
 8. the description templates save only the level shown;
 10. Theme has no "Chip background" picker, and no element reads bg-None.
 
@@ -18,8 +19,10 @@ settings folder a temporary one, as tests/test_time_settings.py's do.
 
 import asyncio
 import logging
+import os
 import re
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -384,9 +387,32 @@ def _link_a_tracker(db):
                        tracker_name="Ops DevOps")
 
 
+@pytest.fixture
+def server_in_tokyo():
+    """The server's own clock (what a naive stamp's .astimezone() reads) in
+    Tokyo, UTC+9, and back afterwards, so a user elsewhere sees whether the
+    card shows their clock or the server's."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("sets the server's zone with time.tzset (Unix only)")
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Tokyo"
+    time.tzset()
+    try:
+        assert datetime(2026, 12, 23, 9, 30).astimezone().utcoffset().total_seconds() == 9 * 3600
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
 def _ready_engine(core):
     """A ready engine over Acme's cached items, its syncs recorded instead of
-    reaching a tracker."""
+    reaching a tracker. Its stamps are naive, on the server's clock, as the
+    engine keeps them: with the server in Tokyo, 09:30 there is 19:30 the day
+    before in New York."""
     from _smoke import projects_engine
 
     engine = projects_engine(core, {"Acme": ["PLAT"]}, [("Acme", 101, "PLAT", "Login flow")])
@@ -441,22 +467,26 @@ async def test_the_sync_card_without_a_tracker_says_none_is_configured(app_on_pg
 
 
 @on_a_page
-async def test_the_sync_card_follows_the_engine_once_it_is_ready(app_on_pg, user, monkeypatch):
+async def test_the_sync_card_follows_the_engine_once_it_is_ready(
+        app_on_pg, server_in_tokyo, user, monkeypatch):
     from src.core import app as core_app
     from src.pages import settings
 
     monkeypatch.setattr(settings, "SYNC_CARD_POLL_SECONDS", 0.05)
     _link_a_tracker(app_on_pg.db)
+    app_on_pg.db.set_user_timezone("America/New_York")  # UTC-5 in December
 
     core = await _open(user, "/settings")
     await user.should_see("Connecting to your trackers…")
     await user.should_not_see("Incremental")
     await user.should_not_see("No tracker configured")
 
-    # Ready, started by another tab or the API: the card follows, no reload.
+    # Ready, started by another tab or the API: the card follows, no reload,
+    # with the last sync on the user's clock and "Never" for no full sync.
     monkeypatch.setitem(core_app._tracker_engines, core.user_key, _ready_engine(core))
     await user.should_see("Full Sync", retries=50)
-    await user.should_see("incr: 2026-12-23 09:30:00  ·  full: Never")
+    await user.should_see("incr: 2026-12-22 19:30:00  ·  full: Never")
+    await user.should_not_see("2026-12-23 09:30:00")  # the server's clock
     await user.should_not_see("Connecting to your trackers…")
 
     # Dropped by a restart (a tracker edited in the new app): connecting again.
@@ -466,25 +496,29 @@ async def test_the_sync_card_follows_the_engine_once_it_is_ready(app_on_pg, user
 
 
 @on_a_page
-async def test_the_sync_cards_buttons_sync_the_ready_engine(app_on_pg, user, monkeypatch):
+async def test_the_sync_cards_buttons_sync_the_ready_engine(
+        app_on_pg, server_in_tokyo, user, monkeypatch):
     from src.core import app as core_app
     from src.pages import settings
 
     monkeypatch.setattr(settings, "SYNC_CARD_POLL_SECONDS", 0.05)
     _link_a_tracker(app_on_pg.db)
+    app_on_pg.db.set_user_timezone("America/New_York")  # UTC-5 in December
     core = await _open(user, "/settings")
     engine = _ready_engine(core)
     monkeypatch.setitem(core_app._tracker_engines, core.user_key, engine)
     await user.should_see("Full Sync", retries=50)
     card = _card(user, "Synchronisation")
 
+    # The stamps each sync sets (10:15 and 10:20 in Tokyo), on the user's clock.
     _click(user, _button(card, "Incremental"))
     await user.should_see("Tracker refresh completed successfully!", retries=50)
-    await user.should_see("incr: 2026-12-23 10:15:00  ·  full: Never")
+    await user.should_see("incr: 2026-12-22 20:15:00  ·  full: Never")
 
     _click(user, _button(card, "Full Sync"))
     await user.should_see("Full tracker refresh completed successfully!", retries=50)
-    await user.should_see("incr: 2026-12-23 10:15:00  ·  full: 2026-12-23 10:20:00")
+    await user.should_see("incr: 2026-12-22 20:15:00  ·  full: 2026-12-22 20:20:00")
+    await user.should_not_see("2026-12-23 10:20:00")  # the server's clock
     assert engine.syncs == ["incremental", "full"]
 
 
