@@ -242,6 +242,11 @@ async function choose(card: HTMLElement, file = aFile("worktimer_5x.zip", 2_516_
   };
 }
 
+/** The preview's first line: the file's kind, name and size, and that nothing is written yet. */
+function firstLine(card: HTMLElement): string {
+  return within(card).getByText(new RegExp(NOTHING_WRITTEN)).textContent ?? "";
+}
+
 /** The result's customer rows, each as its cells' texts. */
 function resultRows(card: HTMLElement): string[][] {
   const table = within(card).getByRole("table", {
@@ -296,7 +301,9 @@ describe("choosing a file", () => {
 
     expect(server.files.map((file) => file.name)).toEqual(["worktimer_5x.zip"]);
     expect(asked("POST", "/api/data/import")).toHaveLength(1);
-    expect(card).toHaveTextContent(`worktimer_5x.zip · 2.4 MB · ${NOTHING_WRITTEN}`);
+    expect(firstLine(card)).toBe(
+      `WorkTimer 5.x data folder (zip) · worktimer_5x.zip · 2.4 MB · ${NOTHING_WRITTEN}`,
+    );
     expect(counts()).toEqual([
       ["", FILE_HEAD, NOW_HEAD],
       ["Customers", "6", "5"],
@@ -318,14 +325,28 @@ describe("choosing a file", () => {
   });
 
   it("writes the file's size as the backups list does", async () => {
-    mockServer();
+    mockServer({ upload: () => json(BACKUP_PREVIEW) });
     const { card } = renderCard();
 
     await choose(card, aFile("worktimer_2026-12-23_153112.json.gz", 428_032));
 
-    expect(card).toHaveTextContent(
-      `worktimer_2026-12-23_153112.json.gz · 418 KB · ${NOTHING_WRITTEN}`,
+    expect(firstLine(card)).toBe(
+      `WorkTimer backup · worktimer_2026-12-23_153112.json.gz · 418 KB · ${NOTHING_WRITTEN}`,
     );
+  });
+
+  // As NiceGUI's preview, which starts with the kind ("v6 export: customers 5, …").
+  it.each([
+    ["v6 export", "WorkTimer backup", "worktimer_2026-12-23_153112.json.gz"],
+    ["5.x database", "WorkTimer 5.x database", "worktimer.db"],
+    ["5.x data folder (zip)", "WorkTimer 5.x data folder (zip)", "worktimer_5x.zip"],
+  ] as const)("names a %s as %j first", async (kind, label, name) => {
+    mockServer({ upload: () => json({ ...ZIP_PREVIEW, kind }) });
+    const { card } = renderCard();
+
+    await choose(card, aFile(name, 2048));
+
+    expect(firstLine(card)).toBe(`${label} · ${name} · 2 KB · ${NOTHING_WRITTEN}`);
   });
 
   it("says a file without notes or settings leaves yours as they are", async () => {
@@ -426,11 +447,11 @@ describe("choosing a file", () => {
 });
 
 describe("problems and Replace everything", () => {
-  it("lists the problems, which disable Import", async () => {
+  it("lists the problems, which disable Import, with no Replace everything", async () => {
     mockServer({ upload: () => json({ ...ZIP_PREVIEW, problems: PROBLEMS }) });
     const { card } = renderCard();
 
-    const { user, button } = await choose(card);
+    const { button } = await choose(card);
 
     const problems = within(card).getByRole("list", { name: "Problems" });
     expect(within(problems).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
@@ -440,9 +461,24 @@ describe("problems and Replace everything", () => {
     ]);
     expect(card).not.toHaveTextContent(NO_PROBLEMS);
     expect(card).toHaveTextContent("Its 8 notes and 3 settings files come along.");
-    await user.click(within(card).getByRole("checkbox", { name: REPLACE }));
+    // On an account with data, as NiceGUI: the file can't be imported, so nothing to tick.
+    expect(ZIP_PREVIEW.account_empty).toBe(false);
+    expect(within(card).queryByRole("checkbox")).toBeNull();
+    expect(card).not.toHaveTextContent(REPLACE);
+    expect(card).not.toHaveTextContent(REPLACE_HELP);
     expect(button(IMPORT)).toBeDisabled();
     expect(button(CANCEL)).toBeEnabled();
+  });
+
+  it("on an empty account with problems, disables Import too", async () => {
+    mockServer({ upload: () => json({ ...EMPTY_ACCOUNT, problems: PROBLEMS }) });
+    const { card } = renderCard();
+
+    const { button } = await choose(card);
+
+    expect(within(card).getByRole("list", { name: "Problems" })).toBeInTheDocument();
+    expect(within(card).queryByRole("checkbox")).toBeNull();
+    expect(button(IMPORT)).toBeDisabled();
   });
 
   it("on an account with data, disables Import until Replace everything is ticked", async () => {
@@ -738,7 +774,7 @@ describe("a failed import", () => {
     expect(within(card).queryByRole("table")).toBeNull();
   });
 
-  it("shows the problems a 409 names, and Import stays disabled", async () => {
+  it("shows the problems a 409 names, without Replace everything: Import disabled", async () => {
     mockServer({
       confirm: () =>
         json(
@@ -752,8 +788,12 @@ describe("a failed import", () => {
 
     const problems = await within(card).findByRole("list", { name: "Problems" });
     expect(within(problems).getAllByRole("listitem")).toHaveLength(3);
+    // It was ticked before the Import: the file read again can't be imported, so it goes.
+    expect(within(card).queryByRole("checkbox")).toBeNull();
+    expect(card).not.toHaveTextContent(REPLACE_HELP);
     expect(button(IMPORT)).toBeDisabled();
     expect(card).not.toHaveTextContent(NO_PROBLEMS);
+    expect(asked("POST", "/api/data/import/confirm")).toHaveLength(1);
   });
 
   it("starts over when a 409 says the file can no longer be read", async () => {

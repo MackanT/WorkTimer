@@ -14,14 +14,17 @@
  * waits in the user's upload slot. A refused upload (413, 409 "This file can't
  * be read: …", 400) leaves nothing waiting: the card shows why, and no preview.
  *
- * The preview: the file's name and size (the backups list's format) with
- * "nothing is written until you import", the IN THE FILE / IN YOUR ACCOUNT NOW
- * table of the five counts, the notes and settings files line (or that yours
- * stay, for a file without any) with "No problems found.", the • note lines,
- * and the ✖ problem lines, which disable Import. On an account with data,
- * "Replace everything in this account" with the mockup's help text: Import is
- * disabled until it is ticked. An empty account has no checkbox, and its
- * import takes no backup (there is nothing to save).
+ * The preview: the file's kind (KINDS: "WorkTimer backup", as NiceGUI's
+ * preview names it first, ticket 20), name and size (the backups list's
+ * format) with "nothing is written until you import", the IN THE FILE / IN
+ * YOUR ACCOUNT NOW table of the five counts, the notes and settings files line
+ * (or that yours stay, for a file without any) with "No problems found.", the
+ * • note lines, and the ✖ problem lines, which disable Import. On an account
+ * with data, "Replace everything in this account" with the mockup's help
+ * text: Import is disabled until it is ticked. As in NiceGUI, the checkbox
+ * shows only for a file that can be imported: with problems there is none
+ * (Import stays disabled). An empty account has no checkbox, and its import
+ * takes no backup (there is nothing to save).
  *
  * Cancel (DELETE /api/data/import) empties the slot and the card starts over.
  * Import (POST /api/data/import/confirm) shows the per-customer before/after
@@ -36,8 +39,9 @@
  * Failed imports: a 410 (the file waited 30 minutes) and a 404 (what a 410
  * becomes after a server restart) start the card over with their text; so
  * does a 409 for a file that can no longer be read. A 409 with `problems` shows
- * them (Import disabled); one saying the account has data now shows the
- * checkbox; one for another import or restore running is a warning toast. A
+ * them (Import disabled, the checkbox gone); one saying the account has data
+ * now shows the checkbox; one for another import or restore running is a
+ * warning toast. A
  * 500 (the backup or the import failed) or no answer leaves the preview, the
  * file still waiting, so Import can be tried again.
  *
@@ -74,6 +78,7 @@ type Backup = components["schemas"]["Backup"];
 type DataCounts = components["schemas"]["DataCounts"];
 type ImportPreview = components["schemas"]["ImportPreview"];
 type ImportedCustomer = components["schemas"]["ImportedCustomer"];
+type ImportKind = ImportPreview["kind"];
 
 export const TITLE = "Import an account";
 export const INTRO =
@@ -114,6 +119,13 @@ const UNREADABLE = "This file can't be read";
 const HAS_DATA = "This account already has data";
 /** How many backups the server keeps (services/backups.py's KEEP). */
 const KEEP = 10;
+
+/** The preview's first words: the file's kind (importer.Prepared.kind) as the card names it. */
+const KINDS: Readonly<Record<ImportKind, string>> = {
+  "v6 export": "WorkTimer backup",
+  "5.x database": "WorkTimer 5.x database",
+  "5.x data folder (zip)": "WorkTimer 5.x data folder (zip)",
+};
 
 /** The counts tables' rows, in the mockup's order. */
 const ROWS: readonly (readonly [string, keyof DataCounts])[] = [
@@ -397,7 +409,9 @@ export function ImportCard() {
       if (error.status === 409) {
         const problems = problemsOf(error.body);
         if (problems.length > 0) {
+          // The file read again has problems: no checkbox any more, as for a preview with them.
           setChosen((now) => now && { ...now, preview: { ...now.preview, problems } });
+          setReplace(false);
         } else if (error.message.startsWith(UNREADABLE)) {
           startOver({ text: error.message, intent: "error" }); // the slot is emptied
         } else if (error.message.startsWith(HAS_DATA)) {
@@ -532,11 +546,13 @@ function Preview({
   const styles = useStyles();
   const helpId = useId();
   const { preview } = chosen;
-  const blocked = preview.problems.length > 0 || (!preview.account_empty && !replace);
+  const importable = preview.problems.length === 0;
+  const blocked = !importable || (!preview.account_empty && !replace);
   return (
     <div className={styles.box}>
       <p className={styles.strong}>
-        {chosen.name} · <FileSize bytes={chosen.size} /> · {NOTHING_WRITTEN}
+        {KINDS[preview.kind]} · {chosen.name} · <FileSize bytes={chosen.size} /> ·{" "}
+        {NOTHING_WRITTEN}
       </p>
       <CountsTable file={preview.file} now={preview.now} />
       <p className={styles.line}>{filesLine(preview)}</p>
@@ -561,7 +577,8 @@ function Preview({
           <li className={styles.problem}>{FIX_IN_5X}</li>
         </ul>
       )}
-      {!preview.account_empty && (
+      {/* Only for a file that can be imported, as NiceGUI's (not empty and not problems). */}
+      {!preview.account_empty && importable && (
         <Checkbox
           checked={replace}
           disabled={busy}

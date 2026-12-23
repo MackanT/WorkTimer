@@ -209,8 +209,9 @@ test("a backup downloaded in the test imports, replacing everything", async ({
   expect(preview.account_empty).toBe(false);
   expect(preview.problems).toEqual([]);
   expect(preview.file).toEqual(preview.now);
+  // The first line names the file's kind, as NiceGUI's preview does.
   await expect(card(page)).toContainText(
-    `${backup.name} · ${size(backup.size)} · ${NOTHING_WRITTEN}`,
+    `WorkTimer backup · ${backup.name} · ${size(backup.size)} · ${NOTHING_WRITTEN}`,
   );
   const counts = countsTable(page);
   await expect(counts.getByRole("columnheader")).toHaveText(["In the file", "In your account now"]);
