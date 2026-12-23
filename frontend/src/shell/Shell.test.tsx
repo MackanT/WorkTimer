@@ -129,6 +129,22 @@ function rail() {
   return screen.getByRole("navigation", { name: "Main" });
 }
 
+/** The app's mark (Rail.tsx's AppMark) inside `container`, or null. */
+function appMark(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>("[data-app-mark]");
+}
+
+/**
+ * That `mark` is the app's mark, decorative (the name beside it says what it
+ * is): the clock, hidden from screen readers, with the name next.
+ */
+function expectAppMark(mark: HTMLElement | null) {
+  expect(mark).not.toBeNull();
+  expect(mark).toHaveAttribute("aria-hidden", "true");
+  expect(mark?.querySelector('[data-icon="clock"]')).not.toBeNull();
+  expect(mark?.nextElementSibling).toHaveTextContent(/^WorkTimer$/);
+}
+
 /**
  * The rail's entries: config_ui.yml's navigation without Data Input, Log and
  * Documentation, which only NiceGUI has (decision 44 of build 3; spec
@@ -154,6 +170,7 @@ describe("the rail", () => {
       expect(within(rail()).queryByText(gone)).not.toBeInTheDocument();
     }
     expect(within(rail()).getByText("WorkTimer")).toBeInTheDocument();
+    expectAppMark(appMark(rail()));
   });
 
   it("collapses to icons named by tooltips, and remembers it in this browser", async () => {
@@ -165,6 +182,7 @@ describe("the rail", () => {
     expect(window.localStorage.getItem(RAIL_COLLAPSED_KEY)).toBe("1");
     expect(within(rail()).queryByText("Board")).not.toBeInTheDocument();
     expect(within(rail()).queryByText("WorkTimer")).not.toBeInTheDocument();
+    expect(appMark(rail())).toBeNull(); // the mark goes with the name, as before
     const board = within(rail()).getByRole("link", { name: "Board" }); // named by its tooltip
     await user.hover(board);
     // Board's tooltip among any others: on a slow worker the Collapse button's
@@ -247,12 +265,19 @@ describe("the phone layout", () => {
     const user = userEvent.setup();
     renderAt("/next/time");
     expect(rail()).toBeInTheDocument();
+    expectAppMark(appMark(rail()));
     expect(screen.queryByRole("button", { name: "Open menu" })).not.toBeInTheDocument();
 
     window_.resize(true);
 
     const banner = screen.getByRole("banner");
     expect(within(banner).getByText("WorkTimer")).toBeInTheDocument();
+    // The rail's mark (spec next-ui-build-6, D6), after the menu button as in the mockup.
+    const mark = appMark(banner);
+    expectAppMark(mark);
+    expect(mark?.previousElementSibling).toBe(
+      within(banner).getByRole("button", { name: "Open menu" }),
+    );
     expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
     expect(screen.getByRole("main")).toContainElement(
       await screen.findByRole("heading", { level: 1, name: "Time Tracker" }),
@@ -281,6 +306,7 @@ describe("the phone layout", () => {
     window_.resize(false);
 
     expect(rail()).toBeInTheDocument();
+    expectAppMark(appMark(rail())); // the rail keeps its mark on desktop
     expect(screen.queryByRole("banner")).not.toBeInTheDocument();
   });
 
@@ -293,6 +319,7 @@ describe("the phone layout", () => {
       "false",
     );
     expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
+    expectAppMark(appMark(screen.getByRole("banner")));
   });
 
   it("closes the drawer from its own button", async () => {
