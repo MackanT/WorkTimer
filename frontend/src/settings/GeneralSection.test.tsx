@@ -345,6 +345,42 @@ describe("time and targets", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("compares what the fields mean: 8.0 over a saved 8 changes nothing, 7 does", async () => {
+    mockApi();
+    await renderGeneral();
+
+    await retype(field("Target hours per day"), "8.0");
+    expect(button(SAVE)).toBeDisabled();
+    expect(button(UNDO)).toBeDisabled();
+
+    await retype(field("Target hours per day"), "7");
+    expect(button(SAVE)).toBeEnabled();
+    expect(button(UNDO)).toBeEnabled();
+
+    await retype(field("Target hours per day"), "8");
+    expect(button(SAVE)).toBeDisabled();
+    expect(button(UNDO)).toBeDisabled();
+    expect(writes()).toEqual([]);
+  });
+
+  it.each(["8.0", "08", "8,0", "8.", " 8 "])(
+    "takes %j over a saved 8 as no change, so Enter saves nothing",
+    async (text) => {
+      mockApi();
+      await renderGeneral();
+
+      await retype(field("Target hours per day"), `${text}{Enter}`);
+
+      expect(field("Target hours per day")).toHaveValue(text);
+      expect(description(field("Target hours per day"))).toBe(
+        "Your working day, for the target. 0 means no target.",
+      );
+      expect(button(SAVE)).toBeDisabled();
+      expect(button(UNDO)).toBeDisabled();
+      expect(writes()).toEqual([]);
+    },
+  );
+
   it.each([
     ["Target hours per day", "25", 24],
     ["Target hours per day", "-1", 24],

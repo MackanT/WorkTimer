@@ -11,7 +11,8 @@
  * - **Time and targets:** Target hours per day, Target % and Warn after, each
  *   with its unit and help line. A value outside its bounds turns that line
  *   into "Enter a number from 0 to N." and disables Save; Save and Undo
- *   changes are disabled while nothing is changed. Save sends all three (PUT
+ *   changes are disabled while nothing is changed, by what the fields mean
+ *   ("8.0" over a saved 8 changes nothing). Save sends all three (PUT
  *   /api/settings/time) and refreshes the other queries: Reports and the
  *   running timers' warnings use the new values at once. Billing rounding
  *   stays in the old Settings, which its note links to.
@@ -149,6 +150,16 @@ function numberText(value: number): string {
 function fieldValue(text: string, max: number): number | null {
   const value = parseNumber(text);
   return value !== null && value >= 0 && value <= max ? value : null;
+}
+
+/**
+ * Whether a field's text means other than its saved value: "8.0" or "08"
+ * over a saved 8 is no change. A text that is no number (empty, "lots") is
+ * one, so its error shows with Undo changes on, as any other change's would.
+ */
+function fieldChanged(text: string, saved: number): boolean {
+  const value = parseNumber(text);
+  return value === null || value !== saved;
 }
 
 /**
@@ -462,7 +473,7 @@ function TimeCard({ general }: { general: General }) {
   const [draft, setDraft] = useState<TimeTexts | null>(null);
   const saved = savedTexts(general);
   const texts = draft ?? saved;
-  const changed = TIME_FIELDS.some((field) => texts[field.key] !== saved[field.key]);
+  const changed = TIME_FIELDS.some((field) => fieldChanged(texts[field.key], general[field.key]));
   const values = TIME_FIELDS.map((field) => fieldValue(texts[field.key], field.max));
   const valid = values.every((value) => value !== null);
 
