@@ -93,13 +93,10 @@ interface Server {
   status: SyncStatus;
   /** The id the next sync started gets: by default one above the status's result's. */
   nextId: number;
-  /**
-   * POST /api/tracker/sync's answer; by default it starts one: running, with
-   * the next id as its result_id, 202.
-   */
-  start?: () => Response;
+  /** POST /api/tracker/sync's answer; by default startSync's. */
+  start?: () => Response | Promise<Response>;
   /** GET /api/tracker/sync's answer in place of the status. */
-  statusAnswer?: () => Response;
+  statusAnswer?: () => Response | Promise<Response>;
   asked: { method: string; path: string; body?: unknown }[];
 }
 
@@ -143,13 +140,26 @@ function mockServer(changes: Partial<Server> = {}) {
         return server.statusAnswer?.() ?? json(server.status);
       }
       if (method === "POST" && path === "/api/tracker/sync") {
-        if (server.start) return server.start();
-        server.status = { ...server.status, running: true };
-        return json({ ...server.status, result_id: server.nextId++ }, 202);
+        return server.start ? server.start() : startSync();
       }
       return json({ detail: "Not found" }, 404);
     }),
   );
+}
+
+/** The server takes a start: one runs from now on, its result_id the next id; 202. */
+function startSync(): Response {
+  server.status = { ...server.status, running: true };
+  return json({ ...server.status, result_id: server.nextId++ }, 202);
+}
+
+/** A promise that settles only when the test releases it. */
+function held(): { promise: Promise<void>; release: () => void } {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
 }
 
 /** How often the sync status was asked for so far. */
@@ -183,9 +193,10 @@ async function wait(ms: number) {
 /** The section in the shell's form host, as Settings shows it. */
 function renderSection() {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const client = createQueryClient();
   render(
     <FluentProvider theme={theme}>
-      <QueryClientProvider client={createQueryClient()}>
+      <QueryClientProvider client={client}>
         <FormHost page="/settings/trackers">
           <TrackersSection />
         </FormHost>
@@ -196,6 +207,8 @@ function renderSection() {
   const sync = () => card(SYNC_TITLE);
   return {
     user,
+    /** The section's queries and mutations. */
+    client,
     card,
     connections: () => card(CONNECTIONS_TITLE),
     sync,
@@ -492,6 +505,72 @@ describe("Sync", () => {
       { text: "Sync done", intent: "success", sticky: false },
       { text: "Full sync done", intent: "success", sticky: false },
     ]);
+  });
+
+  it("keeps following its sync past a status the server gave before the start, landing after it", async () => {
+    // Ticket 18: a focus refetch started once the start's cancel was done, which
+    // the server answered before it took the start, its answer landing last.
+    mockServer();
+    const section = renderSection();
+    await waitFor(() => expect(section.syncNow()).toBeEnabled());
+    const taken = held();
+    server.start = () => taken.promise.then(startSync);
+
+    await section.user.click(section.syncNow());
+    await waitFor(() => expect(starts()).toEqual([{ full: false }]));
+
+    // The tab gets the focus back while the start is on its way: nothing runs yet.
+    const landed = held();
+    let stale: Response | undefined;
+    server.statusAnswer = () => {
+      server.statusAnswer = undefined;
+      const answer = json(server.status);
+      stale = answer;
+      return landed.promise.then(() => answer);
+    };
+    expect(server.status.running).toBe(false);
+    const asked = statusAsked();
+    fireEvent(window, new Event("visibilitychange"));
+    await waitFor(() => expect(statusAsked()).toBe(asked + 1));
+
+    // The server takes the start, and its answer is handled; then the stale status lands.
+    await act(async () => taken.release());
+    await waitFor(() => expect(section.client.isMutating()).toBe(0));
+    await act(async () => landed.release());
+    await waitFor(() => expect(stale?.bodyUsed).toBe(true));
+    await wait(100);
+
+    expect(section.syncNow()).toHaveTextContent(SYNCING);
+    expect(section.syncNow()).toBeDisabled();
+    expect(section.fullSync()).toBeDisabled();
+
+    // Still followed: asked for every 2 s while it runs, the buttons off.
+    const polled = statusAsked();
+    await wait(SYNC_POLL_MS);
+    expect(statusAsked()).toBeGreaterThan(polled);
+    expect(section.syncNow()).toHaveTextContent(SYNCING);
+    expect(section.syncNow()).toBeDisabled();
+    expect(section.fullSync()).toBeDisabled();
+    expect(notifications).toEqual([]);
+
+    server.status = {
+      ...READY,
+      last_sync: "2026-12-23T15:42:31+01:00",
+      last_result: result(1, false, true, "Sync done", "2026-12-23T15:42:31+01:00"),
+    };
+    await wait(SYNC_POLL_MS);
+
+    await waitFor(() => expect(section.syncNow()).toHaveTextContent(SYNC_NOW));
+    expect(section.syncNow()).toBeEnabled();
+    expect(section.fullSync()).toBeEnabled();
+    expect(section.times()[0]).toEqual([LAST_SYNC, "Today, 15:42"]);
+    expect(notifications).toEqual([{ text: "Sync done", intent: "success", sticky: false }]);
+
+    // Once: nothing more is asked or said.
+    const after = statusAsked();
+    await wait(5 * SYNC_POLL_MS);
+    expect(statusAsked()).toBe(after);
+    expect(notifications).toHaveLength(1);
   });
 
   it.each([

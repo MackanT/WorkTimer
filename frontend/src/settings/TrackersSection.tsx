@@ -21,7 +21,13 @@
  *   (`result_id`; ticket 17: two results can end in the same second, so
  *   their times cannot tell them apart). None, or another id (the server
  *   restarted, or a later sync's), ends it quietly. A refusal's message (409:
- *   one runs already, or the trackers still connect) is one too. The status
+ *   one runs already, or the trackers still connect) is one too. The server
+ *   counts a sync as running from its start on, so only a status it gave
+ *   before the start says nothing runs: the status fetches in flight are
+ *   cancelled when the start is sent and again when its answer comes, so
+ *   none of those lands after it and ends the sync early (ticket 18; rather
+ *   than waiting for a status with its result's id, which a restarted
+ *   server, counting from 1 again, might never give). The status
  *   is asked for every 2 s while a sync runs, and while the trackers connect,
  *   so the card moves on by itself; it is asked for again when a tracker is
  *   saved or deleted, which restarts the connection.
@@ -236,8 +242,11 @@ function Sync() {
     mutationFn: ({ full }: { full: boolean }) => api.post("/api/tracker/sync", { body: { full } }),
     // A status asked for before the start must not answer after it.
     onMutate: () => queryClient.cancelQueries({ queryKey: SYNC_KEY }),
-    // Its answer first: from then on the status is the start's or a later one.
-    onSuccess: (answer, { full }) => {
+    // Nor one asked for while it was on its way (a focus or remount refetch):
+    // the server may have answered that before it took the start. Then its
+    // answer: from then on the status is the start's or a later one.
+    onSuccess: async (answer, { full }) => {
+      await queryClient.cancelQueries({ queryKey: SYNC_KEY });
       queryClient.setQueryData(SYNC_KEY, answer);
       setStarted({ full, resultId: answer.result_id });
     },
