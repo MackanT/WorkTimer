@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
+from src import time_settings
 from src.config import LONG_TIMER_HOURS_DEFAULT, long_timer_hours
 from src.timers import TimerCheck, check_running_timers
 
@@ -443,8 +444,9 @@ async def test_limit_0_from_the_users_time_settings_means_no_long_timer_warning(
     _start(app_on_pg.db, "Build", clock.now_local(STOCKHOLM) - timedelta(hours=10))
 
     core = await _open(user, "/log")
-    assert core.ui_config["time_settings"]["long_timer_hours"] == 0
-    assert core.ui_config["time_settings"]["target_percent"] == 100  # the rest still shipped
+    # As the shell reads it (next-ui-build-5 D3): the loader's current settings.
+    assert time_settings.read(core.config_loader).long_timer_hours == 0
+    assert time_settings.read(core.config_loader).target_percent == 100  # the rest still shipped
     await _until(lambda: len(checks) >= 2, "the check after the browser connected")
 
     assert not [m for m, _ in notes if "has run for more than" in m]
@@ -471,7 +473,8 @@ async def test_settings_edits_the_limit(app_on_pg, user):
 
     saved = yaml.safe_load((app_on_pg.settings / "time_settings.yml").read_text("utf-8"))
     assert saved["long_timer_hours"] == 4.5
-    assert long_timer_hours(core.ui_config["time_settings"]) == 4.5  # the shell's next check
+    # The shell's next check reads the loader's current settings (next-ui-build-5 D3).
+    assert time_settings.read(core.config_loader).long_timer_hours == 4.5
 
     # Cleared, the field saves the default; 0 still turns the warning off.
     for typed, stored in ((None, LONG_TIMER_HOURS_DEFAULT), (0, 0)):
@@ -480,7 +483,7 @@ async def test_settings_edits_the_limit(app_on_pg, user):
         UserInteraction(user, {save}, None).click()
         await _until(lambda: _stored_limit(app_on_pg.settings) == stored,
                      f"the limit saved as {stored}")
-        assert long_timer_hours(core.ui_config["time_settings"]) == stored
+        assert time_settings.read(core.config_loader).long_timer_hours == stored
 
 
 def _stored_limit(settings):

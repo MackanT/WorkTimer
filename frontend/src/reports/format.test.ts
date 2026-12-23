@@ -5,6 +5,7 @@ import {
   dayNumber,
   deltaText,
   formatNumber,
+  hasTarget,
   hoursText,
   isoWeek,
   moneyText,
@@ -83,9 +84,16 @@ describe("a tile's delta", () => {
 });
 
 describe("the target", () => {
-  it("is the hours as a percent of the target, 0 without one", () => {
+  it("is the hours as a percent of the target", () => {
     expect(targetPercent(120, 160)).toBe(75);
-    expect(targetPercent(5, 0)).toBe(0);
+    expect(targetPercent(0, 160)).toBe(0);
+  });
+
+  it("is not there when the target is 0 hours: no target", () => {
+    expect(hasTarget(0)).toBe(false);
+    expect(hasTarget(0.5)).toBe(true);
+    expect(targetPercent(5, 0)).toBeNull();
+    expect(targetPercent(0, 0)).toBeNull();
   });
 
   it("says how far ahead or behind the hours are", () => {

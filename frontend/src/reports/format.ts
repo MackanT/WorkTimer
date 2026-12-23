@@ -80,9 +80,21 @@ export function deltaText(delta: number | null): string | null {
   return `${delta >= 0 ? "▲" : "▼"} ${formatNumber(Math.abs(delta), 0)} % vs prev`;
 }
 
-/** The hours as a percent of the target, 0 without a target (NiceGUI's). */
-export function targetPercent(hours: number, targetHours: number): number {
-  return targetHours ? (hours / targetHours) * 100 : 0;
+/**
+ * Whether the range has a target: a target of 0 hours is none (spec
+ * next-ui-build-5 D4). A time setting of 0 gives it, and so does a range
+ * without workdays.
+ */
+export function hasTarget(targetHours: number): boolean {
+  return targetHours > 0;
+}
+
+/** What Of target reads without a target (D4). */
+export const NO_TARGET = "No target";
+
+/** The hours as a percent of the target; null without a target (D4). */
+export function targetPercent(hours: number, targetHours: number): number | null {
+  return hasTarget(targetHours) ? (hours / targetHours) * 100 : null;
 }
 
 /** How far the hours are from the target: "3.5 h ahead", "12.0 h behind". */

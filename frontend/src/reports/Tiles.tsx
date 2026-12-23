@@ -7,12 +7,13 @@
  * range, "▲ 12 % vs prev"; an amount's or a bonus's only when both ranges
  * have the same single currency, which the API decides. Of target is the
  * hours as a percent of the target, with "N h ahead" or "N h behind" and
- * "Target N h". A range or a choice without time shows zeros. The tiles fill
- * the row on a wide window and sit two by two on a phone.
+ * "Target N h"; a target of 0 hours reads "No target" alone (spec
+ * next-ui-build-5 D4). A range or a choice without time shows zeros. The
+ * tiles fill the row on a wide window and sit two by two on a phone.
  */
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import type { components } from "../api/schema";
-import { deltaText, formatNumber, paceText, targetPercent } from "./format";
+import { deltaText, formatNumber, NO_TARGET, paceText, targetPercent } from "./format";
 
 type Report = components["schemas"]["Report"];
 type ReportMoney = components["schemas"]["ReportMoney"];
@@ -123,15 +124,24 @@ function tilesOf(report: Report): Tile[] {
       values: count(totals.active_days.value),
       subs: deltaLines(totals.active_days.delta),
     },
-    {
-      label: "Of target",
-      values: [{ number: formatNumber(targetPercent(hours, target.hours), 0), unit: "%" }],
-      subs: [
-        ...(target.hours ? [paceText(hours, target.hours)] : []),
-        `Target ${formatNumber(target.hours, 0)} h`,
-      ],
-    },
+    ofTarget(hours, target.hours),
   ];
+}
+
+/**
+ * Of target: the percent, the pace and the target; "No target" alone when
+ * the target is 0 hours (next-ui-build-5 D4).
+ */
+function ofTarget(hours: number, targetHours: number): Tile {
+  const percent = targetPercent(hours, targetHours);
+  if (percent === null) {
+    return { label: "Of target", values: [{ number: NO_TARGET, unit: "" }], subs: [] };
+  }
+  return {
+    label: "Of target",
+    values: [{ number: formatNumber(percent, 0), unit: "%" }],
+    subs: [paceText(hours, targetHours), `Target ${formatNumber(targetHours, 0)} h`],
+  };
 }
 
 export function Tiles({ report, phone = false }: { report: Report; phone?: boolean }) {

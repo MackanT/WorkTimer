@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import yaml
 from nicegui import app, ui
-from ..config import long_timer_hours
+from .. import time_settings
 from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
@@ -478,9 +478,13 @@ def _render_time_settings_card(core) -> None:
     """Edit the global time/billing defaults (the config's time_settings block)
     and the long-timer limit (long_timer_hours, 6.4.0 D24).
 
-    Saved to config/time_settings.yml — a small override file merged over
-    config_ui.yml at load — so the commented main config is never rewritten."""
-    ts = dict(core.ui_config.get("time_settings") or {})
+    Saved through src/time_settings.py into the user's time_settings.yml — a
+    small override file merged over config_ui.yml at load, so the commented
+    main config is never rewritten — which reloads the user's settings: the
+    API, Reports and the long-timer check read the new values at once
+    (next-ui-build-5 D3). A target of 0 is shown and saved as 0: no target."""
+    ts = time_settings.block(core.config_loader)
+    current = time_settings.read(core.config_loader)
     muted = UI_STYLES.get_layout_classes("muted_text")
 
     with ui.card().props("flat bordered").classes("w-full rounded-lg p-4"):
@@ -505,15 +509,15 @@ def _render_time_settings_card(core) -> None:
             # No currency field: each customer has its own currency.
             hours_in = ui.number(
                 label="Target hours/day", min=0, step=0.5,
-                value=float(ts.get("target_hours_per_day", 8) or 8),
+                value=current.target_hours_per_day,
             ).props("dense outlined").classes("w-36")
             pct_in = ui.number(
                 label="Target %", min=0, step=5,
-                value=float(ts.get("target_percent", 100) or 100),
+                value=current.target_percent,
             ).props("dense outlined").classes("w-32")
             long_in = ui.number(
                 label="Warn after (h)", min=0, step=0.5,
-                value=long_timer_hours(ts),
+                value=current.long_timer_hours,
             ).props("dense outlined").classes("w-36")
 
         def _save():
@@ -522,15 +526,19 @@ def _render_time_settings_card(core) -> None:
                 "rounding_mode": str(mode_in.value or "up"),
                 # The stored suffix (Reports' unit for an empty period) is kept.
                 "currency": str(ts.get("currency", "") or ""),
-                "target_hours_per_day": float(hours_in.value or 8),
-                "target_percent": float(pct_in.value or 100),
+                # Empty (None) = the default (8, 100); 0 = no target.
+                "target_hours_per_day": time_settings.value(
+                    {"target_hours_per_day": hours_in.value}, "target_hours_per_day"),
+                "target_percent": time_settings.value(
+                    {"target_percent": pct_in.value}, "target_percent"),
                 # Empty (None) = the default, 9; 0 = no warning.
-                "long_timer_hours": long_timer_hours({"long_timer_hours": long_in.value}),
+                "long_timer_hours": time_settings.value(
+                    {"long_timer_hours": long_in.value}, "long_timer_hours"),
             }
             try:
-                _save_yaml(_config_path(core, "time_settings.yml"), values)
-                # Live for this session too — Reports reads core.ui_config.
-                core.ui_config["time_settings"] = values
+                # Merged into the file, then the user's settings reloaded:
+                # every tab and the API read them through time_settings.read.
+                time_settings.save(core.config_loader, values)
                 ui.notify("Time & billing defaults saved", type="positive")
             except Exception as ex:
                 core.logger.error(f"Saving time settings failed: {ex}")

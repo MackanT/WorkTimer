@@ -28,8 +28,11 @@ beforeEach(() => {
 
 const TODAY = "2026-12-21";
 
-/** December to date, with these hours per day; Granvik and Acme have colours, Tallbacka none. */
-function report(hours: Record<string, Hours>): Report {
+/**
+ * December to date, with these hours per day; Granvik and Acme have colours,
+ * Tallbacka none. The target is 8 h a workday at 50 %, unless `target` says.
+ */
+function report(hours: Record<string, Hours>, target?: Report["target"]): Report {
   const days: Report["days"] = [];
   for (let day = "2026-12-01"; day <= TODAY; day = addDays(day, 1)) {
     days.push({ date: day, workday: (dayNumber(day) + 3) % 7 < 5, hours: hours[day] ?? {} });
@@ -64,7 +67,7 @@ function report(hours: Record<string, Hours>): Report {
       amounts: { values: [], delta: null },
       bonus: { values: [], delta: null },
     },
-    target: { hours_per_day: 8, percent: 50, workdays: 15, hours: 60 },
+    target: target ?? { hours_per_day: 8, percent: 50, workdays: 15, hours: 60 },
     days,
     over_time: { step: "day", buckets: [] },
     breakdown: [],
@@ -185,6 +188,29 @@ describe("Cumulative vs target", () => {
     });
     expect(pace.name).toBe("Target");
     expect(option.series).toHaveLength(2);
+  });
+
+  it.each([
+    ["target hours per day", { hours_per_day: 0, percent: 50, workdays: 15, hours: 0 }],
+    ["target %", { hours_per_day: 8, percent: 0, workdays: 15, hours: 0 }],
+  ])("draws no pace line with a %s of 0: no target", (_, target) => {
+    const option = renderChart(
+      report(
+        { "2026-12-01": { 1: 6, 3: 1 }, "2026-12-02": { 2: 2 }, "2026-12-07": { 1: 4 } },
+        target,
+      ),
+    );
+
+    const series = allSeries(option);
+    expect(series.map((one) => one.name)).toEqual([
+      "Granvik Logistik",
+      "Acme Analytics",
+      "Tallbacka Bygg",
+    ]);
+    expect(series.every((one) => one.stack === "hours")).toBe(true);
+    expect(tooltip(option, 1)).toBe(
+      "Wed 2 Dec 2026Granvik Logistik6.0 hAcme Analytics2.0 hTallbacka Bygg1.0 hTotal so far9.0 h",
+    );
   });
 
   it("marks a single day's point, which draws no line", () => {

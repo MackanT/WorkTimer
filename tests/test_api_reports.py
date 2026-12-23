@@ -27,9 +27,8 @@ from starlette.testclient import TestClient
 
 import main
 from _access import ADA, BOB, CONFIG, token, verifier
-from src import api, auth, clock, report_data
+from src import api, auth, clock, report_data, time_settings
 from src import globals as wt_globals
-from src.api import deps
 from src.api.models import MAX_CUSTOMER_KEY
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
@@ -338,14 +337,56 @@ def test_the_target_takes_the_users_time_settings(monkeypatch, app_db, tmp_path,
 @pytest.mark.parametrize("settings, hours", [
     ({"target_hours_per_day": 7.5}, 7.5), ({"target_hours_per_day": "6"}, 6.0),
     ({"target_hours_per_day": -2}, -2.0),                      # as NiceGUI takes it
-    ({"target_hours_per_day": 0}, 8.0), ({"target_hours_per_day": ""}, 8.0),  # NiceGUI's `or`
+    ({"target_hours_per_day": 0}, 0.0),                        # no target (next-ui-build-5 D4)
+    ({"target_hours_per_day": ""}, 8.0),
     ({"target_hours_per_day": None}, 8.0), ({}, 8.0), (None, 8.0),
     ({"target_hours_per_day": "soon"}, 8.0), ({"target_hours_per_day": True}, 8.0),
-    ({"target_hours_per_day": float("nan")}, 8.0),             # NiceGUI would fail on these
+    ({"target_hours_per_day": float("nan")}, 8.0),
 ])
-def test_a_time_setting_is_read_as_niceguis_reports_reads_it(settings, hours):
-    assert deps._report_setting(settings, "target_hours_per_day",
-                                deps.TARGET_HOURS_PER_DAY_DEFAULT) == hours
+def test_a_time_setting_is_read_as_both_reports_read_it(settings, hours):
+    """Through src/time_settings.py, as NiceGUI's Reports reads it too."""
+    assert time_settings.value(settings, "target_hours_per_day") == hours
+
+
+@pytest.mark.postgres
+def test_a_target_of_0_is_no_target(monkeypatch, app_db, tmp_path, frozen):
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "settings" / "time_settings.yml").write_text("target_hours_per_day: 0\n")
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+
+    target = _get(client, customer_id=[_customer_id(db, "Umbrella")]).json()["target"]
+
+    assert target == {"hours_per_day": 0.0, "percent": 100.0, "workdays": 8, "hours": 0.0}
+
+
+@pytest.mark.postgres
+def test_the_report_and_me_follow_a_save_at_once(monkeypatch, app_db, tmp_path, frozen):
+    """A save in NiceGUI's Settings (or the new app's) goes through
+    time_settings.save into the user's loader, which the API's requests
+    share: the next request reads it, without a restart (next-ui-build-5 D3)."""
+    client = _client(monkeypatch)
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    umbrella = [_customer_id(db, "Umbrella")]  # no expected %: the setting's percent
+    assert _get(client, customer_id=umbrella).json()["target"] == {
+        "hours_per_day": 8.0, "percent": 100.0, "workdays": 8, "hours": 64.0}
+    assert client.get("/api/me").json()["long_timer_hours"] == 9.0
+    loader = core_app.get_config_loader(1)
+
+    time_settings.save(loader, {"target_hours_per_day": 0, "long_timer_hours": 0})
+
+    assert _get(client, customer_id=umbrella).json()["target"] == {
+        "hours_per_day": 0.0, "percent": 100.0, "workdays": 8, "hours": 0.0}
+    assert client.get("/api/me").json()["long_timer_hours"] == 0.0
+
+    time_settings.save(loader, {"target_hours_per_day": 6, "target_percent": 0,
+                                "long_timer_hours": 4.5})
+
+    assert _get(client, customer_id=umbrella).json()["target"] == {
+        "hours_per_day": 6.0, "percent": 0.0, "workdays": 8, "hours": 0.0}
+    assert client.get("/api/me").json()["long_timer_hours"] == 4.5
 
 
 @pytest.mark.postgres
