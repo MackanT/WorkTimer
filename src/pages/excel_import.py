@@ -31,6 +31,13 @@ def _day(date_key: int) -> str:
     return f"{text[:4]}-{text[4:6]}-{text[6:]}"
 
 
+def imported_when(imported_at, zone) -> str:
+    """When an earlier import was made, "YYYY-MM-DD HH:MM" on the clock of
+    `zone` (the user's, core.timezone), never the server's. `imported_at` is
+    get_imports' stamp: an aware moment (a pandas Timestamp)."""
+    return imported_at.to_pydatetime().astimezone(zone).strftime("%Y-%m-%d %H:%M")
+
+
 def render_excel_import_card(core) -> None:
     muted = UI_STYLES.get_layout_classes("muted_text")
     accent = core.theme.get("accent")
@@ -237,7 +244,7 @@ def render_excel_import_card(core) -> None:
             ui.label("Earlier imports").classes("text-xs font-semibold")
             for row in df.itertuples():
                 with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                    when = row.imported_at.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M")
+                    when = imported_when(row.imported_at, core.timezone)
                     entries = int(row.entries)
                     ui.label(f"{when} · {entries} entr{'y' if entries == 1 else 'ies'} · "
                              f"{_day(row.first_day)} – {_day(row.last_day)}").classes(

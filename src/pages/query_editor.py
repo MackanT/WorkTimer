@@ -13,7 +13,6 @@ from ..core.app import AppCore
 from ..user_paths import pref_key
 from ..globals import SaveData
 from .. import helpers
-from ..ui.keyboard_handlers import setup_debug_keyboard_handlers
 from ..ui.elements import toolbar, toolbar_group, page_card, entity_card_header
 from ..ui.dynamic_widgets import WIDGET_CLASSES, DynamicDevOpsSelect
 
@@ -26,8 +25,6 @@ async def query_editor_page():
     """
 
     core = await AppCore.get_or_initialize()
-
-    setup_debug_keyboard_handlers(core)
 
     # Shortcuts to engines and logger
     QE = core.query_engine
