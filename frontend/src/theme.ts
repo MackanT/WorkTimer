@@ -47,6 +47,14 @@ export const AMBER = "#fbbf24";
  * ticked boxes, switches and selected tabs. 30 and 50–160 are Tailwind's
  * palette of that name (950 at 30, 900 at 50, … 400 at 100, … 50 at 160), 40,
  * 130 and 150 halfway between their neighbours, 10 and 20 its 950 darkened.
+ *
+ * 90 and 80 are the hover and pressed states (spec next-ui-build-6 D6): 90
+ * the primary button's hover and Fluent's pressed links, ticked boxes and
+ * brand icons, 80 the primary button's press. Each keeps 4.5 : 1 where text
+ * sits: slate-900 text on 90 and 80, and 90 on the slate. Where Tailwind's 500
+ * or 600 falls short (rose, violet, sky), the step is lifted the least way
+ * that reaches it: mixed with the ramp's 100 in hundredths, Tailwind's own
+ * colour named beside it.
  */
 export const amber: BrandVariants = {
   10: "#1a1005",
@@ -94,8 +102,8 @@ const rose: BrandVariants = {
   50: "#881337",
   60: "#9f1239",
   70: "#be123c",
-  80: "#e11d48",
-  90: "#f43f5e",
+  80: "#eb3c5f", // Tailwind's #e11d48, 37 % toward 100
+  90: "#f7556f", // Tailwind's #f43f5e, 43 % toward 100
   100: "#fb7185",
   110: "#fda4af",
   120: "#fecdd3",
@@ -113,8 +121,8 @@ const violet: BrandVariants = {
   50: "#4c1d95",
   60: "#5b21b6",
   70: "#6d28d9",
-  80: "#7c3aed",
-  90: "#8b5cf6",
+  80: "#9263f4", // Tailwind's #7c3aed, 50 % toward 100
+  90: "#9c79f8", // Tailwind's #8b5cf6, 61 % toward 100
   100: "#a78bfa",
   110: "#c4b5fd",
   120: "#ddd6fe",
@@ -132,7 +140,7 @@ const sky: BrandVariants = {
   50: "#0c4a6e",
   60: "#075985",
   70: "#0369a1",
-  80: "#0284c7",
+  80: "#0587c9", // Tailwind's #0284c7, 5 % toward 100
   90: "#0ea5e9",
   100: "#38bdf8",
   110: "#7dd3fc",
@@ -256,7 +264,8 @@ function buildTheme(brand: BrandVariants): Theme {
     colorNeutralForegroundInverted2: slate[900],
     colorNeutralBackgroundInverted: slate[100],
 
-    // Primary buttons: the accent, darker on hover and press.
+    // Primary buttons: the accent, darker on hover and press, the slate-900
+    // text on each at 4.5 : 1 or more (the ramps' 90 and 80).
     colorBrandBackground: brand[100],
     colorBrandBackgroundHover: brand[90],
     colorBrandBackgroundPressed: brand[80],

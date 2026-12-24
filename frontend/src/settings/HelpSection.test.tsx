@@ -83,6 +83,16 @@ const GUIDE = [
   "#### Further down",
 ].join("\n");
 
+/** A doc with a heading of each of Markdown's six depths. */
+const SIX_LEVELS = [
+  "# One",
+  "## Two",
+  "### Three",
+  "#### Four",
+  "##### Five",
+  "###### Six",
+].join("\n\n");
+
 interface Answers {
   owner?: boolean;
   /** /api/update's answer: a body, or an HTTP status that fails it. */
@@ -147,6 +157,13 @@ async function findHelp() {
 
 function aboutCard() {
   return screen.getByRole("region", { name: ABOUT_TITLE });
+}
+
+/** The level of Help's own heading, the one naming its section, as the page draws it. */
+function sectionHeadingLevel(): number {
+  const help = screen.getByRole("region", { name: "Help" });
+  const heading = document.getElementById(help.getAttribute("aria-labelledby") ?? "");
+  return Number(heading?.tagName.slice(1));
 }
 
 function docsCard() {
@@ -343,22 +360,39 @@ describe("the docs", () => {
 });
 
 describe("a doc", () => {
-  it("draws its headings under the cards' with GitHub's ids, repeats numbered", async () => {
+  it("draws its headings under the section's, with GitHub's ids, repeats numbered", async () => {
     mockApi();
     renderAt("/next/settings/help");
     const doc = await findDoc("Guide");
 
+    // The section's title, the page's one h2: the doc's # is one level below it.
+    expect(sectionHeadingLevel()).toBe(2);
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1);
     const headings = within(doc).getAllByRole("heading");
     expect(headings.map((h) => [h.tagName, h.id, h.textContent])).toEqual([
-      ["H4", "the-guide", "The guide"],
-      ["H5", "getting-started", "Getting started"],
-      ["H6", "your-time-zone", "Your time zone"],
-      ["H5", "trackers", "Trackers"],
-      ["H5", "trackers-1", "Trackers"],
+      ["H3", "the-guide", "The guide"],
+      ["H4", "getting-started", "Getting started"],
+      ["H5", "your-time-zone", "Your time zone"],
+      ["H4", "trackers", "Trackers"],
+      ["H4", "trackers-1", "Trackers"],
       ["H6", "further-down", "Further down"],
     ]);
-    // The section's title stays the page's one h2.
-    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1);
+  });
+
+  it("draws its deeper headings at h6 at most, each sized by its depth", async () => {
+    mockApi({ docs: { ...REAL_DOCS, info: SIX_LEVELS } });
+    renderAt("/next/settings/help");
+    const doc = await findDoc("Guide");
+
+    const headings = within(doc).getAllByRole("heading");
+    expect(headings.map((h) => [h.tagName, h.getAttribute("data-depth"), h.id])).toEqual([
+      ["H3", "1", "one"],
+      ["H4", "2", "two"],
+      ["H5", "3", "three"],
+      ["H6", "4", "four"],
+      ["H6", "5", "five"],
+      ["H6", "6", "six"],
+    ]);
   });
 
   it("draws GitHub's tables and strikethrough, the table in a box that scrolls", async () => {

@@ -28,6 +28,71 @@
         "title": "About",
         "type": "object"
       },
+      "AccountImported": {
+        "description": "An import that is done (POST /api/data/import/confirm): the upload slot\nis empty again.",
+        "properties": {
+          "before_import": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Backup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The before-import backup of what the account held, taken first; null for an import into an empty account"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account after the import"
+          },
+          "customers": {
+            "description": "Per customer, before and after, by name",
+            "items": {
+              "$ref": "#/components/schemas/ImportedCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "matched": {
+            "description": "Every customer's numbers match",
+            "title": "Matched",
+            "type": "boolean"
+          },
+          "note_files": {
+            "description": "The zip's notes written; 0 for any other file",
+            "title": "Note Files",
+            "type": "integer"
+          },
+          "settings_files": {
+            "description": "The zip's settings files written; 0 for any other file",
+            "title": "Settings Files",
+            "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The data is imported, but writing the zip's notes and settings failed: \"The data is imported, but its notes and settings failed: <error>\"; null otherwise",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "customers",
+          "matched",
+          "counts",
+          "note_files",
+          "settings_files",
+          "before_import"
+        ],
+        "title": "AccountImported",
+        "type": "object"
+      },
       "AddCustomer": {
         "description": "Add a customer (POST /api/customers): a new one is in SEK.",
         "properties": {
@@ -460,6 +525,51 @@
         "title": "ApiError",
         "type": "object"
       },
+      "Backup": {
+        "description": "One of the user's backups (GET /api/data/backups; POST answers the new\none's).",
+        "properties": {
+          "created": {
+            "description": "When the file was written, in the user's zone",
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name, as in /api/data/backups/{name}: worktimer_YYYY-MM-DD_HHMMSS.json.gz, with _before-import or _before-restore before .json.gz for one taken before a replace. The stamp is the server's clock",
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "description": "The file's size in bytes",
+            "title": "Size",
+            "type": "integer"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "enum": [
+                  "before-import",
+                  "before-restore"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup",
+            "title": "Tag"
+          }
+        },
+        "required": [
+          "name",
+          "created",
+          "tag",
+          "size"
+        ],
+        "title": "Backup",
+        "type": "object"
+      },
       "Bonus": {
         "description": "The user's bonus and its history (GET /api/bonus).",
         "properties": {
@@ -664,6 +774,73 @@
           "amounts"
         ],
         "title": "BonusPlan",
+        "type": "object"
+      },
+      "CheckPaste": {
+        "description": "A time report pasted from Excel, and how to read it (POST\n/api/data/paste/check). The server reads the text every time: nothing\nfrom an earlier check is kept or trusted.",
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "date",
+                    "customer",
+                    "project",
+                    "hours",
+                    "start",
+                    "end",
+                    "comment",
+                    "ignore"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells",
+            "title": "Columns"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row is a header; null: guessed from the paste",
+            "title": "Header"
+          },
+          "text": {
+            "description": "The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), more than 100 columns with something in them (\"More than 100 columns — paste only the time report's columns\"), a cell over csv's 131 072 characters, as an unclosed quote makes one (\"A cell is too long — check for a stray \" in the paste\"), or a lone carriage return (\"The paste can't be read — copy the cells from Excel again\")",
+            "maxLength": 5000000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "CheckPaste",
+        "type": "object"
+      },
+      "ConfirmImport": {
+        "description": "Import the waiting file (POST /api/data/import/confirm).",
+        "properties": {
+          "replace": {
+            "default": false,
+            "description": "Replace everything in this account: needed when it has data, which is saved as a before-import backup first",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "ConfirmImport",
         "type": "object"
       },
       "ConnectionResult": {
@@ -963,6 +1140,44 @@
         "title": "Customers",
         "type": "object"
       },
+      "DataCounts": {
+        "description": "An account's rows, or a file's as the account will hold them, by the\nfive the Restore and Import dialogs compare (PgDatabase.account_counts,\nimporter.export_counts).",
+        "properties": {
+          "customers": {
+            "description": "Every customer, disabled ones too",
+            "title": "Customers",
+            "type": "integer"
+          },
+          "projects": {
+            "description": "Every project, disabled ones too",
+            "title": "Projects",
+            "type": "integer"
+          },
+          "saved_queries": {
+            "description": "The user's own saved queries: the defaults and deleted ones left out",
+            "title": "Saved Queries",
+            "type": "integer"
+          },
+          "time_entries": {
+            "description": "The time entries, deleted ones left out",
+            "title": "Time Entries",
+            "type": "integer"
+          },
+          "trackers": {
+            "title": "Trackers",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "customers",
+          "projects",
+          "time_entries",
+          "trackers",
+          "saved_queries"
+        ],
+        "title": "DataCounts",
+        "type": "object"
+      },
       "DeleteEntry": {
         "description": "Delete a finished entry (POST /api/entries/{id}/delete): Manage\nentries' Delete. A running timer's entry is the stop dialog's to discard.",
         "properties": {
@@ -1137,6 +1352,60 @@
           "project_id"
         ],
         "title": "DiscardedTimer",
+        "type": "object"
+      },
+      "EarlierImport": {
+        "description": "One of the user's earlier Excel imports (GET /api/data/paste/imports).",
+        "properties": {
+          "batch": {
+            "description": "The import's id, as in /api/data/paste/imports/{batch}/undo",
+            "title": "Batch",
+            "type": "string"
+          },
+          "customers": {
+            "description": "The customers it brought time for",
+            "title": "Customers",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Its time entries still here: 0 once it is undone",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first": {
+            "description": "Its first day",
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "imported": {
+            "description": "When it was made, in the user's zone",
+            "format": "date-time",
+            "title": "Imported",
+            "type": "string"
+          },
+          "last": {
+            "description": "Its last day",
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "undone": {
+            "description": "None of its entries is left: Undo removed them",
+            "title": "Undone",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "batch",
+          "imported",
+          "entries",
+          "first",
+          "last",
+          "customers",
+          "undone"
+        ],
+        "title": "EarlierImport",
         "type": "object"
       },
       "EditEntry": {
@@ -1490,6 +1759,238 @@
         "title": "HelpDocText",
         "type": "object"
       },
+      "ImportPaste": {
+        "description": "Import the paste's ticked customers (POST /api/data/paste/import). The\npaste is read and checked again, as for a check.",
+        "properties": {
+          "columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "date",
+                    "customer",
+                    "project",
+                    "hours",
+                    "start",
+                    "end",
+                    "comment",
+                    "ignore"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells",
+            "title": "Columns"
+          },
+          "customers": {
+            "description": "The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported. At most 20 000",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20000,
+            "title": "Customers",
+            "type": "array"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first row is a header; null: guessed from the paste",
+            "title": "Header"
+          },
+          "inactive": {
+            "description": "The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state. At most 20 000",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20000,
+            "title": "Inactive",
+            "type": "array"
+          },
+          "rates": {
+            "additionalProperties": {
+              "maximum": 2147483647.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "description": "A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates. At most 20 000",
+            "maxProperties": 20000,
+            "title": "Rates",
+            "type": "object"
+          },
+          "text": {
+            "description": "The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), more than 100 columns with something in them (\"More than 100 columns — paste only the time report's columns\"), a cell over csv's 131 072 characters, as an unclosed quote makes one (\"A cell is too long — check for a stray \" in the paste\"), or a lone carriage return (\"The paste can't be read — copy the cells from Excel again\")",
+            "maxLength": 5000000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "customers"
+        ],
+        "title": "ImportPaste",
+        "type": "object"
+      },
+      "ImportPreview": {
+        "description": "The file waiting in the user's upload slot, checked (POST\n/api/data/import): nothing is written until confirm.",
+        "properties": {
+          "account_empty": {
+            "description": "The account holds nothing to replace: confirm needs no `replace` and takes no backup",
+            "title": "Account Empty",
+            "type": "boolean"
+          },
+          "expires": {
+            "description": "When the file stops waiting, in the user's zone (30 minutes after the upload): confirm then answers 410",
+            "format": "date-time",
+            "title": "Expires",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The file, as the account will hold it once imported"
+          },
+          "kind": {
+            "description": "A WorkTimer 5.x database, a zip of a 5.x install's data folder, or a WorkTimer backup (v6 export)",
+            "enum": [
+              "5.x database",
+              "5.x data folder (zip)",
+              "v6 export"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note_files": {
+            "description": "The notes (.md) a zip brings, written beside the user's own (earlier ones are kept aside); 0 for any other file",
+            "title": "Note Files",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What the import leaves out or cannot bring (tracker tokens this server cannot read, to-do tasks, entries without a project)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "now": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account now"
+          },
+          "problems": {
+            "description": "What stops the import, to fix in 5.x: confirm answers 409 while there are any",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "settings_files": {
+            "description": "The settings files a zip brings (earlier ones are kept aside); 0 for any other file",
+            "title": "Settings Files",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "file",
+          "now",
+          "note_files",
+          "settings_files",
+          "notes",
+          "problems",
+          "account_empty",
+          "expires"
+        ],
+        "title": "ImportPreview",
+        "type": "object"
+      },
+      "ImportUndone": {
+        "description": "An Excel import that is undone (POST\n/api/data/paste/imports/{batch}/undo): its entries are removed, the\ncustomers and projects it created stay.",
+        "properties": {
+          "removed": {
+            "description": "The time entries removed",
+            "title": "Removed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "ImportUndone",
+        "type": "object"
+      },
+      "ImportedCustomer": {
+        "description": "One customer's numbers before and after the import (importer.report).",
+        "properties": {
+          "cost_after": {
+            "title": "Cost After",
+            "type": "number"
+          },
+          "cost_before": {
+            "title": "Cost Before",
+            "type": "number"
+          },
+          "customer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer; null for entries without one",
+            "title": "Customer"
+          },
+          "entries_after": {
+            "description": "Its time entries in the account after the import",
+            "title": "Entries After",
+            "type": "integer"
+          },
+          "entries_before": {
+            "description": "Its time entries in the file",
+            "title": "Entries Before",
+            "type": "integer"
+          },
+          "hours_after": {
+            "title": "Hours After",
+            "type": "number"
+          },
+          "hours_before": {
+            "title": "Hours Before",
+            "type": "number"
+          },
+          "match": {
+            "description": "Entries, hours (to 0.0001 h per entry) and cost (to the öre) agree",
+            "title": "Match",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "customer",
+          "entries_before",
+          "entries_after",
+          "hours_before",
+          "hours_after",
+          "cost_before",
+          "cost_after",
+          "match"
+        ],
+        "title": "ImportedCustomer",
+        "type": "object"
+      },
       "ListedCustomer": {
         "description": "A customer as GET /api/customers lists it: also its colour, the\ndisabled ones' too (Add customer's disabled rows show it).",
         "properties": {
@@ -1651,6 +2152,333 @@
           "accent"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "PasteChecked": {
+        "description": "What importing the paste would do (POST /api/data/paste/check).\nNothing is written.",
+        "properties": {
+          "already_here": {
+            "description": "The entries already here: skipped",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "columns": {
+            "description": "What each column holds, one per column: as asked, or guessed; empty for an empty paste",
+            "items": {
+              "enum": [
+                "date",
+                "customer",
+                "project",
+                "hours",
+                "start",
+                "end",
+                "comment",
+                "ignore"
+              ],
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "customers": {
+            "description": "Each customer in the paste, in the order they first appear",
+            "items": {
+              "$ref": "#/components/schemas/PasteCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "header": {
+            "description": "The first row is a header: as asked, or guessed",
+            "title": "Header",
+            "type": "boolean"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/PastePreview"
+          },
+          "problems": {
+            "description": "The first 15 problems, in the paste's order: the import answers 409 while there are any",
+            "items": {
+              "$ref": "#/components/schemas/PasteProblem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "problems_total": {
+            "description": "How many problems there are in all",
+            "title": "Problems Total",
+            "type": "integer"
+          },
+          "to_import": {
+            "description": "The entries an import of every customer would add: those already here left out",
+            "title": "To Import",
+            "type": "integer"
+          },
+          "without_time": {
+            "description": "The rows without time (empty or 0 hours): skipped",
+            "title": "Without Time",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "header",
+          "columns",
+          "preview",
+          "problems",
+          "problems_total",
+          "customers",
+          "to_import",
+          "already_here",
+          "without_time"
+        ],
+        "title": "PasteChecked",
+        "type": "object"
+      },
+      "PasteCustomer": {
+        "description": "One customer in the paste, as the import would bring it.",
+        "properties": {
+          "active": {
+            "description": "Active after the import, as it starts: a new customer when its last day is within 90 days of today on the user's calendar (untick it with `inactive`); a customer here keeps its state, enabled or not",
+            "title": "Active",
+            "type": "boolean"
+          },
+          "already_here": {
+            "description": "Its entries already here (the same day, project, minutes and comment, as often as here): the import skips them",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Its rows with time, those already here included",
+            "title": "Entries",
+            "type": "integer"
+          },
+          "first": {
+            "description": "Its first pasted day",
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "hours": {
+            "description": "Their hours, to 2 decimals",
+            "title": "Hours",
+            "type": "number"
+          },
+          "last": {
+            "description": "Its last pasted day",
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "name": {
+            "description": "The customer: its name here when it is here (names match ignoring case and extra spaces), else as pasted. ImportPaste's `customers`, `rates` and `inactive` name it so",
+            "title": "Name",
+            "type": "string"
+          },
+          "needs_rate": {
+            "description": "A new customer: its hourly rate is asked for (ImportPaste's `rates`), from its first imported day. A customer here keeps its own rates",
+            "title": "Needs Rate",
+            "type": "boolean"
+          },
+          "projects": {
+            "description": "Its projects in the paste, in the order they first appear",
+            "items": {
+              "$ref": "#/components/schemas/PasteProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "status": {
+            "description": "new: the import creates it; here; here_disabled: here and disabled",
+            "enum": [
+              "new",
+              "here",
+              "here_disabled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "entries",
+          "hours",
+          "first",
+          "last",
+          "projects",
+          "already_here",
+          "needs_rate",
+          "active"
+        ],
+        "title": "PasteCustomer",
+        "type": "object"
+      },
+      "PasteImported": {
+        "description": "An import that is done (POST /api/data/paste/import): what NiceGUI's\ntoast says.",
+        "properties": {
+          "already_here": {
+            "description": "The ticked customers' entries already here: skipped",
+            "title": "Already Here",
+            "type": "integer"
+          },
+          "batch": {
+            "description": "The import's id, as Earlier imports list it",
+            "title": "Batch",
+            "type": "string"
+          },
+          "customers": {
+            "description": "The customers the import created, by name",
+            "items": {
+              "type": "string"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "imported": {
+            "description": "The time entries added",
+            "title": "Imported",
+            "type": "integer"
+          },
+          "without_time": {
+            "description": "The paste's rows without time: skipped",
+            "title": "Without Time",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch",
+          "imported",
+          "already_here",
+          "without_time",
+          "customers"
+        ],
+        "title": "PasteImported",
+        "type": "object"
+      },
+      "PastePreview": {
+        "description": "The paste's first rows, as read: one cell per column.",
+        "properties": {
+          "header_row": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The header row's cells; null without a header",
+            "title": "Header Row"
+          },
+          "more": {
+            "description": "How many rows the paste has after those",
+            "title": "More",
+            "type": "integer"
+          },
+          "rows": {
+            "description": "The first 5 rows under the header (from the top without one)",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "header_row",
+          "rows",
+          "more"
+        ],
+        "title": "PastePreview",
+        "type": "object"
+      },
+      "PasteProblem": {
+        "description": "Something in the paste to fix in Excel before it can be imported.",
+        "properties": {
+          "message": {
+            "description": "What is wrong, such as \"“32/13” is not a date\"",
+            "title": "Message",
+            "type": "string"
+          },
+          "row": {
+            "description": "The row in the paste, the header row counted (1-based); 0 for the whole paste, such as a field no column is chosen for",
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row",
+          "message"
+        ],
+        "title": "PasteProblem",
+        "type": "object"
+      },
+      "PasteProject": {
+        "description": "One of a pasted customer's projects.",
+        "properties": {
+          "name": {
+            "description": "As pasted; General for rows without a project",
+            "title": "Name",
+            "type": "string"
+          },
+          "new": {
+            "description": "Not here yet: the import creates it",
+            "title": "New",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "new"
+        ],
+        "title": "PasteProject",
+        "type": "object"
+      },
+      "PasteRefused": {
+        "description": "A paste import that was not run (409): another import or restore is\nrunning, the paste has problems, or nothing is left to import.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "problems": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PasteProblem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first 15 problems, when they refused it; left out otherwise",
+            "title": "Problems"
+          },
+          "problems_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many problems there are in all, with `problems`",
+            "title": "Problems Total"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "PasteRefused",
         "type": "object"
       },
       "Project": {
@@ -2534,6 +3362,97 @@
           "hours"
         ],
         "title": "ReportWorkItem",
+        "type": "object"
+      },
+      "RestorePreview": {
+        "description": "What restoring a backup would do (GET /api/data/backups/{name}/restore):\nthe account now beside the backup. Nothing is written.",
+        "properties": {
+          "backup": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The backup, as the account will hold it"
+          },
+          "notes": {
+            "description": "What the restore leaves out or cannot bring back (tracker tokens this server cannot read, an older backup's tasks)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "now": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account now"
+          },
+          "problems": {
+            "description": "What stops the restore: POST answers 409 while there are any",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "running": {
+            "description": "The backup's timers with no end: each runs again from its start",
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "now",
+          "backup",
+          "running",
+          "notes",
+          "problems"
+        ],
+        "title": "RestorePreview",
+        "type": "object"
+      },
+      "RestoreRefused": {
+        "description": "A restore or import that was not run (409): another one is running,\nthe backup cannot be read, or it has problems.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "problems": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The backup's problems, when they refused it; left out otherwise",
+            "title": "Problems"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "RestoreRefused",
+        "type": "object"
+      },
+      "Restored": {
+        "description": "A restore that is done (POST /api/data/backups/{name}/restore).",
+        "properties": {
+          "before_restore": {
+            "$ref": "#/components/schemas/Backup",
+            "description": "The before-restore backup of what the account held, taken first"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/DataCounts",
+            "description": "The account after the restore"
+          }
+        },
+        "required": [
+          "counts",
+          "before_restore"
+        ],
+        "title": "Restored",
         "type": "object"
       },
       "RunningTimer": {
@@ -4901,6 +5820,734 @@
         "summary": "Customer Usage",
         "tags": [
           "order"
+        ]
+      }
+    },
+    "/api/data/backups": {
+      "get": {
+        "description": "The user's backups, newest first, at most KEEP (10).",
+        "operationId": "list_backups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Backup"
+                  },
+                  "title": "Response List Backups",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "List Backups",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Back up now: export the user's data into their backups folder, keep the\nnewest KEEP, and answer the new backup's entry.",
+        "operationId": "back_up_now",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backup"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The backup could not be written: \"Backup failed: <error>\""
+          }
+        },
+        "summary": "Back Up Now",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/backups/{name}": {
+      "get": {
+        "description": "One of the user's listed backups, as a download.",
+        "operationId": "download_backup",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The backup's file, named in Content-Disposition"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Backup",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/backups/{name}/restore": {
+      "get": {
+        "description": "What restoring the backup would do: the account now beside the backup,\nits running timers, notes and problems. Nothing is written.",
+        "operationId": "restore_preview",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The backup cannot be read: \"This backup can't be read: <error>\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Preview",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Restore the backup: a before-restore backup of the account first, then\nthe backup replaces the account's data and the tracker engine restarts.\nNotes, settings files and the time zone stay as they are.",
+        "operationId": "restore_backup",
+        "parameters": [
+          {
+            "description": "The backup's name, as the list gives it",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The backup's name, as the list gives it",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Restored"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's listed backups: \"No such backup\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the backup cannot be read (\"This backup can't be read: <error>\"), or it has problems (\"This backup can't be restored: <problems>\", with `problems`)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The before-restore backup could not be written (\"Backup failed: <error>\") and nothing was restored, or the restore failed (\"Restore failed: <error>\") and the account is as it was"
+          }
+        },
+        "summary": "Restore Backup",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/import": {
+      "delete": {
+        "description": "Cancel: the waiting file, if any, is deleted.",
+        "operationId": "cancel_import",
+        "responses": {
+          "204": {
+            "description": "The slot is empty: a waiting file is deleted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Cancel Import",
+        "tags": [
+          "data"
+        ]
+      },
+      "post": {
+        "description": "Choose a file to import: it waits in the user's upload slot, in place\nof any earlier one, and is checked. Nothing is imported until confirm.",
+        "operationId": "upload_import",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "description": "The file: a WorkTimer backup (.json.gz), a 5.x database (.db) or a zip of a 5.x install's data folder; at most 95 MB",
+                    "format": "binary",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one file as multipart/form-data: \"Send one file as multipart/form-data, in the field file\""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file cannot be read and is not kept: \"This file can't be read: <error>\""
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file is over 95 MB and is not kept: \"The file is over 95 MB — leave out data\\backups\""
+          }
+        },
+        "summary": "Upload Import",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/import/confirm": {
+      "post": {
+        "description": "Import the waiting file: into an account with data only with\n`replace`, after a before-import backup of it; then a zip's notes and\nsettings files, and the tracker engine restarts. The slot is emptied.",
+        "operationId": "confirm_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountImported"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No file is waiting: none was chosen, or it was imported or cancelled (\"No file is waiting: choose one first\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the account has data and `replace` is not true (\"This account already has data — import into an empty account, or choose to replace everything\"), the file cannot be read (\"This file can't be read: <error>\") or it has problems (\"This file can't be imported: <problems>\", with `problems`)"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The file waited 30 minutes and is gone: \"The file has expired: choose it again.\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The before-import backup could not be written (\"Backup failed: <error>\") and nothing was imported, or the import failed (\"Import failed: <error>\") and the account is as it was; the file still waits"
+          }
+        },
+        "summary": "Confirm Import",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/check": {
+      "post": {
+        "description": "What importing the paste would do: its header and columns (guessed\nwhere null), its first rows, its problems and its customers. Nothing is\nwritten.",
+        "operationId": "check_paste",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckPaste"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteChecked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), more than 100 columns with something in them (\"More than 100 columns — paste only the time report's columns\"), a cell over csv's 131 072 characters, as an unclosed quote makes one (\"A cell is too long — check for a stray \" in the paste\"), a paste csv cannot read otherwise, such as one with a lone carriage return (\"The paste can't be read — copy the cells from Excel again\"), or columns that are not one per column of the paste (\"Choose one field per column: the paste has <n> columns\"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns (\"Choose each field for one column only: <fields>\"), or, for the import, more than 20 000 customers, rates or inactive names"
+          }
+        },
+        "summary": "Check Paste",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/import": {
+      "post": {
+        "description": "Import the ticked customers' entries of the paste, read and checked\nagain: new customers and projects are created, entries already here\nskipped.",
+        "operationId": "import_paste",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPaste"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteImported"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasteRefused"
+                }
+              }
+            },
+            "description": "Nothing was written: another import or restore of the user's is running (\"An import or restore is already running\"), the paste has problems (\"The paste can't be imported: fix its rows in Excel, then copy and paste again\", with `problems`), or the ticked customers have no time that is not here yet (\"Nothing to import: tick a customer with time that is not here yet\")"
+          },
+          "422": {
+            "description": "The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows (\"More than 20 000 rows — import them in parts\"), more than 100 columns with something in them (\"More than 100 columns — paste only the time report's columns\"), a cell over csv's 131 072 characters, as an unclosed quote makes one (\"A cell is too long — check for a stray \" in the paste\"), a paste csv cannot read otherwise, such as one with a lone carriage return (\"The paste can't be read — copy the cells from Excel again\"), or columns that are not one per column of the paste (\"Choose one field per column: the paste has <n> columns\"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns (\"Choose each field for one column only: <fields>\"), or, for the import, more than 20 000 customers, rates or inactive names"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The import failed and nothing was written: \"Import failed: <error>\""
+          }
+        },
+        "summary": "Import Paste",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/imports": {
+      "get": {
+        "description": "The user's earlier Excel imports, newest first.",
+        "operationId": "earlier_imports",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EarlierImport"
+                  },
+                  "title": "Response Earlier Imports",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Earlier Imports",
+        "tags": [
+          "data"
+        ]
+      }
+    },
+    "/api/data/paste/imports/{batch}/undo": {
+      "post": {
+        "description": "Undo an earlier import: its time entries are removed; the customers\nand projects it created stay.",
+        "operationId": "undo_paste_import",
+        "parameters": [
+          {
+            "description": "The import's id, as the list gives it",
+            "in": "path",
+            "name": "batch",
+            "required": true,
+            "schema": {
+              "description": "The import's id, as the list gives it",
+              "title": "Batch",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportUndone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not one of the user's earlier imports: \"No such import\""
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was removed: another import or restore of the user's is running (\"An import or restore is already running\"), or the import is undone already (\"This import is already undone\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Undo failed and nothing was removed: \"Undo failed: <error>\""
+          }
+        },
+        "summary": "Undo Paste Import",
+        "tags": [
+          "data"
         ]
       }
     },

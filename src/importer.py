@@ -9,6 +9,9 @@ and a v6 export (the app's own backup, .json.gz). Two steps, then a report:
    (data v6 would refuse) stop here, with what to fix. To-do tasks (5.x, or
    an export from before 6.4.0) are skipped, with a note saying how many.
 2. ``load`` — one transaction, into an empty account unless ``replace``.
+   Both apps' Import go through ``load_with_backup`` (spec next-ui-build-6
+   D3), which saves what an account with data holds as a before-import
+   backup first.
 3. The report: entries, hours and cost per customer, before and after, side
    by side — the numbers must match, to the öre.
 
@@ -27,6 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pandas as pd
 
@@ -36,6 +40,23 @@ from .pg_database import PgDatabase
 
 GZIP_HEADER = b"\x1f\x8b"
 MAX_EXPORT_BYTES = 200 * 1024 * 1024  # a v6 export, unpacked
+# The file both apps' Import take: under Cloudflare's 100 MB request limit.
+UPLOAD_MAX_BYTES = 95 * 1024 * 1024
+TOO_LARGE = "The file is over 95 MB — leave out data\\backups"
+# PgDatabase.import_export refuses an account with data in these words too:
+# load_with_backup tells that refusal by them.
+HAS_DATA = ("This account already has data — import into an empty account, or choose to "
+            "replace everything")
+
+
+class NeedsReplace(ValueError):
+    """An import into an account with data that was not asked to replace it
+    (load_with_backup): nothing was written."""
+
+
+class BackupFailed(RuntimeError):
+    """The before-import backup could not be written (load_with_backup):
+    nothing was imported."""
 
 
 @dataclass
@@ -57,6 +78,42 @@ class Prepared:
         if self.setting_files:
             counts["settings_files"] = len(self.setting_files)
         return counts
+
+    @property
+    def account_counts(self) -> dict[str, int]:
+        """The file's rows as the account will count them once it is loaded
+        (export_counts): what a restore or an import shows beside
+        PgDatabase.account_counts."""
+        return export_counts(self.export)
+
+    @property
+    def running(self) -> int:
+        """The file's timers with no end (deleted entries left out): once it
+        is loaded, each runs again from its start."""
+        return sum(1 for e in self.export.get("tables", {}).get("time_entries") or []
+                   if e.get("ended_at") is None and not e.get("deleted_at"))
+
+
+def export_counts(export: dict) -> dict[str, int]:
+    """Export-shaped data's rows by PgDatabase.ACCOUNT_COUNTED, counted as
+    PgDatabase.account_counts counts an account (spec next-ui-build-6 D2):
+    every customer, project and tracker, the time entries not deleted, and
+    the saved queries that are neither defaults (an import keeps the
+    server's own) nor deleted."""
+    tables = export.get("tables", {})
+
+    def rows(table: str) -> list:
+        return tables.get(table) or []
+
+    counts = {
+        "customers": len(rows("customers")),
+        "projects": len(rows("projects")),
+        "time_entries": sum(1 for e in rows("time_entries") if not e.get("deleted_at")),
+        "trackers": len(rows("trackers")),
+        "saved_queries": sum(1 for q in rows("saved_queries")
+                             if not q.get("is_default") and not q.get("deleted_at")),
+    }
+    return {table: counts[table] for table in PgDatabase.ACCOUNT_COUNTED}
 
 
 def _export_totals(export: dict) -> pd.DataFrame:
@@ -175,12 +232,56 @@ def compare_reports(v5_path, db: PgDatabase, today: date | None = None) -> pd.Da
     return pd.DataFrame(rows)
 
 
-def load(prepared: Prepared, db: PgDatabase, replace: bool = False) -> pd.DataFrame:
-    """Import a prepared file (refused while it has problems); the report."""
+def _refuse_problems(prepared: Prepared) -> None:
     if prepared.problems:
         raise ValueError("Fix these first:\n" + "\n".join(f"- {p}" for p in prepared.problems))
+
+
+def load(prepared: Prepared, db: PgDatabase, replace: bool = False) -> pd.DataFrame:
+    """Import a prepared file (refused while it has problems); the report."""
+    _refuse_problems(prepared)
     db.import_export(prepared.export, replace=replace)
     return report(prepared.before, db.import_totals())
+
+
+@dataclass
+class Loaded:
+    """An import that is done (load_with_backup)."""
+
+    result: pd.DataFrame  # report(): per customer, before and after
+    backup: Path | None   # the before-import backup; None into an empty account
+
+
+def load_with_backup(prepared: Prepared, db: PgDatabase, db_file: str,
+                     replace: bool = False) -> Loaded:
+    """Import a prepared file as both apps' Import do (spec next-ui-build-6
+    D3): refused while it has problems (ValueError); into an empty account as
+    it is; into one with data only with `replace` (NeedsReplace otherwise),
+    after a before-import backup of what it holds in the user's backups
+    folder (services/backups.py; it counts in the KEEP). An empty account
+    takes none: there is nothing to save, so it is loaded without replace,
+    whatever `replace` says. The data layer then checks again inside the
+    import's own transaction, and data written since the check here is
+    NeedsReplace too, never deleted unsaved. A backup that cannot be written
+    is BackupFailed, and nothing is imported. `db_file` is the settings'
+    db_path, which names the data folder. Blocking."""
+    from .services import backups  # the package imports the app: not for the command line
+
+    _refuse_problems(prepared)
+    if db.account_is_empty():
+        try:
+            return Loaded(load(prepared, db, replace=False), None)
+        except ValueError as e:  # import_export's own check: data arrived meanwhile
+            if str(e) == HAS_DATA:
+                raise NeedsReplace(HAS_DATA) from e
+            raise
+    if not replace:
+        raise NeedsReplace(HAS_DATA)
+    try:
+        backup = backups.create_backup(db, db_file, "before-import")
+    except Exception as e:
+        raise BackupFailed(f"Backup failed: {str(e) or type(e).__name__}") from e
+    return Loaded(load(prepared, db, replace=True), backup)
 
 
 def main(argv=None) -> int:

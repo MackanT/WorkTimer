@@ -1,7 +1,8 @@
 /**
  * Settings › Help at /next/settings/help (spec next-ui-build-5 D9, D14; ticket
  * 09): About's version, the owner's update status and the GitHub links in a
- * new tab; each of the five docs opens at its address; a Guide anchor
+ * new tab; each of the five docs opens at its address, its # an h3 under the
+ * section's h2 (spec next-ui-build-6 D6); a Guide anchor
  * scrolls to its heading, as an address with a hash does; the Guide's Excel
  * import link lands on that doc, and its Settings › Data link on the Data
  * section; react-markdown loads with Help alone; and at a phone's width
@@ -126,6 +127,10 @@ test("each doc opens at its address, under its tab", async ({ page, request }) =
     await expect(doc(page, label).getByRole("heading").first()).toHaveText(
       firstHeading(markdown),
     );
+    // Its # is one level below the section's h2: each doc's one h3 (D6).
+    await expect(doc(page, label).getByRole("heading", { level: 3 })).toHaveText([
+      firstHeading(markdown),
+    ]);
   }
 
   // An address of its own opens the doc at once.

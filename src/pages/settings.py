@@ -26,6 +26,7 @@ from ..core.app import AppCore
 from ..ui.elements import toolbar, toolbar_group
 from ..helpers import UI_STYLES
 from ..pg_connection import LOCAL_USER
+from ..services import replacing
 from ..services.backups import KEEP, backups_dir, create_backup, list_backups
 from ..user_paths import pref_key
 from .excel_import import render_excel_import_card
@@ -304,16 +305,46 @@ def _render_tracker_defaults_card(core) -> None:
             )
 
 
-IMPORT_MAX_BYTES = 95 * 1024 * 1024  # under Cloudflare's 100 MB request limit
+async def import_account(core, prepared, replace: bool):
+    """Import's writes, holding the user's one import or restore at a time
+    until they end (services/replacing.py), as /api/data's import does:
+    importer.load_with_backup, then a zip's notes and settings files
+    (import_bundle.place_files, None when it has none), as (loaded, placed).
+    None, with nothing run and REPLACE_RUNNING shown as a warning, while
+    another import or restore of the user's runs, in either app."""
+    from .. import import_bundle, importer
+    from .notepad import get_notes_dir
+
+    async def work():
+        loaded = await asyncio.to_thread(
+            importer.load_with_backup, prepared, core.query_engine.db,
+            core.query_engine.file_name, replace)
+        placed = None
+        if prepared.note_files or prepared.setting_files:
+            # A zip's notes and settings, into this user's own folders.
+            placed = await asyncio.to_thread(
+                import_bundle.place_files, prepared.note_files, prepared.setting_files,
+                lambda: get_notes_dir(core.user_key), core.config_loader)
+        return loaded, placed
+
+    try:
+        return await replacing.guarded(core.user_key, work)
+    except replacing.Running:
+        ui.notify(replacing.REPLACE_RUNNING, type="warning")
+        return None
 
 
 def _render_import_card(core) -> None:
     """Import a WorkTimer 5.x database or a v6 export (v6 Phase 4). Checked
     first — nothing is written until Import — then loaded in one transaction,
-    with the numbers before and after, side by side."""
+    with the numbers before and after, side by side. Replace everything in
+    this account saves what it holds as a before-import backup first, as the
+    new app's import does (importer.load_with_backup; spec next-ui-build-6
+    D3)."""
     db = core.query_engine.db
     from .. import import_bundle, importer
-    from .notepad import get_notes_dir
+
+    max_bytes = importer.UPLOAD_MAX_BYTES
 
     muted = UI_STYLES.get_layout_classes("muted_text")
     state = {"prepared": None}
@@ -363,12 +394,11 @@ def _render_import_card(core) -> None:
             import os
             import tempfile
 
-            data = e.content.read(IMPORT_MAX_BYTES + 1)
-            if len(data) > IMPORT_MAX_BYTES:
+            data = e.content.read(max_bytes + 1)
+            if len(data) > max_bytes:
                 summary.clear()
                 with summary:
-                    ui.label("✖ The file is over 95 MB — leave out data\\backups").classes(
-                        "text-xs text-negative")
+                    ui.label(f"✖ {importer.TOO_LARGE}").classes("text-xs text-negative")
                 return
             fd, path = tempfile.mkstemp(suffix=Path(e.name).suffix or ".bin")
             try:
@@ -396,32 +426,34 @@ def _render_import_card(core) -> None:
             if prepared is None:
                 return
             import_button.props(add="disable")
-            try:
-                result = await asyncio.to_thread(importer.load, prepared, db, replace.value)
+            try:  # replacing data: a before-import backup of it first
+                done = await import_account(core, prepared, replace.value)
             except Exception as ex:
                 core.logger.error(f"Import failed: {ex}")
                 ui.notify(f"Import failed: {ex}", type="negative", multi_line=True)
                 _update_button(state.get("empty", True))
                 return
+            if done is None:  # another import or restore of the user's runs: nothing ran
+                _update_button(state.get("empty", True))
+                return
+            loaded, files = done
+            result = loaded.result
+            if loaded.backup is not None:
+                core.logger.info(f"Before the import, the account was saved as {loaded.backup.name}")
             placed = []
-            try:  # a zip's notes and settings, into this user's own folders
-                if prepared.note_files:
-                    moved = await asyncio.to_thread(
-                        import_bundle.place_notes, prepared.note_files, get_notes_dir(core.user_key))
-                    placed.append(f"{prepared.counts.get('notes', 0)} notes"
-                                  + (f" (earlier ones kept in {moved.name})" if moved else ""))
-                if prepared.setting_files:
-                    names = await asyncio.to_thread(
-                        import_bundle.place_settings, prepared.setting_files,
-                        core.config_loader.user_folder)
-                    for name in names:
-                        if name != "tracker_defaults.yml":  # read from disk when used
-                            core.config_loader.reload_config(name)
-                    placed.append(f"{len(names)} settings files (reload the page to see them)")
-            except Exception as ex:
-                core.logger.error(f"Placing the zip's notes and settings failed: {ex}")
-                ui.notify(f"The data is imported, but its notes and settings failed: {ex}",
-                          type="warning", multi_line=True)
+            if files is not None:
+                if files.notes is not None:
+                    placed.append(f"{files.notes} notes"
+                                  + (f" (earlier ones kept in {files.notes_moved.name})"
+                                     if files.notes_moved else ""))
+                if files.settings is not None:
+                    placed.append(f"{len(files.settings)} settings files "
+                                  "(reload the page to see them)")
+                if files.error is not None:
+                    core.logger.error(
+                        f"Placing the zip's notes and settings failed: {files.error}")
+                    ui.notify(f"{import_bundle.PLACING_FAILED}: {files.error}",
+                              type="warning", multi_line=True)
             state["prepared"] = None
             replace.set_visibility(False)
             result_box.clear()
@@ -440,7 +472,7 @@ def _render_import_card(core) -> None:
             core.force_tracker_reinit()
 
         import_button.on_click(_do_import)
-        ui.upload(on_upload=_on_upload, auto_upload=True, max_file_size=IMPORT_MAX_BYTES,
+        ui.upload(on_upload=_on_upload, auto_upload=True, max_file_size=max_bytes,
                   label="Choose a file").props('accept=".db,.gz,.zip" flat bordered').classes("w-full")
 
 
@@ -565,7 +597,10 @@ async def _render_about_card(core) -> None:
 
     The update status is user 1's only, like the nav badge (spec D3, D41):
     hosted, the owner, whose deploy it is; single-user, the only user. Anyone
-    else sees the version, and the update check never runs for them."""
+    else sees the version, and the update check never runs for them. A check
+    that could not tell (`checked: False`: GitHub unreachable, its answer
+    unreadable) says "Update check unavailable", never "Up to date"
+    (next-ui-build-6 D6)."""
     from ..services.update_checker import (
         _current_version,
         check_for_update,
@@ -582,7 +617,7 @@ async def _render_about_card(core) -> None:
             if result.get("available"):
                 status = (f"v{result['latest']} available — update with git pull",
                           "upgrade", "text-amber-400")
-            else:
+            elif result.get("checked"):
                 status = ("Up to date", "check_circle", "text-green-500")
         except Exception:
             pass

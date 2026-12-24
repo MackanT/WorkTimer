@@ -16,6 +16,8 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    # A stuck runner otherwise holds the PR's checks for 6 hours, GitHub's default.
+    timeout-minutes: 15
     services:
       # The tests' default admin URL (tests/conftest.py):
       # postgresql://postgres:worktimer-dev@127.0.0.1:5432/postgres
@@ -43,6 +45,8 @@ jobs:
   # Vite config, e2e/ and the Playwright config), Vitest and the build.
   frontend:
     runs-on: ubuntu-latest
+    # A stuck runner otherwise holds the PR's checks for 6 hours, GitHub's default.
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -67,6 +71,8 @@ jobs:
   # screenshots of the failed tests, as an artifact.
   e2e:
     runs-on: ubuntu-latest
+    # A stuck runner otherwise holds the PR's checks for 6 hours, GitHub's default.
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18

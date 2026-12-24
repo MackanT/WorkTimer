@@ -3,6 +3,7 @@ import {
   docLink,
   githubSlug,
   hashId,
+  headingLevel,
   remarkHeadingIds,
   Slugger,
   type MarkdownNode,
@@ -108,6 +109,27 @@ describe("remarkHeadingIds", () => {
     remarkHeadingIds()({ type: "root", children: [node] });
 
     expect(node.data?.hProperties).toEqual({ className: "kept", id: "log" });
+  });
+});
+
+describe("headingLevel", () => {
+  it("puts a doc's # one level below the heading it sits under, and each deeper one more", () => {
+    // Under Settings' section heading, an h2.
+    expect([1, 2, 3].map((depth) => headingLevel(depth, 2))).toEqual([3, 4, 5]);
+    // Under another level, the same steps.
+    expect([1, 2, 3].map((depth) => headingLevel(depth, 1))).toEqual([2, 3, 4]);
+  });
+
+  it("is h6 at most", () => {
+    expect([1, 2, 3, 4, 5, 6].map((depth) => headingLevel(depth, 2))).toEqual([3, 4, 5, 6, 6, 6]);
+    expect(headingLevel(1, 5)).toBe(6);
+    expect(headingLevel(1, 6)).toBe(6);
+  });
+
+  it("reads a depth outside Markdown's 1 to 6 as the nearest", () => {
+    expect(headingLevel(0, 2)).toBe(3);
+    expect(headingLevel(Number.NaN, 2)).toBe(3);
+    expect(headingLevel(7, 0)).toBe(6);
   });
 });
 

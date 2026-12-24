@@ -6,10 +6,11 @@
  * Settings: spec next-ui-build-5, D10); the Time Tracker, Reports and
  * Settings entries stay in the new app (spec next-ui-build-4, D10; build 5,
  * D10) while every other entry loads its NiceGUI page; and at a phone's width
- * (390 px) a top bar with the running timers, the menu as a drawer with the
- * same entries, and the cards in one column.
+ * (390 px) a top bar with the app's mark (the rail's, spec next-ui-build-6 D6)
+ * and the running timers, nothing in it overflowing on any page, the menu as a
+ * drawer with the same entries, and the cards in one column.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { discardRunningTimers, noUpdateBadge, projectId, startTimer } from "./global-setup";
 
 /** The rail's NiceGUI entries and the pages they load (config_ui.yml's navigation). */
@@ -40,6 +41,23 @@ test.beforeEach(async ({ page, request }) => {
 function rail(page: Page) {
   return page.getByRole("navigation", { name: "Main" });
 }
+
+/** The app's mark (Rail.tsx's AppMark) inside `container`: decorative, so found by its attribute. */
+function appMark(container: Locator) {
+  return container.locator("[data-app-mark]");
+}
+
+/** Every /next page's top bar at 390 px: the shell's pages and Settings' sections. */
+const PHONE_PAGES = [
+  "/next/time",
+  "/next/reports",
+  "/next/settings",
+  "/next/settings/general",
+  "/next/settings/trackers",
+  "/next/settings/data",
+  "/next/settings/log",
+  "/next/settings/help",
+];
 
 test("the owner's update badge opens what's new, a dialog by its role and name", async ({
   page,
@@ -72,6 +90,7 @@ test("the rail collapses to icons, and the browser remembers it", async ({ page 
   await page.goto("/next/time");
   const nav = rail(page);
   await expect(nav.getByText("Time Tracker", { exact: true })).toBeVisible();
+  await expect(appMark(nav)).toBeVisible(); // the mark the phone's top bar shares
 
   await nav.getByRole("button", { name: "Collapse menu" }).click();
   await expect(nav.getByRole("button", { name: "Expand menu" })).toBeVisible();
@@ -131,6 +150,8 @@ test.describe("at a phone's width", () => {
 
     const bar = page.getByRole("banner");
     await expect(bar.getByText("WorkTimer")).toBeVisible();
+    await expect(appMark(bar)).toBeVisible();
+    await expect(appMark(bar)).toHaveAttribute("aria-hidden", "true");
     await expect(rail(page)).toHaveCount(0);
     const timers = bar.getByRole("button", { name: "1 running timer" });
     await timers.click();
@@ -165,5 +186,49 @@ test.describe("at a phone's width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
+  });
+
+  test("every page's top bar: the menu, the mark, the name and the timers in a row, none cut off", async ({
+    page,
+    request,
+  }) => {
+    await startTimer(request, await projectId(request, "Tallbacka Bygg", "Website"));
+    await startTimer(request, await projectId(request, "Tallbacka Bygg", "Intranet"));
+
+    for (const path of PHONE_PAGES) {
+      await page.goto(path);
+      const bar = page.getByRole("banner");
+      const timers = bar.getByRole("button", { name: "2 running timers" });
+      await expect(timers, path).toBeVisible();
+      await expect(appMark(bar), path).toBeVisible();
+
+      // Left to right, as the mockup has them, none over the one before it.
+      const parts = [
+        bar.getByRole("button", { name: "Open menu" }),
+        appMark(bar),
+        bar.getByText("WorkTimer", { exact: true }),
+        timers,
+      ];
+      const boxes = await Promise.all(parts.map((part) => part.boundingBox()));
+      let right = 0;
+      for (const box of boxes) {
+        expect(box, path).not.toBeNull();
+        expect(box!.x, path).toBeGreaterThanOrEqual(right);
+        right = box!.x + box!.width;
+      }
+      // Nothing in the bar (the timers' count included) reaches past it, and
+      // the bar neither scrolls sideways nor reaches past the screen.
+      const size = await bar.evaluate((element) => ({
+        scroll: element.scrollWidth,
+        client: element.clientWidth,
+        right: element.getBoundingClientRect().right,
+        inside: Math.max(
+          ...[...element.querySelectorAll("*")].map((child) => child.getBoundingClientRect().right),
+        ),
+      }));
+      expect(size.scroll, path).toBeLessThanOrEqual(size.client);
+      expect(size.right, path).toBeLessThanOrEqual(390);
+      expect(size.inside, path).toBeLessThanOrEqual(size.right);
+    }
   });
 });

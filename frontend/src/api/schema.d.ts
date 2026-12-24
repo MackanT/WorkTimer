@@ -256,6 +256,210 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Backups
+         * @description The user's backups, newest first, at most KEEP (10).
+         */
+        get: operations["list_backups"];
+        put?: never;
+        /**
+         * Back Up Now
+         * @description Back up now: export the user's data into their backups folder, keep the
+         *     newest KEEP, and answer the new backup's entry.
+         */
+        post: operations["back_up_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/backups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Backup
+         * @description One of the user's listed backups, as a download.
+         */
+        get: operations["download_backup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/backups/{name}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Restore Preview
+         * @description What restoring the backup would do: the account now beside the backup,
+         *     its running timers, notes and problems. Nothing is written.
+         */
+        get: operations["restore_preview"];
+        put?: never;
+        /**
+         * Restore Backup
+         * @description Restore the backup: a before-restore backup of the account first, then
+         *     the backup replaces the account's data and the tracker engine restarts.
+         *     Notes, settings files and the time zone stay as they are.
+         */
+        post: operations["restore_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Import
+         * @description Choose a file to import: it waits in the user's upload slot, in place
+         *     of any earlier one, and is checked. Nothing is imported until confirm.
+         */
+        post: operations["upload_import"];
+        /**
+         * Cancel Import
+         * @description Cancel: the waiting file, if any, is deleted.
+         */
+        delete: operations["cancel_import"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/import/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Import
+         * @description Import the waiting file: into an account with data only with
+         *     `replace`, after a before-import backup of it; then a zip's notes and
+         *     settings files, and the tracker engine restarts. The slot is emptied.
+         */
+        post: operations["confirm_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Paste
+         * @description What importing the paste would do: its header and columns (guessed
+         *     where null), its first rows, its problems and its customers. Nothing is
+         *     written.
+         */
+        post: operations["check_paste"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Paste
+         * @description Import the ticked customers' entries of the paste, read and checked
+         *     again: new customers and projects are created, entries already here
+         *     skipped.
+         */
+        post: operations["import_paste"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Earlier Imports
+         * @description The user's earlier Excel imports, newest first.
+         */
+        get: operations["earlier_imports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/data/paste/imports/{batch}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Paste Import
+         * @description Undo an earlier import: its time entries are removed; the customers
+         *     and projects it created stay.
+         */
+        post: operations["undo_paste_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/entries": {
         parameters: {
             query?: never;
@@ -1139,6 +1343,42 @@ export interface components {
             version: string;
         };
         /**
+         * AccountImported
+         * @description An import that is done (POST /api/data/import/confirm): the upload slot
+         *     is empty again.
+         */
+        AccountImported: {
+            /** @description The before-import backup of what the account held, taken first; null for an import into an empty account */
+            before_import: components["schemas"]["Backup"] | null;
+            /** @description The account after the import */
+            counts: components["schemas"]["DataCounts"];
+            /**
+             * Customers
+             * @description Per customer, before and after, by name
+             */
+            customers: components["schemas"]["ImportedCustomer"][];
+            /**
+             * Matched
+             * @description Every customer's numbers match
+             */
+            matched: boolean;
+            /**
+             * Note Files
+             * @description The zip's notes written; 0 for any other file
+             */
+            note_files: number;
+            /**
+             * Settings Files
+             * @description The zip's settings files written; 0 for any other file
+             */
+            settings_files: number;
+            /**
+             * Warning
+             * @description The data is imported, but writing the zip's notes and settings failed: "The data is imported, but its notes and settings failed: <error>"; null otherwise
+             */
+            warning?: string | null;
+        };
+        /**
          * AddCustomer
          * @description Add a customer (POST /api/customers): a new one is in SEK.
          */
@@ -1374,6 +1614,34 @@ export interface components {
             detail: string;
         };
         /**
+         * Backup
+         * @description One of the user's backups (GET /api/data/backups; POST answers the new
+         *     one's).
+         */
+        Backup: {
+            /**
+             * Created
+             * Format: date-time
+             * @description When the file was written, in the user's zone
+             */
+            created: string;
+            /**
+             * Name
+             * @description The file's name, as in /api/data/backups/{name}: worktimer_YYYY-MM-DD_HHMMSS.json.gz, with _before-import or _before-restore before .json.gz for one taken before a replace. The stamp is the server's clock
+             */
+            name: string;
+            /**
+             * Size
+             * @description The file's size in bytes
+             */
+            size: number;
+            /**
+             * Tag
+             * @description before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup
+             */
+            tag: ("before-import" | "before-restore") | null;
+        };
+        /**
          * Bonus
          * @description The user's bonus and its history (GET /api/bonus).
          */
@@ -1501,6 +1769,41 @@ export interface components {
              * @description Its first day
              */
             valid_from: string;
+        };
+        /**
+         * CheckPaste
+         * @description A time report pasted from Excel, and how to read it (POST
+         *     /api/data/paste/check). The server reads the text every time: nothing
+         *     from an earlier check is kept or trusted.
+         */
+        CheckPaste: {
+            /**
+             * Columns
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells
+             */
+            columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
+            /**
+             * Header
+             * @description The first row is a header; null: guessed from the paste
+             */
+            header?: boolean | null;
+            /**
+             * Text
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), or a lone carriage return ("The paste can't be read — copy the cells from Excel again")
+             */
+            text: string;
+        };
+        /**
+         * ConfirmImport
+         * @description Import the waiting file (POST /api/data/import/confirm).
+         */
+        ConfirmImport: {
+            /**
+             * Replace
+             * @description Replace everything in this account: needed when it has data, which is saved as a before-import backup first
+             * @default false
+             */
+            replace: boolean;
         };
         /**
          * ConnectionResult
@@ -1677,6 +1980,36 @@ export interface components {
             customers: components["schemas"]["ListedCustomer"][];
         };
         /**
+         * DataCounts
+         * @description An account's rows, or a file's as the account will hold them, by the
+         *     five the Restore and Import dialogs compare (PgDatabase.account_counts,
+         *     importer.export_counts).
+         */
+        DataCounts: {
+            /**
+             * Customers
+             * @description Every customer, disabled ones too
+             */
+            customers: number;
+            /**
+             * Projects
+             * @description Every project, disabled ones too
+             */
+            projects: number;
+            /**
+             * Saved Queries
+             * @description The user's own saved queries: the defaults and deleted ones left out
+             */
+            saved_queries: number;
+            /**
+             * Time Entries
+             * @description The time entries, deleted ones left out
+             */
+            time_entries: number;
+            /** Trackers */
+            trackers: number;
+        };
+        /**
          * DeleteEntry
          * @description Delete a finished entry (POST /api/entries/{id}/delete): Manage
          *     entries' Delete. A running timer's entry is the stop dialog's to discard.
@@ -1785,6 +2118,50 @@ export interface components {
             id: number;
             /** Project Id */
             project_id: number;
+        };
+        /**
+         * EarlierImport
+         * @description One of the user's earlier Excel imports (GET /api/data/paste/imports).
+         */
+        EarlierImport: {
+            /**
+             * Batch
+             * @description The import's id, as in /api/data/paste/imports/{batch}/undo
+             */
+            batch: string;
+            /**
+             * Customers
+             * @description The customers it brought time for
+             */
+            customers: number;
+            /**
+             * Entries
+             * @description Its time entries still here: 0 once it is undone
+             */
+            entries: number;
+            /**
+             * First
+             * Format: date
+             * @description Its first day
+             */
+            first: string;
+            /**
+             * Imported
+             * Format: date-time
+             * @description When it was made, in the user's zone
+             */
+            imported: string;
+            /**
+             * Last
+             * Format: date
+             * @description Its last day
+             */
+            last: string;
+            /**
+             * Undone
+             * @description None of its entries is left: Undo removed them
+             */
+            undone: boolean;
         };
         /**
          * EditEntry
@@ -2017,6 +2394,140 @@ export interface components {
             markdown: string;
         };
         /**
+         * ImportPaste
+         * @description Import the paste's ticked customers (POST /api/data/paste/import). The
+         *     paste is read and checked again, as for a check.
+         */
+        ImportPaste: {
+            /**
+             * Columns
+             * @description What each column holds, one per column of the paste (else 422), each field in one column at most, at most 100; null: guessed from the headers and the cells
+             */
+            columns?: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[] | null;
+            /**
+             * Customers
+             * @description The ticked customers, by name as the check gives them (case and extra spaces aside): only their entries are imported. At most 20 000
+             */
+            customers: string[];
+            /**
+             * Header
+             * @description The first row is a header; null: guessed from the paste
+             */
+            header?: boolean | null;
+            /**
+             * Inactive
+             * @description The new customers to create disabled (Active unticked), by name: their time still counts in Reports. A customer here keeps its state. At most 20 000
+             */
+            inactive?: string[];
+            /**
+             * Rates
+             * @description A new customer's hourly rate, by name, from its first imported day; 0 for one left out. A customer here keeps its rates. At most 20 000
+             */
+            rates?: {
+                [key: string]: number;
+            };
+            /**
+             * Text
+             * @description The pasted cells: tab-separated rows, as Excel and Google Sheets copy them; at most 5 000 000 characters, else the validation's 422. A paste that can't be read gets 422 with its message: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), or a lone carriage return ("The paste can't be read — copy the cells from Excel again")
+             */
+            text: string;
+        };
+        /**
+         * ImportPreview
+         * @description The file waiting in the user's upload slot, checked (POST
+         *     /api/data/import): nothing is written until confirm.
+         */
+        ImportPreview: {
+            /**
+             * Account Empty
+             * @description The account holds nothing to replace: confirm needs no `replace` and takes no backup
+             */
+            account_empty: boolean;
+            /**
+             * Expires
+             * Format: date-time
+             * @description When the file stops waiting, in the user's zone (30 minutes after the upload): confirm then answers 410
+             */
+            expires: string;
+            /** @description The file, as the account will hold it once imported */
+            file: components["schemas"]["DataCounts"];
+            /**
+             * Kind
+             * @description A WorkTimer 5.x database, a zip of a 5.x install's data folder, or a WorkTimer backup (v6 export)
+             * @enum {string}
+             */
+            kind: "5.x database" | "5.x data folder (zip)" | "v6 export";
+            /**
+             * Note Files
+             * @description The notes (.md) a zip brings, written beside the user's own (earlier ones are kept aside); 0 for any other file
+             */
+            note_files: number;
+            /**
+             * Notes
+             * @description What the import leaves out or cannot bring (tracker tokens this server cannot read, to-do tasks, entries without a project)
+             */
+            notes: string[];
+            /** @description The account now */
+            now: components["schemas"]["DataCounts"];
+            /**
+             * Problems
+             * @description What stops the import, to fix in 5.x: confirm answers 409 while there are any
+             */
+            problems: string[];
+            /**
+             * Settings Files
+             * @description The settings files a zip brings (earlier ones are kept aside); 0 for any other file
+             */
+            settings_files: number;
+        };
+        /**
+         * ImportUndone
+         * @description An Excel import that is undone (POST
+         *     /api/data/paste/imports/{batch}/undo): its entries are removed, the
+         *     customers and projects it created stay.
+         */
+        ImportUndone: {
+            /**
+             * Removed
+             * @description The time entries removed
+             */
+            removed: number;
+        };
+        /**
+         * ImportedCustomer
+         * @description One customer's numbers before and after the import (importer.report).
+         */
+        ImportedCustomer: {
+            /** Cost After */
+            cost_after: number;
+            /** Cost Before */
+            cost_before: number;
+            /**
+             * Customer
+             * @description The customer; null for entries without one
+             */
+            customer: string | null;
+            /**
+             * Entries After
+             * @description Its time entries in the account after the import
+             */
+            entries_after: number;
+            /**
+             * Entries Before
+             * @description Its time entries in the file
+             */
+            entries_before: number;
+            /** Hours After */
+            hours_after: number;
+            /** Hours Before */
+            hours_before: number;
+            /**
+             * Match
+             * @description Entries, hours (to 0.0001 h per entry) and cost (to the öre) agree
+             */
+            match: boolean;
+        };
+        /**
          * ListedCustomer
          * @description A customer as GET /api/customers lists it: also its colour, the
          *     disabled ones' too (Add customer's disabled rows show it).
@@ -2126,6 +2637,217 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * PasteChecked
+         * @description What importing the paste would do (POST /api/data/paste/check).
+         *     Nothing is written.
+         */
+        PasteChecked: {
+            /**
+             * Already Here
+             * @description The entries already here: skipped
+             */
+            already_here: number;
+            /**
+             * Columns
+             * @description What each column holds, one per column: as asked, or guessed; empty for an empty paste
+             */
+            columns: ("date" | "customer" | "project" | "hours" | "start" | "end" | "comment" | "ignore")[];
+            /**
+             * Customers
+             * @description Each customer in the paste, in the order they first appear
+             */
+            customers: components["schemas"]["PasteCustomer"][];
+            /**
+             * Header
+             * @description The first row is a header: as asked, or guessed
+             */
+            header: boolean;
+            preview: components["schemas"]["PastePreview"];
+            /**
+             * Problems
+             * @description The first 15 problems, in the paste's order: the import answers 409 while there are any
+             */
+            problems: components["schemas"]["PasteProblem"][];
+            /**
+             * Problems Total
+             * @description How many problems there are in all
+             */
+            problems_total: number;
+            /**
+             * To Import
+             * @description The entries an import of every customer would add: those already here left out
+             */
+            to_import: number;
+            /**
+             * Without Time
+             * @description The rows without time (empty or 0 hours): skipped
+             */
+            without_time: number;
+        };
+        /**
+         * PasteCustomer
+         * @description One customer in the paste, as the import would bring it.
+         */
+        PasteCustomer: {
+            /**
+             * Active
+             * @description Active after the import, as it starts: a new customer when its last day is within 90 days of today on the user's calendar (untick it with `inactive`); a customer here keeps its state, enabled or not
+             */
+            active: boolean;
+            /**
+             * Already Here
+             * @description Its entries already here (the same day, project, minutes and comment, as often as here): the import skips them
+             */
+            already_here: number;
+            /**
+             * Entries
+             * @description Its rows with time, those already here included
+             */
+            entries: number;
+            /**
+             * First
+             * Format: date
+             * @description Its first pasted day
+             */
+            first: string;
+            /**
+             * Hours
+             * @description Their hours, to 2 decimals
+             */
+            hours: number;
+            /**
+             * Last
+             * Format: date
+             * @description Its last pasted day
+             */
+            last: string;
+            /**
+             * Name
+             * @description The customer: its name here when it is here (names match ignoring case and extra spaces), else as pasted. ImportPaste's `customers`, `rates` and `inactive` name it so
+             */
+            name: string;
+            /**
+             * Needs Rate
+             * @description A new customer: its hourly rate is asked for (ImportPaste's `rates`), from its first imported day. A customer here keeps its own rates
+             */
+            needs_rate: boolean;
+            /**
+             * Projects
+             * @description Its projects in the paste, in the order they first appear
+             */
+            projects: components["schemas"]["PasteProject"][];
+            /**
+             * Status
+             * @description new: the import creates it; here; here_disabled: here and disabled
+             * @enum {string}
+             */
+            status: "new" | "here" | "here_disabled";
+        };
+        /**
+         * PasteImported
+         * @description An import that is done (POST /api/data/paste/import): what NiceGUI's
+         *     toast says.
+         */
+        PasteImported: {
+            /**
+             * Already Here
+             * @description The ticked customers' entries already here: skipped
+             */
+            already_here: number;
+            /**
+             * Batch
+             * @description The import's id, as Earlier imports list it
+             */
+            batch: string;
+            /**
+             * Customers
+             * @description The customers the import created, by name
+             */
+            customers: string[];
+            /**
+             * Imported
+             * @description The time entries added
+             */
+            imported: number;
+            /**
+             * Without Time
+             * @description The paste's rows without time: skipped
+             */
+            without_time: number;
+        };
+        /**
+         * PastePreview
+         * @description The paste's first rows, as read: one cell per column.
+         */
+        PastePreview: {
+            /**
+             * Header Row
+             * @description The header row's cells; null without a header
+             */
+            header_row: string[] | null;
+            /**
+             * More
+             * @description How many rows the paste has after those
+             */
+            more: number;
+            /**
+             * Rows
+             * @description The first 5 rows under the header (from the top without one)
+             */
+            rows: string[][];
+        };
+        /**
+         * PasteProblem
+         * @description Something in the paste to fix in Excel before it can be imported.
+         */
+        PasteProblem: {
+            /**
+             * Message
+             * @description What is wrong, such as "“32/13” is not a date"
+             */
+            message: string;
+            /**
+             * Row
+             * @description The row in the paste, the header row counted (1-based); 0 for the whole paste, such as a field no column is chosen for
+             */
+            row: number;
+        };
+        /**
+         * PasteProject
+         * @description One of a pasted customer's projects.
+         */
+        PasteProject: {
+            /**
+             * Name
+             * @description As pasted; General for rows without a project
+             */
+            name: string;
+            /**
+             * New
+             * @description Not here yet: the import creates it
+             */
+            new: boolean;
+        };
+        /**
+         * PasteRefused
+         * @description A paste import that was not run (409): another import or restore is
+         *     running, the paste has problems, or nothing is left to import.
+         */
+        PasteRefused: {
+            /** Detail */
+            detail: string;
+            /**
+             * Problems
+             * @description The first 15 problems, when they refused it; left out otherwise
+             */
+            problems?: components["schemas"]["PasteProblem"][] | null;
+            /**
+             * Problems Total
+             * @description How many problems there are in all, with `problems`
+             */
+            problems_total?: number | null;
         };
         /**
          * Project
@@ -2668,6 +3390,56 @@ export interface components {
              * @description "<ref> - <title>" from the tracker cache; the id alone when the item isn't cached
              */
             label: string;
+        };
+        /**
+         * RestorePreview
+         * @description What restoring a backup would do (GET /api/data/backups/{name}/restore):
+         *     the account now beside the backup. Nothing is written.
+         */
+        RestorePreview: {
+            /** @description The backup, as the account will hold it */
+            backup: components["schemas"]["DataCounts"];
+            /**
+             * Notes
+             * @description What the restore leaves out or cannot bring back (tracker tokens this server cannot read, an older backup's tasks)
+             */
+            notes: string[];
+            /** @description The account now */
+            now: components["schemas"]["DataCounts"];
+            /**
+             * Problems
+             * @description What stops the restore: POST answers 409 while there are any
+             */
+            problems: string[];
+            /**
+             * Running
+             * @description The backup's timers with no end: each runs again from its start
+             */
+            running: number;
+        };
+        /**
+         * RestoreRefused
+         * @description A restore or import that was not run (409): another one is running,
+         *     the backup cannot be read, or it has problems.
+         */
+        RestoreRefused: {
+            /** Detail */
+            detail: string;
+            /**
+             * Problems
+             * @description The backup's problems, when they refused it; left out otherwise
+             */
+            problems?: string[] | null;
+        };
+        /**
+         * Restored
+         * @description A restore that is done (POST /api/data/backups/{name}/restore).
+         */
+        Restored: {
+            /** @description The before-restore backup of what the account held, taken first */
+            before_restore: components["schemas"]["Backup"];
+            /** @description The account after the restore */
+            counts: components["schemas"]["DataCounts"];
         };
         /**
          * RunningTimer
@@ -4194,6 +4966,616 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backup"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    back_up_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backup"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The backup could not be written: "Backup failed: <error>" */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup's file, named in Content-Disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestorePreview"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The backup cannot be read: "This backup can't be read: <error>" */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The backup's name, as the list gives it */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Restored"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's listed backups: "No such backup" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the backup cannot be read ("This backup can't be read: <error>"), or it has problems ("This backup can't be restored: <problems>", with `problems`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRefused"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The before-restore backup could not be written ("Backup failed: <error>") and nothing was restored, or the restore failed ("Restore failed: <error>") and the account is as it was */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The file: a WorkTimer backup (.json.gz), a 5.x database (.db) or a zip of a 5.x install's data folder; at most 95 MB
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreview"];
+                };
+            };
+            /** @description Not one file as multipart/form-data: "Send one file as multipart/form-data, in the field file" */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The file cannot be read and is not kept: "This file can't be read: <error>" */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The file is over 95 MB and is not kept: "The file is over 95 MB — leave out data\backups" */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The slot is empty: a waiting file is deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountImported"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No file is waiting: none was chosen, or it was imported or cancelled ("No file is waiting: choose one first") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the account has data and `replace` is not true ("This account already has data — import into an empty account, or choose to replace everything"), the file cannot be read ("This file can't be read: <error>") or it has problems ("This file can't be imported: <problems>", with `problems`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreRefused"];
+                };
+            };
+            /** @description The file waited 30 minutes and is gone: "The file has expired: choose it again." */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The before-import backup could not be written ("Backup failed: <error>") and nothing was imported, or the import failed ("Import failed: <error>") and the account is as it was; the file still waits */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_paste: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckPaste"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteChecked"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), a paste csv cannot read otherwise, such as one with a lone carriage return ("The paste can't be read — copy the cells from Excel again"), or columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns ("Choose each field for one column only: <fields>"), or, for the import, more than 20 000 customers, rates or inactive names */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_paste: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPaste"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteImported"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was written: another import or restore of the user's is running ("An import or restore is already running"), the paste has problems ("The paste can't be imported: fix its rows in Excel, then copy and paste again", with `problems`), or the ticked customers have no time that is not here yet ("Nothing to import: tick a customer with time that is not here yet") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasteRefused"];
+                };
+            };
+            /** @description The paste cannot be read as asked, and nothing was written. With its message as `detail`: more than 20 000 rows ("More than 20 000 rows — import them in parts"), more than 100 columns with something in them ("More than 100 columns — paste only the time report's columns"), a cell over csv's 131 072 characters, as an unclosed quote makes one ("A cell is too long — check for a stray " in the paste"), a paste csv cannot read otherwise, such as one with a lone carriage return ("The paste can't be read — copy the cells from Excel again"), or columns that are not one per column of the paste ("Choose one field per column: the paste has <n> columns"). With the validation's list of errors as `detail`, before anything is read: a text over 5 000 000 characters, a columns list of more than 100 or with a value that is not a field (or ignore), a field chosen for two columns ("Choose each field for one column only: <fields>"), or, for the import, more than 20 000 customers, rates or inactive names */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The import failed and nothing was written: "Import failed: <error>" */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    earlier_imports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EarlierImport"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    undo_paste_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The import's id, as the list gives it */
+                batch: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportUndone"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not one of the user's earlier imports: "No such import" */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was removed: another import or restore of the user's is running ("An import or restore is already running"), or the import is undone already ("This import is already undone") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Undo failed and nothing was removed: "Undo failed: <error>" */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -3,15 +3,53 @@ Log Page
 
 Display application logs with real-time updates via event bus.
 Uses per-client AppCore and event-driven updates.
+
+Its lines' times, and its download's name, are on the user's clock
+(core.timezone), never the server's (next-ui-build-6 D6), as GET /api/log
+answers them.
 """
 
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, tzinfo
 
 from nicegui import ui
+from .. import clock
 from ..core.app import AppCore
 from ..core.events import get_recent_logs
 from ..helpers import UI_STYLES
 from ..ui.elements import toolbar, toolbar_group, page_card
+
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def line_time(item: dict, zone: tzinfo) -> str:
+    """A log line's time, "YYYY-MM-DD HH:MM:SS" on the clock of `zone` (the
+    user's, core.timezone). A line of the user's buffer carries its moment
+    (`time`, aware); a line a tab's event bus hands over carries only its
+    `timestamp`, the server's clock as text (src/core/events.py), and is read
+    on that clock, as settings._fmt_time reads a sync stamp. A text that is
+    no time is shown as it is."""
+    moment = item.get("time")
+    if isinstance(moment, datetime) and moment.tzinfo is not None:
+        return moment.astimezone(zone).strftime(TIME_FORMAT)
+    text = str(item.get("timestamp") or "")
+    try:
+        return datetime.strptime(text, TIME_FORMAT).astimezone(zone).strftime(TIME_FORMAT)
+    except ValueError:
+        return text
+
+
+def line_text(item: dict, zone: tzinfo) -> str:
+    """A log line as the page shows it and the download holds it, its time on
+    the clock of `zone` (the user's)."""
+    return (f"{line_time(item, zone)} | {item.get('level') or 'INFO':<8} | "
+            f"{item.get('logger') or 'App':<9} :: {item.get('message', '')}")
+
+
+def log_file_name(zone: tzinfo) -> str:
+    """The download's name, worktimer_log_<date>_<time>.txt, stamped on the
+    clock of `zone` (the user's)."""
+    return f"worktimer_log_{clock.now_local(zone).strftime('%Y%m%d_%H%M%S')}.txt"
 
 
 async def log_page():
@@ -70,38 +108,50 @@ async def log_page():
             )
         )
 
+        # How many lines of each (timestamp, logger, message) push_history has
+        # shown whose live copy has not come yet: a line logged just before the
+        # history was read is in it, and its live push, which the event bus
+        # runs later, takes one count and is skipped. Every other live line
+        # shows, a repeat in the same second included (the time has whole
+        # seconds only), so this counts and is no set (ticket 19).
+        from_history: Counter = Counter()
+
         def push_history(filter_value: str = "All"):
             """Render global + client-local log history (deduped, optionally filtered).
 
             Shared by the initial load and the filter handler so both show the
             same merged set — the old filter re-render dropped local entries.
+            The tab's own buffer holds copies of the user's buffer's lines: its
+            n-th line with a key is the user's buffer's n-th, so it shows only
+            when the user's buffer has fewer than n. Lines repeated within one
+            buffer all show.
             """
-            seen_keys = set()
+            from_history.clear()
             try:
-                merged = get_recent_logs(core.user_key) + list(core.log_buffer)
+                sources = [get_recent_logs(core.user_key), list(core.log_buffer)]
             except Exception:
-                merged = []
-            for item in merged:
-                if filter_value != "All":
-                    if filter_value.lower() not in str(item.get("logger", "")).lower():
-                        continue
-                key = (
-                    item.get("timestamp"),
-                    item.get("logger"),
-                    item.get("message"),
-                )
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                formatted = item.get("formatted") or (
-                    f"{item.get('timestamp')} | {item.get('level', 'INFO'):<8} | "
-                    f"{item.get('logger', 'App'):<9} :: {item.get('message', '')}"
-                )
-                color = log_colors.get(item.get("level", "INFO"), "white")
-                try:
-                    log_widget.push(formatted, classes=f"text-{color}")
-                except Exception:
-                    log_widget.push(formatted)
+                sources = []
+            for source in sources:
+                copies: Counter = Counter()
+                for item in source:
+                    if filter_value != "All":
+                        if filter_value.lower() not in str(item.get("logger", "")).lower():
+                            continue
+                    key = (
+                        item.get("timestamp"),
+                        item.get("logger"),
+                        item.get("message"),
+                    )
+                    copies[key] += 1
+                    if copies[key] <= from_history[key]:
+                        continue  # shown from the other buffer already
+                    from_history[key] += 1
+                    formatted = line_text(item, core.timezone)
+                    color = log_colors.get(item.get("level", "INFO"), "white")
+                    try:
+                        log_widget.push(formatted, classes=f"text-{color}")
+                    except Exception:
+                        log_widget.push(formatted)
 
         # Load historical logs (no filter applied initially)
         push_history()
@@ -113,24 +163,31 @@ async def log_page():
             timestamp: str = "",
             logger: str = "App",
         ):
-            # Check if client still exists before attempting UI update
+            # The event bus runs this in a task of its own, outside every
+            # NiceGUI slot, so `context.client` would raise: whether the tab
+            # is still there comes from the log widget's own client.
             try:
-                from nicegui import context
-
-                if (
-                    not context.client
-                    or context.client.id not in context.client.instances
-                ):
-                    return  # Client disconnected, skip silently
+                client = log_widget.client
+                if log_widget.is_deleted or client.id not in client.instances:
+                    return  # page left or tab closed, skip silently
             except Exception:
-                return  # No context available, skip
+                return  # the client is gone, skip
 
             # Check filter
             if selected_filter["value"] != "All":
                 if selected_filter["value"].lower() not in logger.lower():
                     return  # Skip this log entry
 
-            formatted = f"{timestamp} | {level:<8} | {logger:<9} :: {message}"
+            key = (timestamp, logger, message)
+            if from_history[key] > 0:
+                from_history[key] -= 1
+                return  # the live copy of a line the history has shown
+
+            formatted = line_text(
+                {"timestamp": timestamp, "level": level, "logger": logger,
+                 "message": message},
+                core.timezone,
+            )
             color = log_colors.get(level, "white")
             try:
                 log_widget.push(formatted, classes=f"text-{color}")
@@ -159,8 +216,10 @@ async def log_page():
         # Bind filter change
         filter_select.on("update:model-value", apply_filter)
 
-        # Clear handler - clears widget only, not the buffer
+        # Clear handler - clears widget only, not the buffer. What the history
+        # showed is gone with it, so every live line after the clear shows.
         def clear_log():
+            from_history.clear()
             try:
                 log_widget.clear()
                 log_widget.push("--- Log cleared ---", classes="text-gray-400")
@@ -175,18 +234,9 @@ async def log_page():
             try:
                 logs = get_recent_logs(core.user_key)
 
-                # Format logs as text
-                log_text = "\n".join(
-                    [
-                        f"{item.get('timestamp')} | {item.get('level'):<8} | {item.get('logger'):<9} :: {item.get('message')}"
-                        for item in logs
-                    ]
-                )
-
-                # Generate filename with timestamp
-                filename = (
-                    f"worktimer_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-                )
+                # The lines and the name on the user's clock, as shown
+                log_text = "\n".join(line_text(item, core.timezone) for item in logs)
+                filename = log_file_name(core.timezone)
 
                 # Trigger download
                 ui.download(log_text.encode("utf-8"), filename)

@@ -1,9 +1,16 @@
 """Tests for services.backups: the user's exports of their data (.json.gz) —
-one folder, naming and retention for every entry point."""
+one folder, naming and retention for every entry point, and the tag of a
+backup taken before a replace (spec next-ui-build-6 D1)."""
 
 import os
+import re
+
+import pytest
 
 from src.services.backups import (
+    KEEP,
+    TAGS,
+    backup_tag,
     backups_dir,
     create_backup,
     list_backups,
@@ -111,3 +118,93 @@ def test_each_user_backs_up_into_their_own_folder(tmp_path):
     assert list_backups(db_file, 2) == [ada]
     assert list_backups(db_file, 3) == []
     assert list_backups(db_file) == [local]
+
+
+# ── the backup taken before a replace (next-ui-build-6 D1) ──────────────────
+
+
+@pytest.mark.parametrize("tag", ["before-import", "before-restore"])
+def test_a_tagged_backup_carries_its_tag_before_the_suffix(tmp_path, tag):
+    db_file = str(tmp_path / "data" / "worktimer.db")
+
+    dest = create_backup(_Export(), db_file, tag=tag)
+
+    assert re.fullmatch(rf"worktimer_\d{{4}}-\d{{2}}-\d{{2}}_\d{{6}}_{tag}\.json\.gz", dest.name)
+    assert backup_tag(dest.name) == tag
+    assert list_backups(db_file) == [dest]
+
+
+def test_an_untagged_backup_is_named_as_before(tmp_path):
+    dest = create_backup(_Export(), str(tmp_path / "worktimer.db"))
+
+    assert re.fullmatch(r"worktimer_\d{4}-\d{2}-\d{2}_\d{6}\.json\.gz", dest.name)
+    assert backup_tag(dest.name) is None
+
+
+def test_the_tags_are_the_two_replaces():
+    assert TAGS == ("before-import", "before-restore")
+    assert backup_tag("worktimer_2026-01-01_000000_before-import.json.gz") == "before-import"
+    assert backup_tag("worktimer_2026-01-01_000000_before-restore.json.gz") == "before-restore"
+    assert backup_tag("worktimer_2026-01-01_000000.json.gz") is None
+    assert backup_tag("worktimer_2026-01-01_000000_before-export.json.gz") is None
+
+
+def test_another_tag_is_refused_and_writes_nothing(tmp_path):
+    db_file = str(tmp_path / "data" / "worktimer.db")
+
+    with pytest.raises(ValueError, match="Unknown backup tag"):
+        create_backup(_Export(), db_file, tag="before-export")
+
+    assert list_backups(db_file) == []
+
+
+def test_tagged_backups_are_listed_newest_first_with_the_rest(tmp_path):
+    folder = tmp_path / "data" / "backups"
+    folder.mkdir(parents=True)
+    names = ["worktimer_2026-01-01_000000.json.gz",
+             "worktimer_2026-01-02_000000_before-import.json.gz",
+             "worktimer_2026-01-03_000000.json.gz",
+             "worktimer_2026-01-04_000000_before-restore.json.gz"]
+    for name in names:
+        (folder / name).write_bytes(b"x")
+
+    assert [f.name for f in list_backups(str(tmp_path / "data" / "worktimer.db"))] == names[::-1]
+
+
+def test_two_backups_of_one_second_are_listed_by_when_they_were_taken(tmp_path):
+    """A Back up now in the same second as a before-restore backup comes
+    first when it was taken later, whatever the tag does to the name."""
+    folder = tmp_path / "data" / "backups"
+    folder.mkdir(parents=True)
+    tagged = folder / "worktimer_2026-01-02_000000_before-restore.json.gz"
+    plain = folder / "worktimer_2026-01-02_000000.json.gz"
+    older = folder / "worktimer_2026-01-01_235959.json.gz"
+    for i, f in enumerate([older, tagged, plain]):
+        f.write_bytes(b"x")
+        os.utime(f, (1000 + i, 1000 + i))
+
+    assert list_backups(str(tmp_path / "data" / "worktimer.db")) == [plain, tagged, older]
+    os.utime(tagged, (2000, 2000))
+    assert list_backups(str(tmp_path / "data" / "worktimer.db")) == [tagged, plain, older]
+
+
+def test_pruning_keeps_ten_tagged_ones_included(tmp_path):
+    """Tagged backups count in the KEEP and go when they are the oldest."""
+    data = tmp_path / "data"
+    folder = data / "backups"
+    folder.mkdir(parents=True)
+    names = []
+    for i in range(12):
+        tag = TAGS[i % 3] if i % 3 < 2 else None
+        name = f"worktimer_2026-01-{i + 1:02d}_000000{f'_{tag}' if tag else ''}.json.gz"
+        (folder / name).write_bytes(b"x")
+        os.utime(folder / name, (1000 + i, 1000 + i))
+        names.append(name)
+
+    dest = create_backup(_Export(), str(data / "worktimer.db"), tag="before-restore")
+
+    kept = sorted(f.name for f in folder.glob("worktimer_*.json.gz"))
+    assert KEEP == 10 and len(kept) == 10
+    assert dest.name in kept
+    assert kept == sorted(names[3:] + [dest.name])  # the three oldest went, tagged ones too
+    assert backup_tag(names[0]) == "before-import" and backup_tag(names[1]) == "before-restore"

@@ -2,7 +2,6 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { OPEN_OLD_SETTINGS } from "../settings/DataSection";
 import { NOT_FOUND_TEXT, PHONE_QUERY } from "../shell/nav";
 
 function json(body: unknown, status = 200): Response {
@@ -175,15 +174,15 @@ describe("on a desktop", () => {
     );
   });
 
-  it("shows Data's card, its link to the old Settings", async () => {
+  it("shows Data's three cards", async () => {
     renderAt("/next/settings/data");
 
     const data = await findSection("Data");
-    expect(within(data).getByRole("region", { name: "Backups and imports" })).toBeInTheDocument();
-    expect(within(data).getByRole("link", { name: OPEN_OLD_SETTINGS })).toHaveAttribute(
-      "href",
-      "/settings?tab=data",
-    );
+    // The section is a chunk of its own: its cards show once loaded.
+    for (const name of ["Backups", "Import an account", "Import time from Excel"]) {
+      expect(await within(data).findByRole("region", { name })).toBeInTheDocument();
+    }
+    expect(within(data).queryByRole("link", { name: "Open the old Settings" })).toBeNull();
   });
 
   it.each([

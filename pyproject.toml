@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "worktimer"
-version = "6.9.0"
+version = "6.10.0"
 authors = [
   { name = "Marcus Toftås", email = "mackan.toftas@live.com" }
 ]
@@ -37,6 +37,7 @@ dependencies = [
     "pyjwt[crypto]>=2.10",
     "xlsxwriter>=3.3.6",
     "fpdf2>=2.9.0",
+    "python-multipart>=0.0.20,<0.1",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",

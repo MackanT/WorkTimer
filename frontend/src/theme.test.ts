@@ -1,3 +1,4 @@
+import type { Theme } from "@fluentui/react-components";
 import { describe, expect, it } from "vitest";
 import {
   accentOf,
@@ -38,6 +39,77 @@ function luminance(hex: string): number {
 function contrast(a: string, b: string): number {
   const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (light + 0.05) / (dark + 0.05);
+}
+
+/**
+ * The contrast every pair below must reach (spec next-ui-build-6 D6). No pair
+ * is held to a lower bar: the focus ring and a ticked box's tick or a
+ * switch's thumb meet 4.5 : 1 as text does, though WCAG's 1.4.11 asks 3 : 1
+ * of a non-text indicator.
+ */
+const MINIMUM = 4.5;
+
+/**
+ * The brand backgrounds under text, each with the colour Fluent puts on it,
+ * in the rest, hover, pressed and selected states.
+ */
+const ON_BRAND: readonly (readonly [text: keyof Theme, background: keyof Theme])[] = [
+  // Primary buttons (also the Log's Follow pill and Fluent's filled tabs).
+  ["colorNeutralForegroundOnBrand", "colorBrandBackground"],
+  ["colorNeutralForegroundOnBrand", "colorBrandBackgroundHover"],
+  ["colorNeutralForegroundOnBrand", "colorBrandBackgroundPressed"],
+  ["colorNeutralForegroundOnBrand", "colorBrandBackgroundSelected"],
+  // Ticked boxes and switches: the tick or the thumb on the accent.
+  ["colorNeutralForegroundInverted", "colorCompoundBrandBackground"],
+  ["colorNeutralForegroundInverted", "colorCompoundBrandBackgroundHover"],
+  ["colorNeutralForegroundInverted", "colorCompoundBrandBackgroundPressed"],
+];
+
+/**
+ * The brand colours used as text (links, labels, brand icons) or as the focus
+ * ring on the slate, in every state Fluent's dark theme gives them.
+ */
+const ON_SLATE: readonly (keyof Theme)[] = [
+  "colorBrandForegroundLink",
+  "colorBrandForegroundLinkHover",
+  "colorBrandForegroundLinkPressed",
+  "colorBrandForegroundLinkSelected",
+  "colorBrandForeground1",
+  "colorBrandForeground2",
+  "colorBrandForeground2Hover",
+  "colorBrandForeground2Pressed",
+  "colorCompoundBrandForeground1",
+  "colorCompoundBrandForeground1Hover",
+  "colorCompoundBrandForeground1Pressed",
+  "colorNeutralForeground2BrandHover",
+  "colorNeutralForeground2BrandPressed",
+  "colorNeutralForeground2BrandSelected",
+  "colorNeutralForeground3BrandHover",
+  "colorNeutralForeground3BrandPressed",
+  "colorNeutralForeground3BrandSelected",
+  "colorStrokeFocus2",
+];
+
+/** The slate grounds: cards, dialogs and menus (1), the page (2), the rail (3). */
+const GROUNDS: readonly (keyof Theme)[] = [
+  "colorNeutralBackground1",
+  "colorNeutralBackground2",
+  "colorNeutralBackground3",
+];
+
+/** Every pair of `accentTheme` above that falls short of MINIMUM, as "a on b: ratio". */
+function shortfalls(accentTheme: Theme): string[] {
+  const pairs: (readonly [keyof Theme, keyof Theme])[] = [
+    ...ON_BRAND,
+    ...ON_SLATE.flatMap((colour) => GROUNDS.map((ground) => [colour, ground] as const)),
+  ];
+  const short: string[] = [];
+  for (const [a, b] of pairs) {
+    const [colourA, colourB] = [String(accentTheme[a]), String(accentTheme[b])];
+    const ratio = contrast(colourA, colourB);
+    if (!(ratio >= MINIMUM)) short.push(`${a} ${colourA} on ${b} ${colourB}: ${ratio.toFixed(2)}`);
+  }
+  return short;
 }
 
 describe("the contrast helper", () => {
@@ -90,6 +162,28 @@ describe("the accents (spec next-ui-build-5 D6)", () => {
       }
     },
   );
+
+  it.each(ACCENTS.map((accent) => [accent.key] as const))(
+    "%s: in every state, text on the accent and its text and focus ring on the slate, 4.5 : 1",
+    (key) => {
+      const accentTheme = themeFor(key);
+      expect(GROUNDS.map((ground) => accentTheme[ground])).toEqual([
+        slate[800],
+        slate[900],
+        slate[950],
+      ]);
+      for (const token of [...ON_BRAND.flat(), ...ON_SLATE, ...GROUNDS])
+        expect(accentTheme[token], token).toMatch(/^#[0-9a-f]{6}$/);
+      expect(shortfalls(accentTheme)).toEqual([]);
+    },
+  );
+
+  it("would catch Tailwind's violet 500 as the hover, 4.22 : 1", () => {
+    const tailwind = { ...themeFor("violet"), colorBrandBackgroundHover: "#8b5cf6" };
+    expect(shortfalls(tailwind)).toEqual([
+      "colorNeutralForegroundOnBrand #0f172a on colorBrandBackgroundHover #8b5cf6: 4.22",
+    ]);
+  });
 
   it("tells the seven keys from anything else", () => {
     for (const accent of ACCENTS) expect(isAccent(accent.key)).toBe(true);

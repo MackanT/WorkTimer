@@ -5,7 +5,8 @@
  * (timers/RunningTimers.tsx; collapsed: a timer icon with their count).
  * Collapsed it shows icons only, each named by a tooltip. On a phone the same
  * rail is the menu drawer's content, with a close button instead, and the
- * running timers sit in the top bar.
+ * running timers sit in the top bar. The app's mark (AppMark) is shared with
+ * that top bar (spec next-ui-build-6, D6).
  */
 import {
   Button,
@@ -25,6 +26,39 @@ import { UpdateBadge } from "./UpdateBadge";
 
 const RAIL_WIDTH = 248;
 const RAIL_COLLAPSED_WIDTH = 64;
+
+const useMarkStyles = makeStyles({
+  mark: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    width: "28px",
+    height: "28px",
+    borderRadius: "6px",
+    backgroundColor: tokens.colorBrandBackground,
+    color: slate[900],
+  },
+  // The phone's top bar: the mockup's 26 px mark with a 16 px clock.
+  small: { width: "26px", height: "26px" },
+});
+
+/**
+ * The app's mark: the clock on the user's accent, in the rail and, smaller,
+ * in the phone's top bar. Decorative: the name "WorkTimer" sits beside it.
+ */
+export function AppMark({ small = false }: { small?: boolean }) {
+  const styles = useMarkStyles();
+  return (
+    <span
+      className={mergeClasses(styles.mark, small && styles.small)}
+      aria-hidden="true"
+      data-app-mark=""
+    >
+      <Icon name="clock" size={small ? 16 : 18} strokeWidth={2.25} />
+    </span>
+  );
+}
 
 const useStyles = makeStyles({
   rail: {
@@ -51,17 +85,6 @@ const useStyles = makeStyles({
     padding: "0 8px 0 16px",
   },
   topCollapsed: { justifyContent: "center", padding: 0 },
-  mark: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-    width: "28px",
-    height: "28px",
-    borderRadius: "6px",
-    backgroundColor: tokens.colorBrandBackground,
-    color: slate[900],
-  },
   name: {
     flexGrow: 1,
     fontSize: tokens.fontSizeBase400,
@@ -171,9 +194,7 @@ export function Rail({ collapsed, variant = "rail", onToggle, onClose }: RailPro
       <div className={mergeClasses(styles.top, iconsOnly && styles.topCollapsed)}>
         {!iconsOnly && (
           <>
-            <span className={styles.mark}>
-              <Icon name="clock" size={18} strokeWidth={2.25} />
-            </span>
+            <AppMark />
             <span className={styles.name}>WorkTimer</span>
           </>
         )}

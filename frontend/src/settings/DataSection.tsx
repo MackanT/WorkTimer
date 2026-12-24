@@ -1,61 +1,42 @@
 /**
- * Settings › Data in build 5 (spec next-ui-build-5 D10, decision 53; the
- * mockup's "Build 5: a link"): one card saying that backups and the imports
- * move here in 6.10.0, with "Open the old Settings", which loads NiceGUI's
- * Settings on its Data tab, the mockup's arrow out of a box after its text.
- * Build 6 makes it the section itself.
+ * Settings › Data (spec next-ui-build-6 D5; decisions 53 to 55; the mockup's
+ * "Build 6: the section"): three cards under the title "Data" and the
+ * description "Backups and imports" SettingsPage.tsx shows, in the mockup's
+ * order, one under another at every width, a phone's included:
+ *
+ * - **Backups** (BackupsCard.tsx): Back up now, the backups with a download
+ *   and Restore each, and the Restore dialog;
+ * - **Import an account** (ImportCard.tsx): a backup, an older WorkTimer's
+ *   database or a 5.x zip, its preview, and the import;
+ * - **Import time from Excel** (ExcelImportCard.tsx): the paste import and
+ *   its earlier imports, each with an Undo.
+ *
+ * Each card is its own file, with its own test and e2e spec; they share their
+ * lists' query keys through dataKeys.ts, so one card refreshes another's list
+ * without importing it. The section, with its cards, is a chunk of its own
+ * (SettingsPage.tsx's lazy()).
  */
-import { Button, makeStyles, tokens } from "@fluentui/react-components";
-import { useId } from "react";
-import { Icon } from "../shell/icons";
-
-/** NiceGUI's Settings, on its Data tab (src/pages/settings.py's `tab`). */
-export const OLD_DATA_SETTINGS = "/settings?tab=data";
-
-export const OPEN_OLD_SETTINGS = "Open the old Settings";
+import { makeStyles } from "@fluentui/react-components";
+import { BackupsCard } from "./BackupsCard";
+import { ExcelImportCard } from "./ExcelImportCard";
+import { ImportCard } from "./ImportCard";
 
 const useStyles = makeStyles({
-  card: {
+  cards: {
     display: "flex",
     flexDirection: "column",
-    alignItems: "flex-start",
-    gap: tokens.spacingVerticalM,
-    padding: "16px 18px",
-    backgroundColor: tokens.colorNeutralBackground1,
-    border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusLarge,
+    gap: "16px",
+    minWidth: 0,
   },
-  heading: {
-    margin: 0,
-    fontSize: tokens.fontSizeBase400,
-    lineHeight: tokens.lineHeightBase400,
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  text: { margin: 0, color: tokens.colorNeutralForeground2 },
 });
 
 export function DataSection() {
   const styles = useStyles();
-  const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className={styles.card}>
-      <h3 id={headingId} className={styles.heading}>
-        Backups and imports
-      </h3>
-      <p className={styles.text}>
-        Backups, importing an account and importing time from Excel move here in the next
-        release, 6.10.0. Until then they're in the old Settings.
-      </p>
-      {/* A NiceGUI page: a plain link, so the browser loads it. */}
-      <Button
-        as="a"
-        href={OLD_DATA_SETTINGS}
-        appearance="outline"
-        icon={<Icon name="external" size={16} />}
-        iconPosition="after"
-      >
-        {OPEN_OLD_SETTINGS}
-      </Button>
-    </section>
+    <div className={styles.cards}>
+      <BackupsCard />
+      <ImportCard />
+      <ExcelImportCard />
+    </div>
   );
 }

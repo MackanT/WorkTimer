@@ -842,6 +842,22 @@ def test_an_import_is_undone_as_a_whole(db):
     assert len([e for e in _entries(db) if pd.isna(e["deleted_at"])]) == 2
 
 
+def test_an_imports_customers_are_counted_its_removed_entries_too(db):
+    """Spec next-ui-build-6 D4: Earlier imports' "· 2 customers"."""
+    first = db.import_pasted_entries(_pasted(("2026-03-02", "Acme", "Build", 1),
+                                             ("2026-03-03", "Beta AB", "Ops", 2),
+                                             ("2026-03-04", "acme", "Ops", 1)))
+    db.import_pasted_entries(_pasted(("2026-03-05", "Acme", "Build", 3)))
+
+    before = db.get_imports()
+    db.undo_import(first["import_batch"])
+
+    assert list(before.columns) == ["import_batch", "imported_at", "entries", "first_day",
+                                    "last_day", "customers"]
+    assert before[["entries", "customers"]].values.tolist() == [[1, 1], [3, 2]]
+    assert db.get_imports()[["entries", "customers"]].values.tolist() == [[1, 1], [0, 2]]
+
+
 def test_imported_entries_are_in_the_backup(db, tmp_path):
     import gzip
     import json
