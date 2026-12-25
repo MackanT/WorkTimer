@@ -3,7 +3,9 @@ ticket 03): GET and POST /api/tracker/sync.
 
 The status's state is none without a customer on a tracker, connecting
 while the user's engine starts (the GET starts it in the background, as the
-stop dialog's options do) or waits out its pause, else ready. `running`
+stop dialog's options do), not_connected within the pause after a start
+that did not connect (spec next-ui-build-7 D17's Q31: nothing starts then,
+and the first call after it connects again), else ready. `running`
 follows the engine's sync_running: the first sync, a scheduled one and Sync
 now alike. A Sync now or Full sync answers 202 at once and runs in the
 background; 409 while a sync runs or the trackers are not ready, and a
@@ -255,6 +257,43 @@ def slow_connect(monkeypatch):
 
 
 @pytest.fixture
+def no_connect(monkeypatch):
+    """Starting the user's trackers does not connect: connecting them
+    raises, as a start that fails does (NOT_CONNECTED), until `.clear()`."""
+    failing = threading.Event()
+    failing.set()
+    setup = TrackerEngine.setup_manager
+
+    async def failing_setup(self):
+        if failing.is_set():
+            raise ConnectionError("The tracker does not answer")
+        await setup(self)
+
+    monkeypatch.setattr(TrackerEngine, "setup_manager", failing_setup)
+    yield failing
+    failing.clear()
+
+
+@pytest.fixture
+def rejected_token(monkeypatch):
+    """The Demo tracker refuses the token at once, as an expired one is
+    refused: TrackerManager catches it, so the start ends NO_CUSTOMERS
+    (spec next-ui-build-7 D17's Q35), until `.clear()`."""
+    refusing = threading.Event()
+    refusing.set()
+    connect = DemoProvider.connect
+
+    def refused(self):
+        if refusing.is_set():
+            raise ConnectionError("401 Unauthorized: the token has expired")
+        connect(self)
+
+    monkeypatch.setattr(DemoProvider, "connect", refused)
+    yield refusing
+    refusing.clear()
+
+
+@pytest.fixture
 def fetches(monkeypatch):
     """The Demo tracker's fetches pass while the event is set (it is at
     first): `.clear()` holds the next ones in their worker thread, `.set()`
@@ -302,6 +341,14 @@ def _settled(client, headers=None) -> dict:
     return answers[-1]
 
 
+def _pause_over(user_key: int = 1) -> None:
+    """The user's pause after a start that did not connect, as if its minute
+    were up."""
+    ended, outcome = core_app._tracker_not_connected[user_key]
+    core_app._tracker_not_connected[user_key] = (
+        ended - core_app.TRACKER_RETRY_PAUSE - 1, outcome)
+
+
 def _ready(client) -> tuple[dict, TrackerEngine]:
     """User 1's status and engine, once it is connected and its first sync
     has ended."""
@@ -324,6 +371,14 @@ def test_without_a_customer_on_a_tracker_the_state_is_none_and_nothing_starts(
     assert core_app.get_tracker_engine(1) is None
     assert core_app._tracker_background_starts == {} and starts == []
     assert routes_tracker.SYNCS.tasks == {}
+
+    # None even within the pause after a start that did not connect: the
+    # user has no tracker to connect.
+    for outcome in (core_app.NOT_CONNECTED, core_app.NO_CUSTOMERS):
+        core_app._tracker_not_connected[1] = (time.monotonic(), outcome)
+        assert core_app.tracker_paused(1, core_app.API_PAUSE) > 0
+        assert _status(client) == NOTHING
+    assert starts == []
 
 
 @pytest.mark.postgres
@@ -352,16 +407,73 @@ def test_connecting_starts_the_engine_in_the_background_and_answers_at_once(
 
 
 @pytest.mark.postgres
-def test_the_pause_after_a_connect_that_failed_is_connecting_and_starts_nothing(
+def test_the_pause_after_a_connect_that_timed_out_is_not_connected_and_starts_nothing(
         client, db, starts, monkeypatch, slow_connect):
     monkeypatch.setattr(core_app, "TRACKER_CONNECT_TIMEOUT", 0.2)
     assert _status(client)["state"] == "connecting"
     _until(lambda: core_app._tracker_background_starts[1].done())
 
     assert core_app.tracker_paused(1)
-    assert _status(client) == {**NOTHING, "state": "connecting"}
-    assert _start(client).status_code == 409
+    assert _status(client) == {**NOTHING, "state": "not_connected"}
+    response = _start(client)
+    assert (response.status_code, response.json()) == (
+        409, {"detail": "Could not connect to your trackers. "
+                        "Check their tokens under Settings › Trackers."})
+    assert response.json()["detail"] == routes_tracker.COULD_NOT_CONNECT
     assert starts == [1]  # none within the pause
+
+
+@pytest.mark.postgres
+def test_after_a_start_that_failed_not_connected_until_the_pause_is_over_then_connecting(
+        client, db, starts, no_connect):
+    assert _status(client)["state"] == "connecting"  # the start, in the background
+    _until(lambda: core_app._tracker_background_starts[1].done())
+
+    assert 0 < core_app.tracker_paused(1) <= core_app.TRACKER_RETRY_PAUSE
+    assert core_app.get_tracker_engine(1) is None
+    for _ in range(3):  # the page's polls within the pause: each answers at once
+        assert _status(client) == {**NOTHING, "state": "not_connected"}
+    assert starts == [1]  # nothing started within the pause
+
+    # The minute is up: the next call starts a connect again, which connects.
+    no_connect.clear()
+    _pause_over()
+    assert _status(client) == {**NOTHING, "state": "connecting"}
+    assert starts == [1, 1]
+    status, engine = _ready(client)
+    assert engine is not None and engine.has_customer_connection("Shop")
+    assert starts == [1, 1]
+
+
+@pytest.mark.postgres
+def test_a_rejected_token_is_not_connected_too_and_tried_again_after_the_pause(
+        client, db, starts, rejected_token):
+    assert _status(client)["state"] == "connecting"
+    _until(lambda: core_app._tracker_background_starts[1].done())
+
+    # Every tracker refused: the start ended NO_CUSTOMERS, not NOT_CONNECTED.
+    assert core_app._tracker_not_connected[1][1] == core_app.NO_CUSTOMERS
+    assert core_app.get_tracker_engine(1) is None
+    assert _status(client) == {**NOTHING, "state": "not_connected"}
+    response = _start(client)
+    assert (response.status_code, response.json()) == (
+        409, {"detail": routes_tracker.COULD_NOT_CONNECT})
+    assert starts == [1]  # nothing started within the pause
+
+    # After the pause the next call tries again: connecting for a moment,
+    # then, refused again, not_connected again.
+    _pause_over()
+    assert _status(client) == {**NOTHING, "state": "connecting"}
+    _until(lambda: core_app._tracker_background_starts[1].done())
+    assert _status(client) == {**NOTHING, "state": "not_connected"}
+    assert starts == [1, 1]
+
+    # A new token: once the pause is over the next try connects.
+    rejected_token.clear()
+    _pause_over()
+    status, engine = _ready(client)
+    assert engine is not None and engine.has_customer_connection("Shop")
+    assert starts == [1, 1, 1]
 
 
 # ── running, and the 409s ───────────────────────────────────────────────────

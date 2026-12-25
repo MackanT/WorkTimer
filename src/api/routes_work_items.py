@@ -238,9 +238,10 @@ async def open_work_item(user: CurrentUser, customer_id: CustomerId, item_id: It
 async def _find(user: ApiUser, customer_id: int, item_id: int) -> _Found | JSONResponse:
     """The user's customer and their ready engine, when the customer's cache
     holds the item; else the answer: 404 for a customer that is not one of
-    the user's enabled ones, or an item its cache doesn't hold, and 409
-    while the user's trackers connect (started in the background, never
-    waited for)."""
+    the user's enabled ones, or an item its cache doesn't hold; 409 while
+    the user's trackers connect (started in the background, never waited
+    for), and "Not connected to <tracker>" within the pause after a start
+    that did not connect (not_connected; spec next-ui-build-7 D17's Q36)."""
     customer = next((c.customer_name for c in await user.call("get_customer_list")
                      if c.enabled and c.customer_id == customer_id), None)
     if customer is None:
@@ -250,6 +251,8 @@ async def _find(user: ApiUser, customer_id: int, item_id: int) -> _Found | JSONR
         tracker = (await user.call("get_customer_tracker_names")).get(customer)
         if state == "connecting" and tracker:
             return _refused(f"Connecting to {tracker}…")
+        if state == "not_connected" and tracker:
+            return _refused(f"Not connected to {tracker}")
         return _not_found(NO_SUCH_ITEM)
     if board_data.cached_row(engine, customer, item_id) is None:
         return _not_found(NO_SUCH_ITEM)

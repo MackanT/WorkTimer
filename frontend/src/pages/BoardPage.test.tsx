@@ -344,6 +344,61 @@ describe("the page's states", () => {
     expect(filtersOf("Board").tab).toBeNull();
   });
 
+  it("not connected: what to check and Try again, not Connecting…, no tabs, Sync now disabled", async () => {
+    renderAt("/next/board", {
+      board: { state: "not_connected", syncing: false, ...NO_TABS },
+      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+    });
+
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "Could not connect to your trackers.Check their tokens under Settings › Trackers.",
+    );
+    expect(within(status).getByRole("link", { name: "Settings › Trackers" })).toHaveAttribute(
+      "href",
+      "/next/settings/trackers",
+    );
+    expect(within(status).getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(screen.queryByText("Connecting to your trackers…")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Type" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+    // In place of the columns: the view shows nothing, with no tab.
+    expect(filtersOf("Board").tab).toBeNull();
+  });
+
+  it("not connected: Try again asks for the state at once, and goes on to Connecting…", async () => {
+    const user = userEvent.setup();
+    let state: BoardTabs["state"] = "not_connected";
+    renderAt("/next/board", {
+      board: () => json({ state, syncing: false, ...NO_TABS }),
+      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+    });
+    const again = await screen.findByRole("button", { name: "Try again" });
+    const asked = (request: string) => requests.filter((each) => each === request).length;
+    const before = { board: asked("GET /api/board"), sync: asked("GET /api/tracker/sync") };
+
+    state = "connecting"; // the server's pause is over: the next ask starts a connect
+    await user.click(again);
+
+    // Both at once, well before the next check (5 s while not connected).
+    await waitFor(() => expect(asked("GET /api/board")).toBeGreaterThan(before.board));
+    expect(asked("GET /api/tracker/sync")).toBe(before.sync + 1);
+    expect(await screen.findByText("Connecting to your trackers…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("not connected: the Hierarchy says so too", async () => {
+    renderAt("/next/board/hierarchy", {
+      board: { state: "not_connected", syncing: false, ...NO_TABS },
+      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+    });
+
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Could not connect to your trackers.");
+    expect(filtersOf("Hierarchy").tab).toBeNull();
+  });
+
   it("the first sync with nothing cached: Syncing…", async () => {
     renderAt("/next/board", {
       board: { state: "ready", syncing: true, ...NO_TABS },

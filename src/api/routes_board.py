@@ -5,8 +5,10 @@ GET /api/board answers where the user's trackers are, worked out as GET
 /api/tracker/sync does (routes_tracker._sync_state): `none` without a
 customer on a tracker; `connecting` while their engine starts, the start
 made in the background (core.app.start_tracker_engine_in_background, which
-runs tracker_engine_for) and never waited for, or while it waits out the
-pause after a connect that failed; else `ready`. Besides it: whether the
+runs tracker_engine_for) and never waited for; `not_connected` within the
+pause after a start that did not connect (spec D17's Q31), when nothing
+starts, the next answer after it connecting again; else `ready`. Each route
+answers 200 with nothing listed while not `ready`. Besides it: whether the
 first sync runs with nothing cached (`syncing`), the Board's tabs and the
 combined board's levels. A tab carries its customer, colour and tracker
 project, its tracker's name, type and connection, its customer's last sync
@@ -81,9 +83,10 @@ router = APIRouter(tags=["board"])
 async def board(user: CurrentUser) -> JSONResponse:
     """The Board's tabs and the combined board's levels, once the user's
     trackers are ready. Never waits: while they connect the state is
-    connecting, with no tabs, and they are started in the background (not
-    within a minute after a connect that failed). syncing says the first
-    sync runs with nothing cached yet."""
+    connecting, with no tabs, and they are started in the background;
+    within a minute after a start that did not connect it is not_connected,
+    with no tabs, and nothing is started. syncing says the first sync runs
+    with nothing cached yet."""
     state, engine = await _sync_state(user)
     if engine is None:
         return _answer(BoardTabs(state=state, syncing=False, tabs=[], combined_levels=[]))

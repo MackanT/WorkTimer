@@ -72,15 +72,18 @@ connects have the tokens it used taken out (_Redacting).
 
 Settings → Trackers' sync card (spec next-ui-build-5 D7, ticket 03): GET
 /api/tracker/sync says where the user's trackers are (`none` when no
-customer of theirs uses one; `connecting` while their engine starts or
-waits out its pause, the start made in the background as the options make
-it; else `ready`), whether a sync of their engine runs, whoever started it
+customer of theirs uses one; `connecting` while their engine starts, the
+start made in the background as the options make it; `not_connected`
+within the pause after a start that did not connect (spec next-ui-build-7
+D17's Q31), when nothing starts, and the next answer after it starts them
+again; else `ready`), whether a sync of their engine runs, whoever started it
 (TrackerEngine.sync_running), when its last incremental and full syncs
 ended (the engine's server-local stamps, answered in the user's zone), and
 how their last Sync now or Full sync ended (SYNCS, in memory since the
 server started). POST /api/tracker/sync starts refresh_tracker_data in the
 background and answers 202 at once, with the status and the id its result
-will get; 409 while a sync runs or while the state is not `ready`. Each
+will get; 409 while a sync runs or while the state is not `ready`
+(STILL_CONNECTING, or COULD_NOT_CONNECT when `not_connected`). Each
 result the route records carries an id one above the user's last (ticket
 17): the page tells its own result by it, as two results can end in the
 same second, which their finished_at cannot tell apart. Nothing waits for
@@ -157,6 +160,8 @@ REQUESTS = RequestIds()
 
 SYNC_RUNNING = "A sync is already running"
 STILL_CONNECTING = "Your trackers are still connecting"
+COULD_NOT_CONNECT = ("Could not connect to your trackers. "
+                     "Check their tokens under Settings › Trackers.")
 SYNC_DONE = "Sync done"
 FULL_SYNC_DONE = "Full sync done"
 SYNC_DID_NOT_FINISH = "The sync did not finish: see the Log"
@@ -277,8 +282,9 @@ async def sync_status(user: CurrentUser) -> JSONResponse:
     sync runs (whoever started it), when the last incremental and full
     syncs ended and how their last Sync now or Full sync ended, the times
     in the user's zone. Never waits: while the trackers are not connected
-    the answer is connecting, and they are started in the background (not
-    within a minute after a connect that failed)."""
+    the answer is connecting, and they are started in the background; within
+    a minute after a start that did not connect it is not_connected, and
+    nothing is started."""
     state, engine = await _sync_state(user)
     return JSONResponse(jsonable_encoder(await _sync_status(user, state, engine)))
 
@@ -296,14 +302,16 @@ async def start_sync(user: CurrentUser, body: StartSync) -> JSONResponse:
     once, running, with the id its result will get (result_id): a full sync
     can take minutes. Poll GET /api/tracker/sync while it runs; once it has
     ended, the last_result with that id says how. 409 "A sync is already
-    running" while one runs, and "Your trackers are still connecting" while
-    the state is not ready."""
+    running" while one runs, "Your trackers are still connecting" while
+    they connect, and "Could not connect to your trackers. …" within the
+    pause after a start that did not connect (not_connected)."""
     state, engine = await _sync_state(user)
     # No await from here to the task's start: two requests never start two.
     if _sync_running(user.key, engine):
         return JSONResponse({"detail": SYNC_RUNNING}, status_code=409)
     if state != "ready":
-        return JSONResponse({"detail": STILL_CONNECTING}, status_code=409)
+        refusal = COULD_NOT_CONNECT if state == "not_connected" else STILL_CONNECTING
+        return JSONResponse({"detail": refusal}, status_code=409)
     result_id = SYNCS.next_id(user.key)
     SYNCS.tasks[user.key] = asyncio.create_task(_sync(user.key, engine, body.full, result_id))
     started = SyncStarted(**dict(await _sync_status(user, state, engine)), result_id=result_id)
@@ -311,17 +319,24 @@ async def start_sync(user: CurrentUser, body: StartSync) -> JSONResponse:
 
 
 async def _sync_state(user: ApiUser) -> tuple[SyncState, object | None]:
-    """The user's sync state, and their engine when it is ready. Connecting
-    starts it in the background, as the options do: never twice, and not
-    within the pause after a connect that failed."""
+    """The user's sync state, and their engine when it is ready: none
+    without a tracker connection; else ready with an engine; else
+    not_connected within the pause after their last start did not connect
+    (core.app.tracker_paused with API_PAUSE; spec next-ui-build-7 D17's Q31,
+    Q35): NOT_CONNECTED (a timeout or an error) or NO_CUSTOMERS (every
+    tracker refused, as an expired token is), when nothing is started; else
+    connecting, which starts it in the background, as the options do: never
+    twice. Once the pause is over the next call connects again."""
     connections = await user.call("get_tracker_connections")
     if connections.empty:
         return "none", None
     engine = core_app.get_tracker_engine(user.key)
-    if engine is None:
-        core_app.start_tracker_engine_in_background(user.key, user.query_engine)
-        return "connecting", None
-    return "ready", engine
+    if engine is not None:
+        return "ready", engine
+    if core_app.tracker_paused(user.key, core_app.API_PAUSE) > 0:
+        return "not_connected", None
+    core_app.start_tracker_engine_in_background(user.key, user.query_engine)
+    return "connecting", None
 
 
 def _sync_running(user_key: int, engine) -> bool:

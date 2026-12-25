@@ -588,6 +588,14 @@ class AppCore:
         self._tracker_initialized = outcome == CONNECTED
         self._tracker_no_customers = outcome == NO_CUSTOMERS
 
+    @property
+    def tracker_start_found_no_customers(self) -> bool:
+        """This tab's last start of the user's trackers ended NO_CUSTOMERS: no
+        customer's tracker connected (none has one, or every one refused, as
+        an expired token is). Read-only: the tab does not retry by itself
+        then, until force_tracker_reinit (spec next-ui-build-7 D17's Q35)."""
+        return getattr(self, "_tracker_no_customers", False)
+
     def _adopt_tracker_engine(self) -> bool:
         """Use this user's ready engine, if there is one."""
         engine = _tracker_engines.get(self.user_key)

@@ -195,6 +195,18 @@ def hosted(monkeypatch):
 
 
 @pytest.fixture
+def rejected_token(monkeypatch):
+    """The Demo tracker refuses the token at once, as an expired one is
+    refused: TrackerManager catches it, so the start ends NO_CUSTOMERS and
+    the user's trackers are not_connected within the pause after it."""
+    def refused(self):
+        raise ConnectionError("401 Unauthorized: the token has expired")
+
+    for provider in (DemoProvider, DemoJiraProvider):  # the Jira-like one connects its own way
+        monkeypatch.setattr(provider, "connect", refused)
+
+
+@pytest.fixture
 def slow_connect(monkeypatch):
     """The Demo tracker connects only once `.set()`."""
     release = threading.Event()
@@ -813,6 +825,27 @@ def test_while_the_trackers_connect_every_route_is_409(client, db, slow_connect)
     slow_connect.set()
     _ready(client)
     assert _detail(client, ids[SHOP], 103)["connected"] is True
+
+
+@pytest.mark.postgres
+def test_while_the_trackers_could_not_connect_every_route_is_409_not_connected(
+        client, db, rejected_token):
+    """Within the pause after a start that did not connect (spec D17's
+    Q36): D8's message for a missing connection, never "No such work item"
+    (no engine, so no cache, to tell)."""
+    ids = _ids(db)
+    assert client.get("/api/tracker/sync").json()["state"] == "connecting"
+    started = core_app._tracker_background_starts[1]
+    _until(started.done)
+    assert client.get("/api/tracker/sync").json()["state"] == "not_connected"
+
+    for response in _every_route(client, ids[SHOP], 103):
+        assert (response.status_code, response.json()) == (
+            409, {"detail": f"Not connected to {TRACKER}"}), response.request.url
+    for response in _every_route(client, ids["Acme"], 103):  # no tracker to connect
+        assert (response.status_code, response.json()) == (
+            404, {"detail": routes_work_items.NO_SUCH_ITEM}), response.request.url
+    assert core_app._tracker_background_starts[1] is started  # nothing started meanwhile
 
 
 @pytest.mark.postgres

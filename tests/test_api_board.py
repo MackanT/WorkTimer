@@ -3,7 +3,8 @@ state, the tabs and the combined levels) and GET /api/board/items (a tab's
 or the combined board's columns, cards and Done zone, searched on the
 server). A tab's last sync is when a sync last wrote its customer's items
 (ticket 24, D17's Q30), set here as the admin where a test needs a known
-time.
+time. Within the pause after a start that did not connect every board route
+answers not_connected, 200 with nothing listed (ticket 25, D17's Q31).
 
 With the Demo tracker (WORKTIMER_DEMO=1), as the seed sets it up: user 1's
 Demo Webshop on both its projects (Webshop on Agile, main; Data Platform on
@@ -182,6 +183,24 @@ def slow_connect(monkeypatch):
     monkeypatch.setattr(DemoProvider, "connect", waiting)
     yield release
     release.set()
+
+
+@pytest.fixture
+def no_connect(monkeypatch):
+    """Starting the user's trackers does not connect: connecting them
+    raises, as a start that fails does (NOT_CONNECTED), until `.clear()`."""
+    failing = threading.Event()
+    failing.set()
+    setup = wt_globals.TrackerEngine.setup_manager
+
+    async def failing_setup(self):
+        if failing.is_set():
+            raise ConnectionError("The tracker does not answer")
+        await setup(self)
+
+    monkeypatch.setattr(wt_globals.TrackerEngine, "setup_manager", failing_setup)
+    yield failing
+    failing.clear()
 
 
 @pytest.fixture
@@ -372,6 +391,34 @@ def test_connecting_and_the_first_sync_with_nothing_cached(client, db, slow_conn
 
     fetches.set()
     assert _ready(client)["syncing"] is False
+
+
+@pytest.mark.postgres
+def test_within_the_pause_after_a_start_that_did_not_connect_every_route_is_not_connected(
+        client, db, no_connect):
+    assert _board(client)["state"] == "connecting"  # the start, in the background
+    started = core_app._tracker_background_starts[1]
+    _until(started.done)
+    assert core_app.tracker_paused(1) > 0 and core_app.get_tracker_engine(1) is None
+
+    assert _board(client) == {"state": "not_connected", **NOT_READY}
+    for params in ({"tab": WEBSHOP_TAB, "type": "User Story"},
+                   {"combined": "true", "level": "Working items"},
+                   {"tab": "No such tab", "type": "Nothing"}):  # nothing to look up yet
+        assert _items(client, **params) == {"state": "not_connected", **NO_ITEMS}, params
+    tree = client.get("/api/board/tree", params={"tab": WEBSHOP_TAB})
+    assert (tree.status_code, tree.json()) == (200, {
+        "state": "not_connected", "rows": [], "focus_options": [], "default_focus": None,
+        "columns": []})
+    assert core_app._tracker_background_starts[1] is started  # nothing started meanwhile
+
+    # The minute is up: the next call connects again, and the board comes.
+    no_connect.clear()
+    ended, outcome = core_app._tracker_not_connected[1]
+    core_app._tracker_not_connected[1] = (ended - core_app.TRACKER_RETRY_PAUSE - 1, outcome)
+    assert _board(client) == {"state": "connecting", **NOT_READY}
+    assert core_app._tracker_background_starts[1] is not started
+    assert {t["key"] for t in _ready(client)["tabs"]} == {HELP, WEBSHOP_TAB, PLATFORM_TAB}
 
 
 @pytest.mark.postgres

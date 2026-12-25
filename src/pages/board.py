@@ -24,7 +24,7 @@ page only draws it.
 import asyncio
 from nicegui import app, context, ui
 from .. import board_data, work_items
-from ..core.app import AppCore, get_tracker_engine
+from ..core.app import API_PAUSE, AppCore, get_tracker_engine, tracker_paused
 from ..services.services import CONNECTING, TrackerSyncService
 from ..user_paths import pref_key
 from .. import helpers
@@ -34,6 +34,11 @@ from ..trackers.base import DEFAULT_TYPE_HIERARCHY
 from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, WORKING_LEVEL, category_of,
                                 combined_column)
 from .hierarchy import create_hierarchy_view
+
+# The user's last start of their trackers did not connect (spec next-ui-build-7
+# D17's Q31): the new app's Board and Settings › Trackers say the same.
+COULD_NOT_CONNECT = ("Could not connect to your trackers. "
+                     "Check their tokens under Settings › Trackers.")
 
 
 _BOARD_CSS = """<style>
@@ -179,6 +184,17 @@ async def board_page():
         still connecting). The board says so rather than that there is no
         tracker data; once the engine is ready "devops_refreshed" redraws it."""
         return trackers["state"] == CONNECTING and get_tracker_engine(core.user_key) is None
+
+    def _could_not_connect() -> bool:
+        """No engine of the user's is ready, a customer of theirs has a
+        tracker, and their last start did not connect (spec D17's Q31, Q35):
+        within the pause after it (tracker_paused, the API's API_PAUSE:
+        NOT_CONNECTED, a timeout or an error, or NO_CUSTOMERS, every tracker
+        refused, as an expired token is), or this tab's own last start ended
+        NO_CUSTOMERS, after which it does not retry by itself. The board
+        says so rather than "Connecting…", which no start is making then."""
+        return _connecting() and (tracker_paused(core.user_key, API_PAUSE) > 0
+                                  or core.tracker_start_found_no_customers)
 
     # ── data (src/board_data.py) ───────────────────────────────────────────────
     def _by_state(wtype: str) -> bool:
@@ -486,7 +502,10 @@ async def board_page():
 
         if not cust:
             with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
-                if _connecting():
+                if _could_not_connect():
+                    ui.icon("cloud_off", size="xl").classes(f"text-{muted}")
+                    ui.label(COULD_NOT_CONNECT).classes(f"text-{muted} mt-2")
+                elif _connecting():
                     ui.spinner(size="xl").classes(f"text-{muted}")
                     ui.label("Connecting to your trackers…").classes(f"text-{muted} mt-2")
                     ui.label(

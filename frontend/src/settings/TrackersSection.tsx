@@ -12,8 +12,12 @@
  * - **Sync:** GET /api/tracker/sync (D7). Ready, the last sync and the last
  *   full sync, in the user's zone ("Today, 15:40", "Monday 21 December,
  *   09:12"), with Sync now and Full sync; "Connecting to your trackers…"
- *   while they connect, and "No customer uses a tracker yet." without one,
- *   both buttons disabled then, and while a sync runs, whoever started it.
+ *   while they connect; "Could not connect to your trackers. Check their
+ *   tokens under Settings › Trackers." with Try again (the status asked for
+ *   at once) when their last start did not connect (`not_connected`, spec
+ *   next-ui-build-7 D17's Q31); and "No customer uses a tracker yet."
+ *   without one; both buttons disabled then, and while a sync runs, whoever
+ *   started it.
  *   The one started here (POST /api/tracker/sync, which answers at once)
  *   reads "Syncing…" or "Syncing everything…" until a status says nothing
  *   runs, and its outcome is then a notification, an error one when it did
@@ -28,9 +32,11 @@
  *   none of those lands after it and ends the sync early (ticket 18; rather
  *   than waiting for a status with its result's id, which a restarted
  *   server, counting from 1 again, might never give). The status
- *   is asked for every 2 s while a sync runs, and while the trackers connect,
- *   so the card moves on by itself; it is asked for again when a tracker is
- *   saved or deleted, which restarts the connection.
+ *   is asked for every 2 s while a sync runs, while the trackers connect,
+ *   and while they could not (once the server's pause after that start is
+ *   over the next ask connects them again), so the card moves on by itself;
+ *   it is asked for again when a tracker is saved or deleted, which restarts
+ *   the connection.
  * - **Work item settings:** they move here with the Board; until then "Open
  *   the old Settings" loads NiceGUI's Settings on its Trackers tab.
  */
@@ -39,6 +45,7 @@ import {
   makeStyles,
   mergeClasses,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Spinner,
   tokens,
@@ -72,6 +79,9 @@ export const FULL_SYNC = "Full sync";
 export const SYNCING = "Syncing…";
 export const SYNCING_ALL = "Syncing everything…";
 export const CONNECTING = "Connecting to your trackers…";
+export const COULD_NOT_CONNECT =
+  "Could not connect to your trackers. Check their tokens under Settings › Trackers.";
+export const TRY_AGAIN = "Try again";
 export const NO_TRACKER_CUSTOMERS = "No customer uses a tracker yet.";
 
 export const WORK_ITEMS_TITLE = "Work item settings";
@@ -82,7 +92,7 @@ export const WORK_ITEMS_TEXT =
 export const OLD_TRACKER_SETTINGS = "/settings?tab=devops";
 export const OPEN_OLD_SETTINGS = "Open the old Settings";
 
-/** How often the sync status is asked for while a sync runs or the trackers connect. */
+/** How often the sync status is asked for while a sync runs, the trackers connect or could not. */
 export const SYNC_POLL_MS = 2000;
 
 /**
@@ -232,7 +242,9 @@ function Sync() {
     queryFn: ({ signal }) => api.get("/api/tracker/sync", { signal }),
     refetchInterval: (query) => {
       const data = query.state.data;
-      const moving = data !== undefined && (data.running || data.state === "connecting");
+      const moving =
+        data !== undefined &&
+        (data.running || data.state === "connecting" || data.state === "not_connected");
       return moving && !isSignedOut() ? SYNC_POLL_MS : false;
     },
   });
@@ -292,6 +304,14 @@ function Sync() {
       {data?.state === "none" && <p className={styles.text}>{NO_TRACKER_CUSTOMERS}</p>}
       {data?.state === "connecting" && (
         <Spinner size="tiny" label={CONNECTING} className={styles.spinner} />
+      )}
+      {data?.state === "not_connected" && (
+        <MessageBar intent="warning">
+          <MessageBarBody>{COULD_NOT_CONNECT}</MessageBarBody>
+          <MessageBarActions>
+            <Button onClick={() => void status.refetch()}>{TRY_AGAIN}</Button>
+          </MessageBarActions>
+        </MessageBar>
       )}
       {ready && (
         <dl className={styles.times}>

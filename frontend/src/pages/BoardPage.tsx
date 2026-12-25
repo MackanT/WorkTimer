@@ -9,8 +9,13 @@
  *   the other view's address and marks the one shown (aria-pressed), and at
  *   its end the sync line with Sync now (BoardToolbar.tsx's SyncLine).
  * - Under it, once the tabs are known (useBoard.ts): the toolbar, or instead
- *   "Connecting to your trackers…", the first sync's "Syncing…", or that
- *   there is no board.
+ *   "Connecting to your trackers…", the first sync's "Syncing…", that there
+ *   is no board, or, when the trackers' last start did not connect
+ *   (`not_connected`, spec D17's Q31), "Could not connect to your trackers.
+ *   Check their tokens under Settings › Trackers." with Try again, which
+ *   asks for the state again at once. The page asks every 5 s meanwhile, as
+ *   while they connect, so it connects by itself once the server's pause is
+ *   over. The views show nothing then (no tab).
  * - The view: the columns (Columns.tsx) or the tree (HierarchyView.tsx),
  *   always there, both with the filters (types.ts; their tab is null while
  *   there is none to show) and `onOpen`: a card's title, a child, a Done-popup
@@ -27,6 +32,7 @@
  * /next/board shows the app's "This page does not exist.".
  */
 import {
+  Button,
   createFocusOutlineStyle,
   makeStyles,
   MessageBar,
@@ -37,10 +43,17 @@ import {
 } from "@fluentui/react-components";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { useMatch, useNavigate } from "react-router";
+import { Link, useMatch, useNavigate } from "react-router";
 import { api, errorMessage } from "../api/client";
 import { SignedOutError } from "../api/session";
-import { BoardNotice, BoardToolbar, SyncLine, type BoardNoticeKind } from "../board/BoardToolbar";
+import {
+  BoardNotice,
+  BoardToolbar,
+  SyncLine,
+  TRACKER_SETTINGS,
+  TRACKER_SETTINGS_PATH,
+  type BoardNoticeKind,
+} from "../board/BoardToolbar";
 import { Columns } from "../board/Columns";
 import { HierarchyView } from "../board/HierarchyView";
 import { readPrefs, rememberPref } from "../board/prefs";
@@ -52,6 +65,11 @@ import { slate } from "../theme";
 
 /** The page's title. */
 const TITLE = "Board";
+
+/** The trackers' last start did not connect (`not_connected`). */
+export const COULD_NOT_CONNECT = "Could not connect to your trackers.";
+export const CHECK_TOKENS = "Check their tokens under";
+export const TRY_AGAIN = "Try again";
 
 /** Each view's address inside /next (react-router's, under the basename). */
 const VIEW_PATHS: Readonly<Record<BoardView, string>> = {
@@ -123,6 +141,32 @@ const useStyles = makeStyles({
     ":hover": { backgroundColor: slate[100], color: slate[900] },
   },
   loading: { justifyContent: "flex-start" },
+  // The not-connected notice, as BoardToolbar's: centred under the title row.
+  notice: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "10px",
+    padding: "72px 16px",
+    textAlign: "center",
+  },
+  noticeIcon: { color: slate[400] },
+  noticeTitle: {
+    margin: 0,
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  noticeText: { margin: 0, maxWidth: "440px", color: slate[400] },
+  link: {
+    color: tokens.colorBrandForegroundLink,
+    fontWeight: tokens.fontWeightSemibold,
+    textDecorationLine: "underline",
+    textUnderlineOffset: "2px",
+    borderRadius: tokens.borderRadiusSmall,
+    ":hover": { color: tokens.colorBrandForegroundLinkHover },
+    ...createFocusOutlineStyle(),
+  },
 });
 
 export function BoardPage() {
@@ -191,6 +235,7 @@ function Toolbar({ view, board }: { view: BoardView; board: Board }) {
   if (data === undefined || board.loading) {
     return <Spinner size="tiny" label="Loading…" className={styles.loading} />;
   }
+  if (data.state === "not_connected") return <NotConnected onRetry={board.retry} />;
   const notice: BoardNoticeKind | null =
     data.state === "connecting" ? "connecting" : data.syncing ? "syncing" : null;
   if (notice !== null) return <BoardNotice kind={notice} />;
@@ -211,6 +256,27 @@ function Toolbar({ view, board }: { view: BoardView; board: Board }) {
       onInclDone={board.setInclDone}
       onCombined={board.setCombined}
     />
+  );
+}
+
+/** The trackers' last start did not connect: what to check, and Try again. */
+function NotConnected({ onRetry }: { onRetry: () => void }) {
+  const styles = useStyles();
+  return (
+    <div role="status" className={styles.notice}>
+      <Icon name="warn" size={28} className={styles.noticeIcon} />
+      <p className={styles.noticeTitle}>{COULD_NOT_CONNECT}</p>
+      <p className={styles.noticeText}>
+        {CHECK_TOKENS}{" "}
+        <Link to={TRACKER_SETTINGS_PATH} className={styles.link}>
+          {TRACKER_SETTINGS}
+        </Link>
+        .
+      </p>
+      <Button appearance="outline" onClick={onRetry}>
+        {TRY_AGAIN}
+      </Button>
+    </div>
   );
 }
 

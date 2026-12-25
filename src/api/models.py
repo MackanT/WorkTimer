@@ -300,9 +300,10 @@ class TrackerOptions(BaseModel):
 
 # ── The tracker sync (GET/POST /api/tracker/sync, spec next-ui-build-5 D7) ──
 
-SyncState = Literal["none", "connecting", "ready"]
+SyncState = Literal["none", "connecting", "not_connected", "ready"]
 """Where the user's trackers are: no customer uses one, the engine is
-connecting (or waits out its pause after a connect that failed), or ready."""
+connecting, the last start did not connect (the pause after it, when no
+start runs; spec next-ui-build-7 D17's Q31), or ready."""
 
 
 class SyncResult(BaseModel):
@@ -329,8 +330,9 @@ class SyncStatus(BaseModel):
 
     state: SyncState = Field(
         description="none: no customer of the user's uses a tracker; connecting: the "
-                    "trackers are connecting, or wait out a minute's pause after a connect "
-                    "that failed (asking starts them); ready: they can be synced")
+                    "trackers are connecting (asking starts them); not_connected: their last "
+                    "start did not connect, and for a minute after it none starts (asking "
+                    "after that starts them again); ready: they can be synced")
     running: bool = Field(
         description="A sync is under way, whoever started it: the first one after "
                     "connecting, the hourly and nightly ones, or Sync now. Poll every 2 s "
@@ -1807,9 +1809,10 @@ class BoardTabs(BaseModel):
 
     state: SyncState = Field(
         description="As GET /api/tracker/sync says it: none: no customer of the user's uses a "
-                    "tracker; connecting: the trackers are connecting, or wait out a minute's "
-                    "pause after a connect that failed (asking starts them), with no tabs yet; "
-                    "ready: the tabs are listed")
+                    "tracker; connecting: the trackers are connecting (asking starts them), "
+                    "with no tabs yet; not_connected: their last start did not connect, and "
+                    "for a minute after it none starts, with no tabs; ready: the tabs are "
+                    "listed")
     syncing: bool = Field(
         description="The first sync since the trackers connected runs and nothing is cached "
                     "yet: the Board says Syncing… until it ends")
@@ -1911,8 +1914,8 @@ class BoardItems(BaseModel):
     Done zone."""
 
     state: SyncState = Field(
-        description="As GET /api/board's: ready, or none / connecting with no columns and an "
-                    "empty Done zone")
+        description="As GET /api/board's: ready, or none / connecting / not_connected with "
+                    "no columns and an empty Done zone")
     columns: list[BoardColumn] = Field(
         description="The columns in board order, the Done column only with Incl. done and a "
                     "search")
@@ -1976,8 +1979,8 @@ class BoardTree(BaseModel):
     the Focus choices and the board columns in view."""
 
     state: SyncState = Field(
-        description="As GET /api/board's: ready, or none / connecting with no rows, no "
-                    "Focus choices and no columns")
+        description="As GET /api/board's: ready, or none / connecting / not_connected with "
+                    "no rows, no Focus choices and no columns")
     rows: list[BoardTreeRow] = Field(
         description="The rows in tree order: the focused item's subtree, or the whole tree; "
                     "done and removed items only with closed")

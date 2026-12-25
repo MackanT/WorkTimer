@@ -4,6 +4,10 @@
 - switching to the Hierarchy keeps the tab's tracker project, its focus and
   its open task lists;
 - while the trackers connect, the Board says "Connecting to your trackers…";
+  within the pause after a start that did not connect it says it could not
+  connect (ticket 25, D17's Q31), and once the pause is over Connecting again,
+  unless the tab's own start found every tracker refused (NO_CUSTOMERS, as
+  an expired token is: Q35), after which it does not retry by itself;
 - the tab group is labelled "Board";
 - a customer that is not connected keeps its task level's columns (its
   states) without a process to ask.
@@ -37,6 +41,17 @@ pytestmark = [pytest.mark.module_under_test(root), pytest.mark.asyncio(loop_scop
 
 CONNECTING = "Connecting to your trackers…"
 NO_BOARD = "No customers with tracker data available."
+COULD_NOT_CONNECT = ("Could not connect to your trackers. "
+                     "Check their tokens under Settings › Trackers.")
+
+
+class _NoConnect:
+    """A tracker engine whose start does not connect: connecting fails."""
+
+    syncing = False
+
+    async def setup_manager(self):
+        raise ConnectionError("The tracker does not answer")
 
 
 async def _until(check, tries: int = 60):
@@ -211,18 +226,42 @@ async def test_a_disconnected_customers_task_level_shows_its_states(user: User):
 
 
 async def test_while_the_trackers_connect_the_board_says_so(user: User, monkeypatch):
-    """No tracker: no customers with tracker data. A customer with a tracker
-    and no engine ready yet: a spinner and "Connecting to your trackers…".
-    Once the engine is up with no board, the empty state again. Last: it
-    links a seeded customer to a tracker."""
+    """No tracker: no customers with tracker data, also within the pause
+    after a start that did not connect. A customer with a tracker and no
+    engine ready yet: a spinner and "Connecting to your trackers…". Within
+    the pause after the user's last start ended NOT_CONNECTED: that it could
+    not connect, with no button; once the pause is over, Connecting again.
+    A rejected token, this tab's own start ending NO_CUSTOMERS: could not
+    connect, within the pause and after it. Once the engine is up with no
+    board, the empty state again. Last: it links a seeded customer to a
+    tracker."""
     from src.globals import TrackerEngine
+    from src.pages import board
     from src.pages.board import board_page
     from src.tracker_manager import TrackerManager
+    from src import pat_crypto
+    from src.trackers.azure import AzureDevOpsProvider
 
+    assert board.COULD_NOT_CONNECT == COULD_NOT_CONNECT
+    monkeypatch.setattr(core_app, "_tracker_not_connected", {})  # no pause of another test's
     await user.open("/time")
     await page_built()
     core = core_app._app_cores[user.client.id]
     assert core.tracker_engine is None and core_app.get_tracker_engine(core.user_key) is None
+    log = logging.getLogger("board_fixes.engine")
+
+    def pause_over():
+        ended, outcome = core_app._tracker_not_connected[core.user_key]
+        core_app._tracker_not_connected[core.user_key] = (
+            ended - core_app.TRACKER_RETRY_PAUSE - 1, outcome)
+
+    def notice_alone(shown) -> bool:
+        """The notice saying it could not connect: in its own column, with
+        no button and no spinner beside it."""
+        [label] = [d for d in shown.descendants()
+                   if isinstance(d, ui.label) and d.text == COULD_NOT_CONNECT]
+        notice = label.parent_slot.parent
+        return not [d for d in notice.descendants() if isinstance(d, (ui.button, ui.spinner))]
 
     with user.client:
         with ui.column() as first:
@@ -230,18 +269,99 @@ async def test_while_the_trackers_connect_the_board_says_so(user: User, monkeypa
     await user.should_see(NO_BOARD)
     await user.should_not_see(CONNECTING)
 
+    # No tracker to connect: no board, within a pause too.
+    assert await core_app.start_tracker_engine(
+        core.user_key, _NoConnect(), log) == core_app.NOT_CONNECTED
+    assert core_app.tracker_paused(core.user_key) > 0
+    with user.client:
+        first.delete()
+        with ui.column() as no_tracker:
+            await board_page()
+    await user.should_see(NO_BOARD)
+    await user.should_not_see(COULD_NOT_CONNECT)
+    pause_over()
+
     await core.query_engine.function_db("insert_tracker", "Ops DevOps", "devops",
                                         org_url="ops", pat_token="pat")
     await core.query_engine.function_db("update_customer", "Beta", "Beta",
                                         tracker_name="Ops DevOps")
     with user.client:
-        first.delete()
-        await board_page()
+        no_tracker.delete()
+        with ui.column() as connecting:
+            await board_page()
         assert _of(user, ui.spinner)
     await user.should_see(CONNECTING)
     await user.should_not_see(NO_BOARD)
+    await user.should_not_see(COULD_NOT_CONNECT)
 
-    log = logging.getLogger("board_fixes.engine")
+    # The user's last start did not connect: within the pause after it the
+    # board says so, without a button (nothing to try: the pause holds every
+    # start back) and without a spinner.
+    assert await core_app.start_tracker_engine(
+        core.user_key, _NoConnect(), log) == core_app.NOT_CONNECTED
+    assert core_app.tracker_paused(core.user_key) > 0
+    with user.client:
+        connecting.delete()
+        with ui.column() as paused:
+            await board_page()
+        assert notice_alone(paused)
+    await user.should_see(COULD_NOT_CONNECT)
+    await user.should_not_see(CONNECTING)
+    await user.should_not_see(NO_BOARD)
+
+    # The pause is over: the next start connects again, so Connecting… again.
+    pause_over()
+    assert not core_app.tracker_paused(core.user_key, core_app.API_PAUSE)
+    with user.client:
+        paused.delete()
+        with ui.column() as again:
+            await board_page()
+        assert _of(user, ui.spinner)
+    await user.should_see(CONNECTING)
+    await user.should_not_see(COULD_NOT_CONNECT)
+
+    # A rejected token (every tracker refuses it at once, as an expired one
+    # is): TrackerManager catches the refusal, so this tab's own start ends
+    # NO_CUSTOMERS. That tab does not retry by itself, so its board says it
+    # could not connect within the pause and after it, never Connecting….
+    refusals = []
+
+    def refused(self):
+        refusals.append(self)
+        raise ConnectionError("401 Unauthorized: the token has expired")
+
+    async def online() -> bool:
+        return True
+
+    monkeypatch.setattr(AzureDevOpsProvider, "connect", refused)
+    # The token reads: the module's shared data layer keeps its key in the
+    # first test's data folder, not this test's.
+    monkeypatch.setattr(pat_crypto, "decrypt_pat", lambda value, db_file, log: "pat")
+    monkeypatch.setattr(core, "_check_internet", online)
+    monkeypatch.setattr(core, "_tracker_last_attempt", 0)  # this tab's 60 s cooldown aside
+    assert not core.tracker_start_found_no_customers
+    await core.initialize_trackers()
+
+    assert len(refusals) == 1 and core.tracker_start_found_no_customers
+    assert core_app._tracker_not_connected[core.user_key][1] == core_app.NO_CUSTOMERS
+    assert core_app.get_tracker_engine(core.user_key) is None
+    with user.client:
+        again.delete()
+        with ui.column() as rejected:
+            await board_page()
+        assert notice_alone(rejected)
+    await user.should_see(COULD_NOT_CONNECT)
+    await user.should_not_see(CONNECTING)
+
+    pause_over()
+    assert not core_app.tracker_paused(core.user_key, core_app.API_PAUSE)
+    with user.client:
+        rejected.delete()
+        await board_page()
+    await user.should_see(COULD_NOT_CONNECT)
+    await user.should_not_see(CONNECTING)
+    assert len(refusals) == 1  # nothing tried again
+
     engine = TrackerEngine(core.query_engine, log)
     engine.manager = TrackerManager.__new__(TrackerManager)
     engine.manager.clients, engine.manager.log = {}, log

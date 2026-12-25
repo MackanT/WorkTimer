@@ -4,6 +4,8 @@
  * sync line, and how the page stays current.
  *
  * - **The tabs:** GET /api/board (TABS_KEY), with the trackers' state.
+ *   `retry` (the not-connected notice's Try again) asks for it and the sync
+ *   status again at once.
  * - **The filters** (useBoard), the views' BoardFilters:
  *   - a tab opens on its preferred type; changing tab keeps the type if the
  *     new tab has it, else takes its preferred type;
@@ -16,7 +18,9 @@
  *     remembered tab's, Combined or not.
  * - **Staying current** (useSyncStatus): GET /api/tracker/sync, Settings ›
  *   Trackers' key, every 30 s, and every 5 s while a sync runs or the
- *   trackers connect (the first sync follows the connection). The board's
+ *   trackers connect (the first sync follows the connection), or could not
+ *   connect (`not_connected`: once the server's pause after the start that
+ *   failed is over, the next check connects them again). The board's
  *   data (BOARD_KEY) loads again when last_sync, last_full_sync or the state
  *   changed, or a sync ended, whichever app ran it, and when the browser tab
  *   is shown again. Nothing is asked while the tab is hidden (TanStack
@@ -58,21 +62,25 @@ type SyncResult = components["schemas"]["SyncResult"];
 
 /** How often the sync status is asked for. */
 export const SYNC_CHECK_MS = 30_000;
-/** How often while a sync runs or the trackers connect. */
+/** How often while a sync runs, or the trackers connect or could not. */
 export const SYNC_RUNNING_CHECK_MS = 5_000;
 /** How long the search waits after the last key. */
 export const SEARCH_DELAY_MS = 250;
 
 // ── Staying current ─────────────────────────────────────────────────────────
 
+/** The trackers are on their way: connecting, or not connected until the next try. */
+const ON_THE_WAY: readonly SyncStatus["state"][] = ["connecting", "not_connected"];
+
 /**
- * The sync status's next check after `status`: 5 s while a sync runs or the
- * trackers connect, else 30 s; none while the browser tab is hidden or the
- * session has ended.
+ * The sync status's next check after `status`: 5 s while a sync runs, the
+ * trackers connect or they could not connect (the next check after the
+ * server's pause connects them again), else 30 s; none while the browser
+ * tab is hidden or the session has ended.
  */
 export function syncCheckInterval(status: SyncStatus | undefined): number | false {
   if (isSignedOut() || document.visibilityState === "hidden") return false;
-  const moving = status !== undefined && (status.running || status.state === "connecting");
+  const moving = status !== undefined && (status.running || ON_THE_WAY.includes(status.state));
   return moving ? SYNC_RUNNING_CHECK_MS : SYNC_CHECK_MS;
 }
 
@@ -221,6 +229,8 @@ export interface Board {
   /** GET /api/tracker/sync's last answer. */
   status: SyncStatus | undefined;
   sync: SyncNow;
+  /** Try again: the sync status and the tabs asked for again at once. */
+  retry: () => void;
   /** The tab shown (the Hierarchy's, and the Board's unless Combined); null with none. */
   tab: BoardTab | null;
   /** What the views show. */
@@ -303,6 +313,10 @@ export function useBoard(view: BoardView): Board {
     loading: tabs.isPending || !userKnown,
     status: status.data,
     sync,
+    retry: () => {
+      void queryClient.invalidateQueries({ queryKey: SYNC_STATUS_KEY });
+      void queryClient.invalidateQueries({ queryKey: TABS_KEY });
+    },
     tab,
     filters,
     search,

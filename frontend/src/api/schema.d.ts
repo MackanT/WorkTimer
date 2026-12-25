@@ -15,9 +15,10 @@ export interface paths {
          * Board
          * @description The Board's tabs and the combined board's levels, once the user's
          *     trackers are ready. Never waits: while they connect the state is
-         *     connecting, with no tabs, and they are started in the background (not
-         *     within a minute after a connect that failed). syncing says the first
-         *     sync runs with nothing cached yet.
+         *     connecting, with no tabs, and they are started in the background;
+         *     within a minute after a start that did not connect it is not_connected,
+         *     with no tabs, and nothing is started. syncing says the first sync runs
+         *     with nothing cached yet.
          */
         get: operations["board"];
         put?: never;
@@ -1212,8 +1213,9 @@ export interface paths {
          *     sync runs (whoever started it), when the last incremental and full
          *     syncs ended and how their last Sync now or Full sync ended, the times
          *     in the user's zone. Never waits: while the trackers are not connected
-         *     the answer is connecting, and they are started in the background (not
-         *     within a minute after a connect that failed).
+         *     the answer is connecting, and they are started in the background; within
+         *     a minute after a start that did not connect it is not_connected, and
+         *     nothing is started.
          */
         get: operations["sync_status"];
         put?: never;
@@ -1224,8 +1226,9 @@ export interface paths {
          *     once, running, with the id its result will get (result_id): a full sync
          *     can take minutes. Poll GET /api/tracker/sync while it runs; once it has
          *     ended, the last_result with that id says how. 409 "A sync is already
-         *     running" while one runs, and "Your trackers are still connecting" while
-         *     the state is not ready.
+         *     running" while one runs, "Your trackers are still connecting" while
+         *     they connect, and "Could not connect to your trackers. …" within the
+         *     pause after a start that did not connect (not_connected).
          */
         post: operations["start_sync"];
         delete?: never;
@@ -2024,10 +2027,10 @@ export interface components {
             done: components["schemas"]["BoardDoneZone"];
             /**
              * State
-             * @description As GET /api/board's: ready, or none / connecting with no columns and an empty Done zone
+             * @description As GET /api/board's: ready, or none / connecting / not_connected with no columns and an empty Done zone
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * BoardParent
@@ -2153,10 +2156,10 @@ export interface components {
             combined_levels: string[];
             /**
              * State
-             * @description As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them), with no tabs yet; ready: the tabs are listed
+             * @description As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them), with no tabs yet; not_connected: their last start did not connect, and for a minute after it none starts, with no tabs; ready: the tabs are listed
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
             /**
              * Syncing
              * @description The first sync since the trackers connected runs and nothing is cached yet: the Board says Syncing… until it ends
@@ -2196,10 +2199,10 @@ export interface components {
             rows: components["schemas"]["BoardTreeRow"][];
             /**
              * State
-             * @description As GET /api/board's: ready, or none / connecting with no rows, no Focus choices and no columns
+             * @description As GET /api/board's: ready, or none / connecting / not_connected with no rows, no Focus choices and no columns
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * BoardTreeRow
@@ -4463,10 +4466,10 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * SyncStatus
@@ -4493,10 +4496,10 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * TimeCustomer

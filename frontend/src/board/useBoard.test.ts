@@ -174,11 +174,12 @@ afterEach(() => {
 });
 
 describe("the sync check's interval", () => {
-  it("is 30 s, 5 s while a sync runs or the trackers connect", () => {
+  it("is 30 s, 5 s while a sync runs or the trackers connect, or could not", () => {
     expect(syncCheckInterval(undefined)).toBe(SYNC_CHECK_MS);
     expect(syncCheckInterval(STATUS)).toBe(30_000);
     expect(syncCheckInterval({ ...STATUS, running: true })).toBe(5_000);
     expect(syncCheckInterval({ ...STATUS, state: "connecting" })).toBe(SYNC_RUNNING_CHECK_MS);
+    expect(syncCheckInterval({ ...STATUS, state: "not_connected" })).toBe(SYNC_RUNNING_CHECK_MS);
     expect(syncCheckInterval({ ...STATUS, state: "none" })).toBe(SYNC_CHECK_MS);
   });
 
@@ -257,6 +258,54 @@ describe("staying current", () => {
 
     await later(SYNC_RUNNING_CHECK_MS);
     expect(sent(CHECK)).toBe(2);
+  });
+
+  it("checks every 5 s while the trackers could not connect, until they do", async () => {
+    const notConnected = {
+      ...READY,
+      state: "not_connected" as const,
+      tabs: [],
+      combined_levels: [],
+    };
+    mockServer({
+      board: notConnected,
+      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+    });
+    const { result } = renderBoard();
+    await waitFor(() => expect(result.current.tabs.data?.state).toBe("not_connected"));
+    expect(result.current.tab).toBeNull();
+    expect(result.current.sync.ready).toBe(false);
+
+    await later(SYNC_RUNNING_CHECK_MS);
+    expect(sent(CHECK)).toBe(2);
+    expect(sent(BOARD)).toBe(1); // the same answer: nothing loaded again
+
+    // The server's pause is over: the next check starts a connect, which then connects.
+    server.board = { ...notConnected, state: "connecting" };
+    server.status = { ...server.status, state: "connecting" };
+    await later(SYNC_RUNNING_CHECK_MS);
+    await waitFor(() => expect(result.current.tabs.data?.state).toBe("connecting"));
+    server.board = READY;
+    server.status = STATUS;
+    await later(SYNC_RUNNING_CHECK_MS);
+
+    await waitFor(() => expect(result.current.tab?.key).toBe("Demo Helpdesk"));
+  });
+
+  it("asks for the sync status and the tabs again at once on Try again (retry)", async () => {
+    mockServer({
+      board: { ...READY, state: "not_connected", tabs: [], combined_levels: [] },
+      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+    });
+    const { result } = renderBoard();
+    await waitFor(() => expect(result.current.status?.state).toBe("not_connected"));
+    await waitFor(() => expect(result.current.tabs.data?.state).toBe("not_connected"));
+    expect([sent(CHECK), sent(BOARD)]).toEqual([1, 1]);
+
+    act(() => result.current.retry());
+    await later(0);
+
+    expect([sent(CHECK), sent(BOARD)]).toEqual([2, 2]);
   });
 
   it("loads the board again when the last sync changed, in either app", async () => {

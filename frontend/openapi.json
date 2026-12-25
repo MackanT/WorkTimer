@@ -887,10 +887,11 @@
             "description": "The Done zone"
           },
           "state": {
-            "description": "As GET /api/board's: ready, or none / connecting with no columns and an empty Done zone",
+            "description": "As GET /api/board's: ready, or none / connecting / not_connected with no columns and an empty Done zone",
             "enum": [
               "none",
               "connecting",
+              "not_connected",
               "ready"
             ],
             "title": "State",
@@ -1100,10 +1101,11 @@
             "type": "array"
           },
           "state": {
-            "description": "As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them), with no tabs yet; ready: the tabs are listed",
+            "description": "As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them), with no tabs yet; not_connected: their last start did not connect, and for a minute after it none starts, with no tabs; ready: the tabs are listed",
             "enum": [
               "none",
               "connecting",
+              "not_connected",
               "ready"
             ],
             "title": "State",
@@ -1172,10 +1174,11 @@
             "type": "array"
           },
           "state": {
-            "description": "As GET /api/board's: ready, or none / connecting with no rows, no Focus choices and no columns",
+            "description": "As GET /api/board's: ready, or none / connecting / not_connected with no rows, no Focus choices and no columns",
             "enum": [
               "none",
               "connecting",
+              "not_connected",
               "ready"
             ],
             "title": "State",
@@ -4873,10 +4876,11 @@
             "type": "boolean"
           },
           "state": {
-            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced",
             "enum": [
               "none",
               "connecting",
+              "not_connected",
               "ready"
             ],
             "title": "State",
@@ -4940,10 +4944,11 @@
             "type": "boolean"
           },
           "state": {
-            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced",
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced",
             "enum": [
               "none",
               "connecting",
+              "not_connected",
               "ready"
             ],
             "title": "State",
@@ -6177,7 +6182,7 @@
   "paths": {
     "/api/board": {
       "get": {
-        "description": "The Board's tabs and the combined board's levels, once the user's\ntrackers are ready. Never waits: while they connect the state is\nconnecting, with no tabs, and they are started in the background (not\nwithin a minute after a connect that failed). syncing says the first\nsync runs with nothing cached yet.",
+        "description": "The Board's tabs and the combined board's levels, once the user's\ntrackers are ready. Never waits: while they connect the state is\nconnecting, with no tabs, and they are started in the background;\nwithin a minute after a start that did not connect it is not_connected,\nwith no tabs, and nothing is started. syncing says the first sync runs\nwith nothing cached yet.",
         "operationId": "board",
         "responses": {
           "200": {
@@ -9949,7 +9954,7 @@
     },
     "/api/tracker/sync": {
       "get": {
-        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background (not\nwithin a minute after a connect that failed).",
+        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background; within\na minute after a start that did not connect it is not_connected, and\nnothing is started.",
         "operationId": "sync_status",
         "responses": {
           "200": {
@@ -9979,7 +9984,7 @@
         ]
       },
       "post": {
-        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running, with the id its result will get (result_id): a full sync\ncan take minutes. Poll GET /api/tracker/sync while it runs; once it has\nended, the last_result with that id says how. 409 \"A sync is already\nrunning\" while one runs, and \"Your trackers are still connecting\" while\nthe state is not ready.",
+        "description": "Start a sync of the user's trackers in the background, the latest\nchanges only or (full) every work item again, and answer the status at\nonce, running, with the id its result will get (result_id): a full sync\ncan take minutes. Poll GET /api/tracker/sync while it runs; once it has\nended, the last_result with that id says how. 409 \"A sync is already\nrunning\" while one runs, \"Your trackers are still connecting\" while\nthey connect, and \"Could not connect to your trackers. …\" within the\npause after a start that did not connect (not_connected).",
         "operationId": "start_sync",
         "requestBody": {
           "content": {
