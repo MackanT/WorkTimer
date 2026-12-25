@@ -11,11 +11,17 @@ Cloud REST API (v3). Scope of this first iteration:
           Microsoft.VSTS.Common.Priority, System.Tags) — `_translate_fields`
           maps them. Board moves and state changes are workflow *transitions*
           in Jira; when the workflow forbids one, the move fails with the
-          allowed targets listed. Descriptions are written as minimal ADF
-          (paragraphs + line breaks) — saving over a richly-formatted Jira
-          description flattens it. In an update, None or a key left out
-          leaves a field, and "" clears the description and the assignee
-          (both set to null).
+          allowed targets listed. Descriptions are written from markdown as
+          ADF (_text_to_adf): paragraphs with line breaks, headings, bullet,
+          numbered and task lists, quotes, fenced code blocks, rules,
+          tables, bold / italic / inline code / links, and an image on a
+          line of its own as external media. Saving over a richly formatted
+          Jira description (an update sends it only when it was edited) can
+          still lose what that does not write: nested lists flatten to one
+          level, panels, mentions, emoji, colours and other marks to their
+          text, and images uploaded in Jira itself (file media) go. In an
+          update, None or a key left out leaves a field, and "" clears the
+          description and the assignee (both set to null).
   ATTACHMENTS — per issue, as Jira keeps them (attachments_require_item):
           upload_attachment needs the issue and returns its authenticated
           content URL, which the description embeds as external media and
@@ -983,7 +989,9 @@ class JiraProvider(TrackerProvider):
                     additional_fields=None, markdown=False, parent=None,
                     project=None):
         """Create an issue at the given hierarchy level. `markdown` is
-        accepted for signature parity — text becomes minimal ADF either way.
+        accepted for signature parity — the text is markdown either way,
+        written as ADF by _text_to_adf (what it writes and what it can't:
+        the module header).
         The success message keeps the Azure-era 'ID <n>' shape the handler
         layer regexes for the initial board-column move."""
         try:
