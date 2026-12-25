@@ -1,16 +1,18 @@
 /**
  * The shell's navigation (spec next-ui-build-1, decisions 7 and 21; decision
- * 44 of build 3; decision 53): its entries and where each goes, and the two
- * layout states the shell keeps (the rail collapsed, the phone layout).
+ * 44 of build 3; decisions 53 and 56): its entries and where each goes, and
+ * the two layout states the shell keeps (the rail collapsed, the phone
+ * layout).
  *
  * The entries are config/config_ui.yml's `navigation` without Data Input, Log
  * and Documentation: its keys, labels and order (tests/test_api_shell.py reads
  * this file and compares). Those three stay in NiceGUI's own nav only: the new
  * app covers Data Input on the Time Tracker, and Log and Documentation inside
- * Settings (spec next-ui-build-5 D10). The Time Tracker, Reports and Settings
- * have moved to the new front end: their entries are client-side routes to
- * /next/time, /next/reports (spec next-ui-build-4 D10) and /next/settings.
- * Every other entry is today's NiceGUI page, reached with a full page load.
+ * Settings (spec next-ui-build-5 D10). The Time Tracker, the Board, Reports
+ * and Settings have moved to the new front end: their entries are client-side
+ * routes to /next/time, /next/board (spec next-ui-build-7 D9), /next/reports
+ * (spec next-ui-build-4 D10) and /next/settings. Every other entry is today's
+ * NiceGUI page, reached with a full page load.
  */
 import { useCallback, useState, useSyncExternalStore } from "react";
 import type { IconName } from "./icons";
@@ -40,7 +42,7 @@ function page(href: string): NavTarget {
 
 export const NAV: readonly NavItem[] = [
   { key: "home", label: "Time Tracker", icon: "clock", target: route("/time") },
-  { key: "board", label: "Board", icon: "board", target: page("/board") },
+  { key: "board", label: "Board", icon: "board", target: route("/board") },
   { key: "reports", label: "Reports", icon: "reports", target: route("/reports") },
   { key: "query_editor", label: "Query Editor", icon: "code", target: page("/query_editor") },
   { key: "notepad", label: "Notepad", icon: "note", target: page("/notepad") },

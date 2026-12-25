@@ -3,19 +3,19 @@
  * and 25; decision 44 of build 3): the rail collapses and the browser
  * remembers it; it lists config_ui.yml's navigation without Data Input, Log
  * and Documentation, which only NiceGUI has (Log and Documentation are inside
- * Settings: spec next-ui-build-5, D10); the Time Tracker, Reports and
+ * Settings: spec next-ui-build-5, D10); the Time Tracker, Board, Reports and
  * Settings entries stay in the new app (spec next-ui-build-4, D10; build 5,
- * D10) while every other entry loads its NiceGUI page; and at a phone's width
- * (390 px) a top bar with the app's mark (the rail's, spec next-ui-build-6 D6)
- * and the running timers, nothing in it overflowing on any page, the menu as a
- * drawer with the same entries, and the cards in one column.
+ * D10; build 7, D9) while every other entry loads its NiceGUI page; and at a
+ * phone's width (390 px) a top bar with the app's mark (the rail's, spec
+ * next-ui-build-6 D6) and the running timers, nothing in it overflowing on any
+ * page, the menu as a drawer with the same entries, and the cards in one
+ * column.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { discardRunningTimers, noUpdateBadge, projectId, startTimer } from "./global-setup";
 
 /** The rail's NiceGUI entries and the pages they load (config_ui.yml's navigation). */
 const NICEGUI_PAGES = [
-  ["Board", "/board"],
   ["Query Editor", "/query_editor"],
   ["Notepad", "/notepad"],
 ] as const;
@@ -23,6 +23,7 @@ const NICEGUI_PAGES = [
 /** The rail's entries of the new app and their routes. */
 const NEW_PAGES = [
   ["Time Tracker", "/next/time"],
+  ["Board", "/next/board"],
   ["Reports", "/next/reports"],
   ["Settings", "/next/settings"],
 ] as const;
@@ -50,6 +51,8 @@ function appMark(container: Locator) {
 /** Every /next page's top bar at 390 px: the shell's pages and Settings' sections. */
 const PHONE_PAGES = [
   "/next/time",
+  "/next/board",
+  "/next/board/hierarchy",
   "/next/reports",
   "/next/settings",
   "/next/settings/general",
@@ -133,8 +136,8 @@ test("the new app's pages stay in it; the rest load NiceGUI pages", async ({ pag
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
 
   // A NiceGUI page: a full page load.
-  await nav.getByRole("link", { name: "Board", exact: true }).click();
-  await expect(page).toHaveURL(/\/board$/);
+  await nav.getByRole("link", { name: "Notepad", exact: true }).click();
+  await expect(page).toHaveURL(/\/notepad$/);
   expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(loaded);
 });
 

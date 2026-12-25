@@ -114,6 +114,36 @@ describe("Settings' routes (spec next-ui-build-5 D10)", () => {
   );
 });
 
+describe("the Board's routes (spec next-ui-build-7 D9)", () => {
+  it.each([
+    ["/next/board", "Board", "Hierarchy"],
+    ["/next/board/hierarchy", "Hierarchy", "Board"],
+  ])("%s opens the Board page on its %s view", async (path, view, other) => {
+    renderAt(path);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Board" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: view })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: other })).not.toBeInTheDocument();
+    const toggle = screen.getByRole("group", { name: "View" });
+    expect(within(toggle).getByRole("button", { name: view })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it.each(["/next/board/nowhere", "/next/board/hierarchy/more"])(
+    "%s does not exist",
+    async (path) => {
+      renderAt(path);
+
+      expect(await screen.findByText("This page does not exist.")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Board" })).not.toBeInTheDocument();
+    },
+  );
+});
+
 describe("the accent (spec next-ui-build-5 D6)", () => {
   beforeEach(() => {
     window.localStorage.removeItem(ACCENT_KEY);

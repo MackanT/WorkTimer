@@ -14,12 +14,15 @@ from ..helpers import UI_STYLES
 logger = logging.getLogger(__name__)
 
 # The new front end's pages (spec next-ui-build-1, decisions 7 and 21; spec
-# next-ui-build-4 D10; spec next-ui-build-5 D10): with the switch on
-# (WORKTIMER_NEXT_UI=1), the nav gets one more button after each page that has
-# moved, to its page in the new front end — another app, so a full page load,
-# never a NiceGUI sub page. NiceGUI keeps its own pages until 7.0.0.
+# next-ui-build-4 D10; spec next-ui-build-5 D10; spec next-ui-build-7 D9): with
+# the switch on (WORKTIMER_NEXT_UI=1), the nav gets one more button after each
+# page that has moved, to its page in the new front end — another app, so a
+# full page load, never a NiceGUI sub page. NiceGUI keeps its own pages until
+# 7.0.0.
 NEXT_TIME_PATH = "/next/time"
 NEXT_TIME_LABEL = "Time Tracker (new)"
+NEXT_BOARD_PATH = "/next/board"
+NEXT_BOARD_LABEL = "Board (new)"
 NEXT_REPORTS_PATH = "/next/reports"
 NEXT_REPORTS_LABEL = "Reports (new)"
 NEXT_SETTINGS_PATH = "/next/settings"
@@ -27,11 +30,13 @@ NEXT_SETTINGS_LABEL = "Settings (new)"
 NEXT_ICON = "fiber_new"
 # The nav items they follow (config/config_ui.yml's navigation).
 TIME_TRACKER_PATH = "/time"
+BOARD_PATH = "/board"
 REPORTS_PATH = "/reports"
 SETTINGS_PATH = "/settings"
 # {NiceGUI page: (the new button's label, its page in the new front end)}.
 NEXT_PAGES = {
     TIME_TRACKER_PATH: (NEXT_TIME_LABEL, NEXT_TIME_PATH),
+    BOARD_PATH: (NEXT_BOARD_LABEL, NEXT_BOARD_PATH),
     REPORTS_PATH: (NEXT_REPORTS_LABEL, NEXT_REPORTS_PATH),
     SETTINGS_PATH: (NEXT_SETTINGS_LABEL, NEXT_SETTINGS_PATH),
 }
@@ -158,11 +163,11 @@ class NavigationBar:
             logger.exception(f"[Navigation] ERROR creating navigation: {e}")
 
     def _render_next_button(self, label: str, path: str, nav_text: str, nav_hover: str) -> None:
-        """A page of the new front end ("Time Tracker (new)", "Reports (new)",
-        "Settings (new)"). Its click loads `path` in the tab (the client's
-        `open`): ui.navigate.to and a plain link would go through ui.sub_pages
-        first, which has no such page. Never the active button, so not in
-        self.buttons."""
+        """A page of the new front end ("Time Tracker (new)", "Board (new)",
+        "Reports (new)", "Settings (new)"). Its click loads `path` in the tab
+        (the client's `open`): ui.navigate.to and a plain link would go through
+        ui.sub_pages first, which has no such page. Never the active button, so
+        not in self.buttons."""
         button = ui.button(
             label,
             icon=NEXT_ICON,
