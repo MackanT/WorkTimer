@@ -2,6 +2,7 @@ import { QueryClientProvider, useQuery, type QueryClient } from "@tanstack/react
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import boardData from "../../../src/board_data.py?raw";
 import { createQueryClient } from "../api/client";
 import { setNotifier, type Notification } from "../shell/notify";
 import { itemsKey } from "./boardKeys";
@@ -14,6 +15,8 @@ import {
   movedText,
   notConnectedText,
   refusedText,
+  takesCards,
+  UNASSIGNED_COLUMN,
   useMove,
   type MoveTarget,
 } from "./useMove";
@@ -73,6 +76,16 @@ const STORIES: BoardItems = {
     count: 2,
     recent: [card(110, "Remember the last payment method"), card(117, "Load product images")],
   },
+};
+
+/** A story in no board column: on the board, in the Unassigned column, after the others. */
+const UNASSIGNED_120 = card(120, "Write the returns policy", { state: "New", column: null });
+const WITH_UNASSIGNED: BoardItems = {
+  ...STORIES,
+  columns: [
+    ...STORIES.columns,
+    { name: UNASSIGNED_COLUMN, split: false, cards: [UNASSIGNED_120] },
+  ],
 };
 
 const EPIC = { type: "Epic", child_level: { name: "Features", type: "Feature" } };
@@ -232,6 +245,27 @@ describe("Move to…'s targets", () => {
     const none = { ...STORIES, done: { column: null, count: 0, recent: [] } };
 
     expect(moveTargets(none, "New").map((to) => to.column)).toEqual(["Active", "Resolved"]);
+  });
+
+  it("never offer the Unassigned column, whose cards they take out of it", () => {
+    expect(moveTargets(WITH_UNASSIGNED, "Active")).toEqual([
+      { column: "New", done: false },
+      RESOLVED,
+      CLOSED,
+    ]);
+    expect(moveTargets(WITH_UNASSIGNED, UNASSIGNED_COLUMN)).toEqual([
+      { column: "New", done: false },
+      ACTIVE,
+      RESOLVED,
+      CLOSED,
+    ]);
+    expect(takesCards(UNASSIGNED_COLUMN)).toBe(false);
+    expect(takesCards("New")).toBe(true);
+  });
+
+  it("know the Unassigned column by board_data's name for it", () => {
+    expect(UNASSIGNED_COLUMN).toBe("— Unassigned —");
+    expect(boardData).toContain(`\nUNASSIGNED_COLUMN = "${UNASSIGNED_COLUMN}"\n`);
   });
 
   it("on the combined board: its other column and Done", () => {
@@ -412,6 +446,34 @@ describe("a move", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(posted).toEqual([]);
     expect(shown()).toBe(STORIES);
+  });
+
+  it("to the Unassigned column sends nothing", async () => {
+    mockServer();
+    const { move, shown } = renderMove(WEBSHOP_STORIES, WITH_UNASSIGNED);
+
+    act(() => move(NEW_106, "New", { column: UNASSIGNED_COLUMN, done: false }));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(posted).toEqual([]);
+    expect(notifications).toEqual([]);
+    expect(shown()).toBe(WITH_UNASSIGNED);
+  });
+
+  it("out of the Unassigned column is sent, and shows at once", async () => {
+    mockServer(() => json({ ...UNASSIGNED_120, column: "Active" }));
+    const { move, shown } = renderMove(WEBSHOP_STORIES, WITH_UNASSIGNED);
+
+    act(() => move(UNASSIGNED_120, UNASSIGNED_COLUMN, ACTIVE));
+
+    await waitFor(() => expect(ids(shown()).Active).toEqual([103, 109, 113, 120]));
+    expect(ids(shown())[UNASSIGNED_COLUMN]).toEqual([]);
+    expect(posted).toEqual([{ path: "/api/work-items/6/120/move", body: { column: "Active" } }]);
+    await waitFor(() =>
+      expect(notifications).toEqual([
+        { text: `#120: ${UNASSIGNED_COLUMN} → Active`, intent: "success", sticky: false },
+      ]),
+    );
   });
 
   it("loads the board again only once the last move on its way has its answer", async () => {

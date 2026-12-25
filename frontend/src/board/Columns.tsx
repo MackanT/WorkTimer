@@ -44,6 +44,11 @@
  *   columns and its Done column (useMove's moveTargets).
  * - **A tracker not connected:** its cards do not drag (Move to… stays, and
  *   its move is refused), and the Done zone takes no drop.
+ * - **The Unassigned column** (useMove's UNASSIGNED_COLUMN), where the cards
+ *   that sit in no column show: it takes no drop (nor does its chip at a
+ *   phone's width) and Move to… never offers it, as it is no column of the
+ *   tracker's. Its cards drag, and move with Move to…, out of it; the
+ *   keyboard takes one from there to the drop target beside the column.
  * - A screen reader hears how to drag a card, and where it is: the columns by
  *   their names, the zone as "the Done zone", apart from a Done column that
  *   Incl. done shows beside it. After a keyboard move or Move to… the focus
@@ -96,7 +101,7 @@ import { Card, type BoardCard, type TrackerKind } from "./Card";
 import { DONE_NAME, DoneZone, type DoneZoneProps } from "./DoneZone";
 import type { BoardFilters, BoardViewProps, WorkItemRef } from "./types";
 import { useBoardTabs, type BoardTab } from "./useBoard";
-import { moveTargets, useMove, type MoveTarget } from "./useMove";
+import { moveTargets, takesCards, useMove, type MoveTarget } from "./useMove";
 
 export type BoardItems = components["schemas"]["BoardItems"];
 export type BoardColumn = components["schemas"]["BoardColumn"];
@@ -184,10 +189,12 @@ function useCustomers(): Customers {
 
 // ── Dragging ────────────────────────────────────────────────────────────────
 
-/** What a dragged card carries: the card and the column it sits in. */
+/** What a dragged card carries: the card, the column it sits in, and that column's place. */
 interface DragData {
   card: BoardCard;
   from: string;
+  /** Its column's place in the keyboard's order (DropData's), also when it takes no drop. */
+  order: number;
 }
 
 /** What a drop target carries: where a card dropped there goes, and how it is named. */
@@ -268,11 +275,15 @@ const columnKeys: KeyboardCoordinateGetter = (event, { context }) => {
       return drop?.target && rect ? [{ id: container.id, drop, rect }] : [];
     })
     .sort((a, b) => a.drop.order - b.drop.order);
-  const from = dragData(context.active)?.from;
+  const drag = dragData(context.active);
   const here = over === null ? -1 : targets.findIndex((each) => each.id === over.id);
-  const start = here >= 0 ? here : targets.findIndex((each) => each.drop.target.column === from);
-  const column = start >= 0 ? targets[start].drop.target.column : from;
-  let next = start;
+  const column = here >= 0 ? targets[here].drop.target.column : drag?.from;
+  let next = here >= 0 ? here : targets.findIndex((each) => each.drop.target.column === column);
+  if (next < 0 && drag !== undefined) {
+    // Its own column takes no drop (the Unassigned column): the step starts at its place.
+    const after = targets.findIndex((each) => each.drop.order > drag.order);
+    next = (after < 0 ? targets.length : after) - (step > 0 ? 1 : 0);
+  }
   do next += step;
   while (next >= 0 && next < targets.length && targets[next].drop.target.column === column);
   const goal = targets[next];
@@ -534,7 +545,10 @@ interface Chip {
   name: string;
   count: number;
   column: BoardColumn | null;
-  /** Where a card dropped on it goes; null for the Done zone of a board without a Done column. */
+  /**
+   * Where a card dropped on it goes; null for the Unassigned column, and for the Done zone of a
+   * board without a Done column.
+   */
   target: MoveTarget | null;
 }
 
@@ -582,7 +596,9 @@ function Board({ items, filters, onOpen }: BoardProps) {
   const doneColumn = items.done.column;
   const doneTarget: MoveTarget | null =
     doneColumn === null ? null : { column: doneColumn, done: true };
-  const targetOf = (name: string): MoveTarget => ({ column: name, done: name === doneColumn });
+  // Where a card dropped on a column goes; none for the Unassigned column.
+  const targetOf = (name: string): MoveTarget | null =>
+    takesCards(name) ? { column: name, done: name === doneColumn } : null;
 
   const cards: CardsProps = {
     combined: filters.combined,
@@ -769,23 +785,30 @@ function DroppableDoneZone({
 
 interface BoardColumnProps {
   column: BoardColumn;
-  /** Where a card dropped on it goes. */
-  target: MoveTarget;
+  /** Where a card dropped on it goes; null when it takes no drop (the Unassigned column). */
+  target: MoveTarget | null;
   order: number;
   searching: boolean;
   phone: boolean;
   cards: CardsProps;
 }
 
-/** One column: a section named by its column, with its count and its cards, a drop target. */
+/**
+ * One column: a section named by its column, with its count and its cards, a
+ * drop target when it has a `target`.
+ */
 function BoardColumnView({ column, target, order, searching, phone, cards }: BoardColumnProps) {
   const styles = useStyles();
   const nameId = useId();
   const { setNodeRef, isOver, active } = useDroppable({
     id: `column:${column.name}`,
-    data: { target, order, name: columnName(column.name) } satisfies DropData,
+    data:
+      target === null
+        ? undefined
+        : ({ target, order, name: columnName(column.name) } satisfies DropData),
+    disabled: target === null,
   });
-  const over = isOver && dragData(active)?.from !== column.name;
+  const over = isOver && target !== null && dragData(active)?.from !== column.name;
   return (
     <section
       ref={setNodeRef}
@@ -800,7 +823,13 @@ function BoardColumnView({ column, target, order, searching, phone, cards }: Boa
         {column.split && <span className={styles.split}>{SPLIT_TEXT}</span>}
       </div>
       {column.cards.map((card) => (
-        <DraggableCard key={cardKey(card)} card={card} from={column.name} {...cards} />
+        <DraggableCard
+          key={cardKey(card)}
+          card={card}
+          from={column.name}
+          order={order}
+          {...cards}
+        />
       ))}
       {column.cards.length === 0 && (
         <p className={styles.empty}>{searching ? NO_MATCHES : NO_ITEMS}</p>
@@ -820,12 +849,13 @@ function DraggableCard({
   onMove,
   onOpen,
   refocus,
-}: CardsProps & { card: BoardCard; from: string }) {
+  order,
+}: CardsProps & { card: BoardCard; from: string; order: number }) {
   const key = cardKey(card);
   const disabled = !drags || !customers.connectedOf(card.customer_id);
   const { setNodeRef, setActivatorNodeRef, listeners, attributes, isDragging } = useDraggable({
     id: key,
-    data: { card, from } satisfies DragData,
+    data: { card, from, order } satisfies DragData,
     disabled,
   });
   // The card is what drags, and where the keyboard picks it up (never its buttons).

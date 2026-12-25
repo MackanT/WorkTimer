@@ -393,6 +393,75 @@ async def test_a_customer_with_no_connection_is_refused(engine, db):
     pd.testing.assert_frame_equal(db.get_visible_devops_items(), before)
 
 
+def _record_calls(engine, monkeypatch) -> list:
+    """Every call a move could make to a tracker, recorded (the manager's
+    methods, which reach each customer's client): a call that raised would
+    come back as a refusal, so the calls are counted instead."""
+    calls = []
+    for method in ("move_to_column", "set_board_column", "update_work_item_fields"):
+        real = getattr(engine.manager, method)
+
+        def record(*args, _method=method, _real=real, **kwargs):
+            calls.append((_method, args))
+            return _real(*args, **kwargs)
+        monkeypatch.setattr(engine.manager, method, record)
+    return calls
+
+
+@pytest.mark.parametrize(("customer", "wid"), [
+    (SHOP, 106),  # a Webshop User Story: its board column
+    (SHOP, 105),  # a Webshop Task: the task level, whose columns are its states
+    (HELP, 102),  # the Helpdesk: a workflow transition
+])
+@pytest.mark.parametrize("column", [board_data.UNASSIGNED_COLUMN, " — unassigned — "])
+async def test_nothing_moves_to_the_unassigned_column(engine, db, monkeypatch, customer, wid,
+                                                      column):
+    """The Board's column of the cards without one is no column of the
+    tracker's: a move there is refused before the tracker is called, and
+    nothing is written on either side."""
+    calls = _record_calls(engine, monkeypatch)
+    before, frame = db.get_visible_devops_items(), engine.df
+    tracked = _tracker(engine, customer, wid).to_dict()
+
+    result = await work_items.move(engine, customer, wid, column=column)
+
+    assert result == MoveResult(False, work_items.NOT_A_COLUMN)
+    assert board_data.UNASSIGNED_COLUMN in result.message
+    assert calls == []
+    assert _tracker(engine, customer, wid).to_dict() == tracked
+    pd.testing.assert_frame_equal(db.get_visible_devops_items(), before)
+    assert engine.df is frame
+
+
+async def test_an_update_to_the_unassigned_column_is_refused_as_a_move_is(
+        engine, db, monkeypatch):
+    calls = _record_calls(engine, monkeypatch)
+    before = db.get_visible_devops_items()
+
+    result = await work_items.update(engine, SHOP, 106,
+                                     {"column": board_data.UNASSIGNED_COLUMN})
+
+    assert result == UpdateResult(False, work_items.NOT_A_COLUMN)
+    assert calls == []
+    pd.testing.assert_frame_equal(db.get_visible_devops_items(), before)
+
+
+async def test_a_card_moves_out_of_the_unassigned_column(engine, db, monkeypatch):
+    """A card that sits in no column (in the Unassigned column) still moves
+    to a real one."""
+    db.update_devops_item_fields(work_item_id=106, fields={"board_column": ""},
+                                 customer_name=SHOP)
+    await engine.load_df()
+    items = board_data.tab_items(engine, SHOP_TAB, "User Story")
+    assert 106 in [c.id for c in next(column for column in items.columns
+                                      if column.name == board_data.UNASSIGNED_COLUMN).cards]
+
+    result = await work_items.move(engine, SHOP, 106, column="Active")
+
+    assert result.ok and result.message == f"#106: {board_data.UNASSIGNED_COLUMN} → Active"
+    assert _where(_cached(db, SHOP, 106)) == ("Active", "Active", 0)
+
+
 def test_the_tracker_is_named_by_its_row_else_its_kind(engine):
     assert work_items.tracker_label(engine, SHOP) == TRACKER
     engine._tracker_names = {}  # a customer whose tracker row is not known

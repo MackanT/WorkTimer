@@ -26,7 +26,11 @@
  *   (invalidateBoard) once the last move on its way has its answer, so an
  *   answer loaded meanwhile never takes back a later move shown at once.
  *
- * A move to the card's own column sends nothing.
+ * A move to the card's own column sends nothing, and nothing moves to the
+ * Unassigned column (UNASSIGNED_COLUMN), the board's column of the cards that
+ * sit in none: it is no column of the tracker's, so Move to… never offers it,
+ * it takes no drop (Columns.tsx) and a move there is never sent (the server
+ * refuses one too, work_items.move). Its cards still move out of it.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, errorMessage } from "../api/client";
@@ -47,6 +51,19 @@ export interface MoveTarget {
   column: string;
   /** The board's Done column: the Done zone, or its column (Incl. done with a search). */
   done: boolean;
+}
+
+/**
+ * The column of the cards that sit in no column: board_data.UNASSIGNED_COLUMN
+ * (src/board_data.py), which this copy matches (useMove.test.ts compares
+ * them). GET /api/board/items names it as a column, with nothing else to tell
+ * it from the others.
+ */
+export const UNASSIGNED_COLUMN = "— Unassigned —";
+
+/** Whether a card can be moved to the column `name`: any but the Unassigned column. */
+export function takesCards(name: string): boolean {
+  return name !== UNASSIGNED_COLUMN;
 }
 
 /** The moves' mutation key: the board loads again once none is on its way. */
@@ -91,12 +108,12 @@ function sentence(text: string): string {
 /**
  * The ⋮ menu's Move to… for a card in the column `from`: the board's other
  * columns, in order, then its Done column when the board has one and does not
- * show it as a column already.
+ * show it as a column already. Never the Unassigned column.
  */
 export function moveTargets(items: BoardItems, from: string): MoveTarget[] {
   const doneColumn = items.done.column;
   const targets = items.columns
-    .filter((column) => column.name !== from)
+    .filter((column) => column.name !== from && takesCards(column.name))
     .map((column) => ({ column: column.name, done: column.name === doneColumn }));
   const shown = items.columns.some((column) => column.name === doneColumn);
   if (doneColumn !== null && doneColumn !== from && !shown) {
@@ -238,7 +255,7 @@ export function useMove(filters: BoardFilters): MoveCard {
   });
 
   return (card, from, to) => {
-    if (to.column === from) return;
+    if (to.column === from || !takesCards(to.column)) return;
     const body = moveBody(to, filters.combined);
     if (body === null) return;
     mutate({ card, from, to, body, key: itemsKey(filters) });

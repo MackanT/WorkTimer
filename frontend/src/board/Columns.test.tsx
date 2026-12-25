@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import type { BoardCard } from "./Card";
 import { Columns, DRAG_HINT, type BoardItems } from "./Columns";
 import { START_FILTERS, type BoardFilters, type WorkItemRef } from "./types";
 import type { BoardTab, BoardTabs } from "./useBoard";
+import { UNASSIGNED_COLUMN } from "./useMove";
 
 const SHOP = 6;
 const HELP = 7;
@@ -92,6 +93,19 @@ const STORIES: BoardItems = {
     count: 2,
     recent: [card(110, "Remember the last payment method"), card(117, "Load product images")],
   },
+};
+
+/** Webshop's stories with one in no board column: in the Unassigned column, after the others. */
+const WITH_UNASSIGNED: BoardItems = {
+  ...STORIES,
+  columns: [
+    ...STORIES.columns,
+    {
+      name: UNASSIGNED_COLUMN,
+      split: false,
+      cards: [card(120, "Write the returns policy", { state: "New", column: null })],
+    },
+  ],
 };
 
 const EPIC = { type: "Epic", child_level: { name: "Features", type: "Feature" } };
@@ -245,6 +259,75 @@ async function moveTo(user: ReturnType<typeof userEvent.setup>, id: number) {
   };
 }
 
+/**
+ * The places a card can be dragged to, as laid out: the phone's column chips,
+ * then the board's sections (its columns and the Done zone), left to right.
+ */
+function slots(): Element[] {
+  const view = document.querySelector('section[aria-label="Board"]');
+  if (view === null) return [];
+  const chips = view.querySelector('[role="group"][aria-label="Columns"]');
+  return [...(chips?.querySelectorAll("button") ?? []), ...view.querySelectorAll("section")];
+}
+
+const SLOT_WIDTH = 300;
+const SLOT_HEIGHT = 600;
+
+/** The card a drag picked up: the copy that follows it (DragOverlay's) starts where it is. */
+let lifted: Element | null = null;
+
+/**
+ * Lays the board out as a browser would, for @dnd-kit to find what a card is
+ * over (jsdom lays nothing out): each slot side by side, SLOT_WIDTH apart,
+ * what is inside one (a card) on it, and the dragged copy on the card lifted.
+ */
+function layOut() {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element,
+  ) {
+    const copy = this.closest("[inert]") !== null || this.querySelector(":scope > [inert]");
+    const element = copy && lifted !== null ? lifted : this;
+    const at = slots().findIndex((slot) => slot === element || slot.contains(element));
+    const [left, width, height] = at < 0 ? [0, 0, 0] : [at * SLOT_WIDTH, 280, SLOT_HEIGHT];
+    const rect = { x: left, y: 0, left, top: 0, width, height, right: left + width };
+    return { ...rect, bottom: height, toJSON: () => rect } as DOMRect;
+  });
+}
+
+function middle(element: Element) {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return { clientX: left + width / 2, clientY: top + height / 2 };
+}
+
+const MOUSE = { isPrimary: true, button: 0, pointerType: "mouse", pointerId: 1 };
+
+/** Picks `item` up with the mouse: `over` then moves it onto a target's middle, `drop` lets go. */
+function pickUp(item: HTMLElement) {
+  lifted = item;
+  let at = middle(item);
+  fireEvent.pointerDown(item, { ...MOUSE, ...at });
+  fireEvent.pointerMove(document, { ...MOUSE, clientX: at.clientX + 20, clientY: at.clientY });
+  return {
+    over: (target: Element) => {
+      at = middle(target);
+      fireEvent.pointerMove(document, { ...MOUSE, ...at });
+    },
+    drop: () => fireEvent.pointerUp(document, { ...MOUSE, ...at }),
+  };
+}
+
+/** Drags `item` with the mouse and drops it on `target`'s middle. */
+function dragOnto(item: HTMLElement, target: Element) {
+  const drag = pickUp(item);
+  drag.over(target);
+  drag.drop();
+}
+
+/** What @dnd-kit last told a screen reader about the drag. */
+function announced(): string {
+  return document.querySelector('[id^="DndLiveRegion"]')?.textContent ?? "";
+}
+
 beforeEach(() => {
   phoneWidth(false);
   notifications = [];
@@ -254,6 +337,8 @@ beforeEach(() => {
 afterEach(() => {
   stopNotifying();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  lifted = null;
 });
 
 describe("a tab's columns", () => {
@@ -595,6 +680,114 @@ describe("moving a card", () => {
   });
 });
 
+describe("the Unassigned column", () => {
+  const UNASSIGNED = { name: UNASSIGNED_COLUMN };
+
+  it("shows its cards, and Move to… never offers it, but takes its cards out", async () => {
+    const user = userEvent.setup();
+    const later = waiting();
+    mockServer(() => json(WITH_UNASSIGNED), later.response);
+    renderColumns(WEBSHOP_STORIES);
+
+    const unassigned = await within(board()).findByRole("region", UNASSIGNED);
+    expect(sections()).toEqual(["New", "Active", "Resolved", UNASSIGNED_COLUMN, "Done"]);
+    expect(cardNames(unassigned)).toEqual(["#120 Write the returns policy"]);
+
+    expect((await moveTo(user, 103)).names).toEqual(["New", "Resolved", "Closed"]);
+    await user.keyboard("{Escape}");
+    const from = await moveTo(user, 120);
+    expect(from.names).toEqual(["New", "Active", "Resolved", "Closed"]);
+    await from.choose("Active");
+
+    await vi.waitFor(() => expect(cardNames(column("Active"))).toHaveLength(4));
+    expect(within(column(UNASSIGNED_COLUMN)).getByText("No items")).toBeInTheDocument();
+    expect(moved).toEqual([{ path: "/api/work-items/6/120/move", body: { column: "Active" } }]);
+    later.answer(json({ ...WITH_UNASSIGNED.columns[3].cards[0], column: "Active" }));
+    await vi.waitFor(() => expect(notifications[0]?.text).toBe(`#120: ${UNASSIGNED_COLUMN} → Active`));
+  });
+
+  it("takes no drop, where another column does", async () => {
+    mockServer(
+      () => json(WITH_UNASSIGNED),
+      () => json({ ...STORIES.columns[0].cards[0], column: "Resolved" }),
+    );
+    renderColumns(WEBSHOP_STORIES);
+    const story = await within(board()).findByRole("article", { name: /^#106 / });
+    layOut();
+
+    const drag = pickUp(story);
+    drag.over(column(UNASSIGNED_COLUMN));
+    expect(announced()).toBe("#106 is over no column.");
+    drag.drop();
+
+    expect(announced()).toBe("#106 was put back.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(moved).toEqual([]);
+    expect(cardNames(column("New"))).toEqual(["#106 Save the delivery address"]);
+    expect(cardNames(column(UNASSIGNED_COLUMN))).toEqual(["#120 Write the returns policy"]);
+
+    // The same drag onto Resolved moves it.
+    dragOnto(within(column("New")).getByRole("article"), column("Resolved"));
+
+    expect(announced()).toBe("#106 was dropped on the Resolved column.");
+    await vi.waitFor(() =>
+      expect(moved).toEqual([{ path: "/api/work-items/6/106/move", body: { column: "Resolved" } }]),
+    );
+  });
+
+  it("lets its cards be dragged out of it, onto a column or the Done zone", async () => {
+    mockServer(
+      () => json(WITH_UNASSIGNED),
+      () => json({ ...WITH_UNASSIGNED.columns[3].cards[0], state: "Closed", column: "Closed" }),
+    );
+    renderColumns(WEBSHOP_STORIES);
+    const story = await within(board()).findByRole("article", { name: /^#120 / });
+    layOut();
+
+    dragOnto(story, column("Done"));
+
+    expect(announced()).toBe("#120 was dropped on the Done zone.");
+    await vi.waitFor(() =>
+      expect(moved).toEqual([{ path: "/api/work-items/6/120/move", body: { column: "Closed" } }]),
+    );
+  });
+
+  it("is passed over by the keyboard, which takes its cards to the targets beside it", async () => {
+    const user = userEvent.setup();
+    mockServer(
+      () => json(WITH_UNASSIGNED),
+      (move) => json({ ...WITH_UNASSIGNED.columns[3].cards[0], id: Number(move.path.split("/")[4]) }),
+    );
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", UNASSIGNED);
+    layOut();
+    /** Picks the card `id` up with the keyboard and takes it one step with `key`: what is heard. */
+    const step = async (id: number, key: string) => {
+      const item = within(board()).getByRole("article", { name: new RegExp(`^#${id} `) });
+      lifted = item;
+      item.focus();
+      await user.keyboard("[Space]");
+      await user.keyboard(`[${key}]`);
+      return announced();
+    };
+
+    // From Resolved, → passes it by for the Done zone; ← from the Done zone too.
+    expect(await step(107, "ArrowRight")).toBe("#107 is over the Done zone.");
+    await user.keyboard("[ArrowLeft]");
+    expect(announced()).toBe("#107 is over the Resolved column.");
+    await user.keyboard("[Escape]");
+    // From it: ← to Resolved, → to the Done zone.
+    expect(await step(120, "ArrowLeft")).toBe("#120 is over the Resolved column.");
+    await user.keyboard("[Escape]");
+    expect(await step(120, "ArrowRight")).toBe("#120 is over the Done zone.");
+    await user.keyboard("[Space]");
+
+    await vi.waitFor(() =>
+      expect(moved).toEqual([{ path: "/api/work-items/6/120/move", body: { column: "Closed" } }]),
+    );
+  });
+});
+
 describe("the combined board", () => {
   it("asks for the level and shows each card's customer, board and type", async () => {
     const user = userEvent.setup();
@@ -762,6 +955,41 @@ describe("at a phone's width", () => {
 
     await within(board()).findByRole("group", { name: "Columns" });
     expect(chips().map(([name]) => name)).toEqual(["New 1", "Active 3", "Resolved 1", "Closed 2"]);
+  });
+
+  it("shows the Unassigned column's chip, which takes no drop", async () => {
+    const user = userEvent.setup();
+    mockServer(
+      () => json(WITH_UNASSIGNED),
+      () => json({ ...STORIES.columns[0].cards[0], column: "Resolved" }),
+    );
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("group", { name: "Columns" });
+    expect(chips().map(([name]) => name)).toEqual([
+      "New 1",
+      "Active 3",
+      "Resolved 1",
+      `${UNASSIGNED_COLUMN} 1`,
+      "Done 2",
+    ]);
+    layOut();
+
+    dragOnto(within(column("New")).getByRole("article"), chip(UNASSIGNED_COLUMN));
+
+    expect(announced()).toBe("#106 was put back.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(moved).toEqual([]);
+    expect(chip("New")).toHaveTextContent("New 1");
+
+    dragOnto(within(column("New")).getByRole("article"), chip("Resolved"));
+    await vi.waitFor(() =>
+      expect(moved).toEqual([{ path: "/api/work-items/6/106/move", body: { column: "Resolved" } }]),
+    );
+
+    // Its chip shows its cards.
+    await user.click(chip(UNASSIGNED_COLUMN));
+    expect(sections()).toEqual([UNASSIGNED_COLUMN]);
+    expect(cardNames(column(UNASSIGNED_COLUMN))).toEqual(["#120 Write the returns policy"]);
   });
 
   it("falls back to the first column when the chosen one is gone", async () => {

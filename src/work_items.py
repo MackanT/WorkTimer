@@ -118,6 +118,12 @@ from .work_tree import no_process
 # The tracker's name where the engine knows none.
 UNKNOWN_TRACKER = "the tracker"
 
+NOT_A_COLUMN = (f"A card can't be moved to {board_data.UNASSIGNED_COLUMN}: it only holds the "
+                "cards that have no column")
+"""A move's refusal of board_data.UNASSIGNED_COLUMN (case aside), before the
+tracker is called: the Board's placeholder for the cards without a column is
+no column of the tracker's (Jira would look for a status by that name)."""
+
 # The label the clients put before the tracker's own text (Azure's
 # set_board_column: "Error: <its message>").
 _LABELS = ("Error: ",)
@@ -240,12 +246,16 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
     board, to `category`'s first state for its type (a state category:
     process.PROPOSED, IN_PROGRESS or COMPLETED). Its tracker first; WorkTimer's
     copy only once the tracker accepted. A move to where the item is changes
-    nothing. ValueError unless exactly one of `column` and `category` is
-    given."""
+    nothing. A move to board_data.UNASSIGNED_COLUMN, the Board's column of
+    the cards without one, is refused (NOT_A_COLUMN) before the tracker is
+    called, connected or not, and writes nothing. ValueError unless exactly
+    one of `column` and `category` is given."""
     column = _text(column) or None
     category = _text(category) or None
     if (column is None) == (category is None):
         raise ValueError("A move takes a column or a category")
+    if column is not None and column.lower() == board_data.UNASSIGNED_COLUMN.lower():
+        return MoveResult(False, NOT_A_COLUMN)
     name = tracker_label(engine, customer)
     if engine is None or not engine.connected(customer):
         return MoveResult(False, f"Not connected to {name}", connected=False)
