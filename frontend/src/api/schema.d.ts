@@ -4,6 +4,55 @@
  */
 
 export interface paths {
+    "/api/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board
+         * @description The Board's tabs and the combined board's levels, once the user's
+         *     trackers are ready. Never waits: while they connect the state is
+         *     connecting, with no tabs, and they are started in the background (not
+         *     within a minute after a connect that failed). syncing says the first
+         *     sync runs with nothing cached yet.
+         */
+        get: operations["board"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/board/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board Items
+         * @description One tab's board for a type, or the combined board on a level: the
+         *     columns in board order with the cards the search finds, and the Done
+         *     zone with its 10 most recently changed items. Never waits: while the
+         *     trackers are not ready the state says so and nothing is listed. 404 for
+         *     a tab the user does not have, a type it doesn't have, or a level the
+         *     combined board doesn't have.
+         */
+        get: operations["board_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/bonus": {
         parameters: {
             query?: never;
@@ -1640,6 +1689,310 @@ export interface components {
              * @description before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup
              */
             tag: ("before-import" | "before-restore") | null;
+        };
+        /**
+         * BoardCard
+         * @description One work item on the board, matched by its customer + id: ids repeat
+         *     across customers.
+         */
+        BoardCard: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Board
+             * @description Its board's label, as its tab reads: the customer, or "Customer · Project" (the combined board's card line)
+             */
+            board: string;
+            /** @description The level below its type in its own tracker project; null on the lowest */
+            child_level: components["schemas"]["BoardChildLevel"] | null;
+            /**
+             * Children
+             * @description Its open children among its customer's cached items, by id
+             */
+            children: components["schemas"]["BoardChild"][];
+            /**
+             * Column
+             * @description Its board column; null without one (the task level, whose columns are the states)
+             */
+            column: string | null;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "✓ Done" on the card
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one (no dot)
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardChild
+         * @description One of a card's open children: not started or in progress (never
+         *     Resolved).
+         */
+        BoardChild: {
+            /**
+             * Id
+             * @description The child's work-item id, in the card's customer's tracker
+             */
+            id: number;
+            /**
+             * State
+             * @description Its state
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardChildLevel
+         * @description The level below a card's type in its own tracker project.
+         */
+        BoardChildLevel: {
+            /**
+             * Name
+             * @description The level's name: the children line's word ("3 Tasks")
+             */
+            name: string;
+            /**
+             * Type
+             * @description The level's default type (Task, Sub-task)
+             */
+            type: string;
+        };
+        /**
+         * BoardColumn
+         * @description One column of a board, with its cards.
+         */
+        BoardColumn: {
+            /**
+             * Cards
+             * @description Its cards, in the cache's order
+             */
+            cards: components["schemas"]["BoardCard"][];
+            /**
+             * Name
+             * @description The column's name: a board column, a state on the task level, or To do / In progress (and Done, with Incl. done and a search) on the combined board
+             */
+            name: string;
+            /**
+             * Split
+             * @description The tracker splits it into a Doing and a Done half: "Doing · Done" under its name
+             */
+            split: boolean;
+        };
+        /**
+         * BoardDoneZone
+         * @description A board's Done zone: its drop target and its recently completed items.
+         *     It is never searched.
+         */
+        BoardDoneZone: {
+            /**
+             * Column
+             * @description The board's Done column, where its done items sit (on the combined board: Done); null when the board has none: "No Done column found for this board"
+             */
+            column: string | null;
+            /**
+             * Count
+             * @description The board's done items of the type (on the combined board: the level's)
+             */
+            count: number;
+            /**
+             * Recent
+             * @description The 10 most recently changed of them, newest first: "Recently completed"
+             */
+            recent: components["schemas"]["BoardCard"][];
+        };
+        /**
+         * BoardItems
+         * @description One tab's board for a type, or the combined board on a level (GET
+         *     /api/board/items): its columns with the cards the search finds, and its
+         *     Done zone.
+         */
+        BoardItems: {
+            /**
+             * Columns
+             * @description The columns in board order, the Done column only with Incl. done and a search
+             */
+            columns: components["schemas"]["BoardColumn"][];
+            /** @description The Done zone */
+            done: components["schemas"]["BoardDoneZone"];
+            /**
+             * State
+             * @description As GET /api/board's: ready, or none / connecting with no columns and an empty Done zone
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
+        };
+        /**
+         * BoardParent
+         * @description A card's parent, among its own customer's cached items.
+         */
+        BoardParent: {
+            /**
+             * Id
+             * @description The parent's work-item id, in the card's customer's tracker
+             */
+            id: number;
+            /**
+             * Title
+             * @description Its title
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardTab
+         * @description One Board tab: a customer, or one of a customer's several tracker
+         *     projects, with its tracker and its types.
+         */
+        BoardTab: {
+            /**
+             * Color
+             * @description The customer's colour, #rrggbb in lower case: the tab's dot; null without one (no dot)
+             */
+            color: string | null;
+            /**
+             * Connected
+             * @description The customer's tracker is connected. False: the tab shows the items of its last sync, read-only, under the not-connected banner
+             */
+            connected: boolean;
+            /**
+             * Customer
+             * @description The customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /**
+             * Key
+             * @description The tab's key, as GET /api/board/items takes it (tab=): the customer, or "Customer · Project" for a customer with several tracker projects
+             */
+            key: string;
+            /**
+             * Kind
+             * @description That tracker's type ("Open in Azure DevOps / Jira / Demo"); null when the customer has none any more
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Label
+             * @description What the tab reads: its key, as NiceGUI's tab
+             */
+            label: string;
+            /**
+             * Last Sync
+             * @description The customer's last sync as WorkTimer keeps it, its sync watermark: the newest change among its cached items, where its next incremental sync starts, in the user's zone; null with nothing cached
+             */
+            last_sync: string | null;
+            /**
+             * Moves State
+             * @description The task level's types: their columns are their states, and a move changes the state. Any other type's move changes the board column. Empty for a tracker without a task level (Jira)
+             */
+            moves_state: string[];
+            /**
+             * Preferred Type
+             * @description The type it opens on: its working level's (User Story, Issue, Story)
+             */
+            preferred_type: string;
+            /**
+             * Project
+             * @description Its tracker project; null for a customer with one, whose tab is the customer
+             */
+            project: string | null;
+            /**
+             * Tracker
+             * @description The name of the customer's tracker (its row under Settings › Trackers), which the not-connected banner and the refusals name; null when the customer has none any more
+             */
+            tracker: string | null;
+            /**
+             * Types
+             * @description Its work-item types, leaf first with the task level first: the type chips
+             */
+            types: string[];
+        };
+        /**
+         * BoardTabs
+         * @description The Board's tabs (GET /api/board): where the user's trackers are, the
+         *     tabs and the combined board's levels.
+         */
+        BoardTabs: {
+            /**
+             * Combined Levels
+             * @description The combined board's level chips, root → leaf (Epics, Features, Working items, Tasks), as GET /api/board/items takes them (level=). Empty unless ready
+             */
+            combined_levels: string[];
+            /**
+             * State
+             * @description As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them), with no tabs yet; ready: the tabs are listed
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
+            /**
+             * Syncing
+             * @description The first sync since the trackers connected runs and nothing is cached yet: the Board says Syncing… until it ends
+             */
+            syncing: boolean;
+            /**
+             * Tabs
+             * @description The tabs by customer name, a customer's tracker projects main first: one per customer with cached items, or per tracker project where it has several; the user's own customers only. Empty unless ready
+             */
+            tabs: components["schemas"]["BoardTab"][];
         };
         /**
          * Bonus
@@ -4321,6 +4674,95 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTabs"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    board_items: {
+        parameters: {
+            query?: {
+                /** @description The tab's key (GET /api/board's tabs), unless combined */
+                tab?: string | null;
+                /** @description The tab's work-item type to show, one of its types */
+                type?: string | null;
+                /** @description The combined board, every board's items on one level, instead of a tab */
+                combined?: boolean;
+                /** @description With combined: the level, one of GET /api/board's combined_levels */
+                level?: string | null;
+                /** @description The search, case aside: in the title, assignee, state, board column, description, "#<id>" and the ancestors' "#<id> <title>" */
+                q?: string;
+                /** @description Incl. done: with a search, the done items show in their column too */
+                done?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardItems"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such tab, type on the tab, or combined level */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     bonus: {
         parameters: {
             query?: never;

@@ -1753,3 +1753,164 @@ class ImportUndone(BaseModel):
     customers and projects it created stay."""
 
     removed: int = Field(description="The time entries removed")
+
+
+# ── The Board (GET /api/board, GET /api/board/items; spec next-ui-build-7 D8) ─
+# From src/board_data.py's answers, the plain module NiceGUI's Board draws too.
+
+
+class BoardTab(BaseModel):
+    """One Board tab: a customer, or one of a customer's several tracker
+    projects, with its tracker and its types."""
+
+    key: str = Field(
+        description="The tab's key, as GET /api/board/items takes it (tab=): the customer, or "
+                    "\"Customer · Project\" for a customer with several tracker projects")
+    label: str = Field(description="What the tab reads: its key, as NiceGUI's tab")
+    customer_id: int = Field(description="The customer's key")
+    customer: str = Field(description="The customer's name")
+    project: str | None = Field(
+        description="Its tracker project; null for a customer with one, whose tab is the customer")
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="The customer's colour, #rrggbb in lower case: the tab's dot; null without "
+                    "one (no dot)")
+    tracker: str | None = Field(
+        description="The name of the customer's tracker (its row under Settings › Trackers), "
+                    "which the not-connected banner and the refusals name; null when the "
+                    "customer has none any more")
+    kind: TrackerType | None = Field(
+        description="That tracker's type (\"Open in Azure DevOps / Jira / Demo\"); null when "
+                    "the customer has none any more")
+    connected: bool = Field(
+        description="The customer's tracker is connected. False: the tab shows the items of "
+                    "its last sync, read-only, under the not-connected banner")
+    last_sync: AwareDatetime | None = Field(
+        description="The customer's last sync as WorkTimer keeps it, its sync watermark: the "
+                    "newest change among its cached items, where its next incremental sync "
+                    "starts, in the user's zone; null with nothing cached")
+    types: list[str] = Field(
+        description="Its work-item types, leaf first with the task level first: the type chips")
+    preferred_type: str = Field(
+        description="The type it opens on: its working level's (User Story, Issue, Story)")
+    moves_state: list[str] = Field(
+        description="The task level's types: their columns are their states, and a move "
+                    "changes the state. Any other type's move changes the board column. Empty "
+                    "for a tracker without a task level (Jira)")
+
+
+class BoardTabs(BaseModel):
+    """The Board's tabs (GET /api/board): where the user's trackers are, the
+    tabs and the combined board's levels."""
+
+    state: SyncState = Field(
+        description="As GET /api/tracker/sync says it: none: no customer of the user's uses a "
+                    "tracker; connecting: the trackers are connecting, or wait out a minute's "
+                    "pause after a connect that failed (asking starts them), with no tabs yet; "
+                    "ready: the tabs are listed")
+    syncing: bool = Field(
+        description="The first sync since the trackers connected runs and nothing is cached "
+                    "yet: the Board says Syncing… until it ends")
+    tabs: list[BoardTab] = Field(
+        description="The tabs by customer name, a customer's tracker projects main first: one "
+                    "per customer with cached items, or per tracker project where it has "
+                    "several; the user's own customers only. Empty unless ready")
+    combined_levels: list[str] = Field(
+        description="The combined board's level chips, root → leaf (Epics, Features, Working "
+                    "items, Tasks), as GET /api/board/items takes them (level=). Empty unless "
+                    "ready")
+
+
+class BoardParent(BaseModel):
+    """A card's parent, among its own customer's cached items."""
+
+    id: int = Field(description="The parent's work-item id, in the card's customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title")
+
+
+class BoardChild(BaseModel):
+    """One of a card's open children: not started or in progress (never
+    Resolved)."""
+
+    id: int = Field(description="The child's work-item id, in the card's customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title")
+    state: str = Field(description="Its state")
+
+
+class BoardChildLevel(BaseModel):
+    """The level below a card's type in its own tracker project."""
+
+    name: str = Field(description="The level's name: the children line's word (\"3 Tasks\")")
+    type: str = Field(description="The level's default type (Task, Sub-task)")
+
+
+class BoardCard(BaseModel):
+    """One work item on the board, matched by its customer + id: ids repeat
+    across customers."""
+
+    customer_id: int = Field(description="Its customer's key")
+    customer: str = Field(description="Its customer's name")
+    project: str | None = Field(
+        description="Its tracker project; null for an item cached without one (Jira's)")
+    board: str = Field(
+        description="Its board's label, as its tab reads: the customer, or \"Customer · "
+                    "Project\" (the combined board's card line)")
+    id: int = Field(description="Its work-item id in its customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title (Jira's: the key first, \"HELP-118 …\")")
+    state: str = Field(description="Its state (Jira: its status)")
+    column: str | None = Field(
+        description="Its board column; null without one (the task level, whose columns are "
+                    "the states)")
+    done_half: bool = Field(
+        description="It sits in its split column's Done half: \"✓ Done\" on the card")
+    priority: int | None = Field(
+        description="Its priority, 1 the highest; null without one (no dot)")
+    assignee: str | None = Field(description="Who it is assigned to; null for nobody")
+    parent: BoardParent | None = Field(
+        description="Its parent among its customer's cached items; null without one")
+    children: list[BoardChild] = Field(
+        description="Its open children among its customer's cached items, by id")
+    child_level: BoardChildLevel | None = Field(
+        description="The level below its type in its own tracker project; null on the lowest")
+
+
+class BoardColumn(BaseModel):
+    """One column of a board, with its cards."""
+
+    name: str = Field(
+        description="The column's name: a board column, a state on the task level, or To do / "
+                    "In progress (and Done, with Incl. done and a search) on the combined board")
+    split: bool = Field(
+        description="The tracker splits it into a Doing and a Done half: \"Doing · Done\" "
+                    "under its name")
+    cards: list[BoardCard] = Field(description="Its cards, in the cache's order")
+
+
+class BoardDoneZone(BaseModel):
+    """A board's Done zone: its drop target and its recently completed items.
+    It is never searched."""
+
+    column: str | None = Field(
+        description="The board's Done column, where its done items sit (on the combined "
+                    "board: Done); null when the board has none: \"No Done column found for "
+                    "this board\"")
+    count: int = Field(
+        description="The board's done items of the type (on the combined board: the level's)")
+    recent: list[BoardCard] = Field(
+        description="The 10 most recently changed of them, newest first: \"Recently completed\"")
+
+
+class BoardItems(BaseModel):
+    """One tab's board for a type, or the combined board on a level (GET
+    /api/board/items): its columns with the cards the search finds, and its
+    Done zone."""
+
+    state: SyncState = Field(
+        description="As GET /api/board's: ready, or none / connecting with no columns and an "
+                    "empty Done zone")
+    columns: list[BoardColumn] = Field(
+        description="The columns in board order, the Done column only with Incl. done and a "
+                    "search")
+    done: BoardDoneZone = Field(description="The Done zone")
