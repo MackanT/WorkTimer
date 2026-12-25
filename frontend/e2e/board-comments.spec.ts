@@ -1,15 +1,22 @@
 /**
  * The update drawer's comments at /next/board (spec next-ui-build-7 D13;
- * ticket 18), on the seed's Demo trackers: a comment posted on a Webshop
- * story at once, "Comment added", drawn as Markdown at the top of the thread
- * with its author and time on the user's clock, and listed again after the
- * drawer is opened anew; and at a phone's width the section within the
- * screen, a comment typed but not sent asking before the drawer closes.
+ * tickets 18 and 26), on the seed's Demo trackers: a comment posted on a
+ * Webshop story at once, "Comment added", drawn as Markdown at the top of the
+ * thread with its author and time on the user's clock, and listed again after
+ * the drawer is opened anew; a comment typed alone, which the footer calls
+ * "Comment not sent yet" with Update disabled, and which Cancel asks before
+ * discarding; an Update with a field changed and a comment typed, which saves
+ * the field and keeps the drawer open with the comment unsent (D17's Q33,
+ * Q34); and at a phone's width the section within the screen, a comment typed
+ * but not sent asking before the drawer closes.
  *
  * A comment can't be removed, so this spec posts on Webshop's story #109
  * ("Pay by invoice"), whose comments no other spec reads (entries.spec.ts
  * posts on #103). Every run starts a fresh app, whose Demo tracker holds no
- * comments (e2e/global-setup.ts).
+ * comments (e2e/global-setup.ts). The Update changes the priority of Data
+ * Platform's issue #205 ("Monthly sales dashboard"), which no other spec
+ * reads, and puts it back in a `finally` through the API, whatever happened
+ * in between; its comment is never sent.
  */
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -17,14 +24,22 @@ import { noUpdateBadge } from "./global-setup";
 
 type BoardTabs = components["schemas"]["BoardTabs"];
 type WorkItemComment = components["schemas"]["WorkItemComment"];
+type WorkItemDetail = components["schemas"]["WorkItemDetail"];
 
 const WEBSHOP = "Demo Webshop · Webshop";
+const PLATFORM = "Demo Webshop · Data Platform";
 
 /** How long the trackers may take to connect and finish a sync. */
 const SYNC_TIMEOUT = 45_000;
 
 /** The story commented on (src/trackers/demo.py): in Active, its comments read by no other spec. */
 const STORY = { id: 109, title: "Pay by invoice" };
+
+/** The issue updated with a comment typed (demo.py): in To Do, High, read by no other spec. */
+const ISSUE = { id: 205, title: "Monthly sales dashboard", priority: 2 };
+
+/** A comment typed but never sent. */
+const UNSENT = "Half a thought";
 
 /** The comments' author on the Demo tracker (demo.py's COMMENT_AUTHOR). */
 const AUTHOR = "Demo user";
@@ -72,6 +87,10 @@ function comments(opened: Locator) {
   return opened.getByRole("region", { name: "Comments", exact: true });
 }
 
+function footer(opened: Locator) {
+  return opened.locator(".fui-DrawerFooter");
+}
+
 /** A notification (the shell's toasts are list items named by their text). */
 function notification(page: Page, text: string) {
   return page.getByRole("listitem", { name: text });
@@ -103,6 +122,16 @@ async function threadOf(
   const response = await request.get(`/api/work-items/${customer}/${id}/comments`);
   expect(response.ok(), await response.text()).toBe(true);
   return (await response.json()) as WorkItemComment[];
+}
+
+async function detailOf(
+  request: APIRequestContext,
+  customer: number,
+  id: number,
+): Promise<WorkItemDetail> {
+  const response = await request.get(`/api/work-items/${customer}/${id}`);
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()) as WorkItemDetail;
 }
 
 /** "<author> · 25 Dec 2026, 15:42": the API's time, already on the user's clock. */
@@ -158,6 +187,83 @@ test("a comment posted on a Webshop item, listed after the drawer opens again", 
   await expect(listed.first()).toContainText(COMMENT_SHOWN);
   await again.getByRole("button", { name: "Cancel" }).click();
   await expect(again).toHaveCount(0);
+});
+
+test("a comment typed alone is not sent yet: Update stays disabled, Cancel asks", async ({
+  page,
+  request,
+}) => {
+  const shop = await customerId(request, WEBSHOP);
+  const { id, title } = STORY;
+  const before = await threadOf(request, shop, id);
+  await openBoard(page);
+
+  const opened = await openCard(page, id, title);
+  const update = opened.getByRole("button", { name: "Update" });
+  await expect(footer(opened)).toContainText("No changes yet.");
+  await comments(opened).getByRole("textbox", { name: "Add a comment" }).fill(UNSENT);
+
+  await expect(footer(opened)).toContainText("Comment not sent yet");
+  await expect(footer(opened)).not.toContainText("No changes yet.");
+  await expect(update).toBeDisabled();
+
+  await opened.getByRole("button", { name: "Cancel" }).click();
+  await expect(opened).toBeVisible();
+  const question = opened.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Discard" }).click();
+  await expect(opened).toHaveCount(0);
+  expect(await threadOf(request, shop, id)).toEqual(before);
+});
+
+test("Update with a comment typed saves the field and keeps the drawer open with it", async ({
+  page,
+  request,
+}) => {
+  const shop = await customerId(request, PLATFORM);
+  const { id, title, priority } = ISSUE;
+  expect((await detailOf(request, shop, id)).priority).toBe(priority);
+  const before = await threadOf(request, shop, id);
+  try {
+    await openBoard(page, PLATFORM);
+    const opened = await openCard(page, id, title);
+    const section = comments(opened);
+    const box = section.getByRole("textbox", { name: "Add a comment" });
+    const update = opened.getByRole("button", { name: "Update" });
+    await box.fill(UNSENT);
+    await opened.getByRole("combobox", { name: "Priority" }).selectOption("3");
+    await expect(footer(opened)).toContainText("Update sends only: Priority.");
+    await update.click();
+
+    // Saved as without a comment: the notification and the tracker (the board, below).
+    await expect(notification(page, `#${id} updated: Priority`)).toBeVisible();
+    expect((await detailOf(request, shop, id)).priority).toBe(3);
+    // The drawer stays open: the comment in its box, unsent, the field as saved and unchanged.
+    await expect(opened).toBeVisible();
+    await expect(box).toHaveValue(UNSENT);
+    await expect(section.getByText("Comment not sent yet")).toBeVisible();
+    await expect(box).toBeFocused();
+    await expect(opened.getByRole("combobox", { name: "Priority" })).toHaveValue("3");
+    await expect(footer(opened)).toContainText("Comment not sent yet");
+    await expect(update).toBeDisabled();
+    expect(await threadOf(request, shop, id)).toEqual(before);
+
+    // Discarded, never sent: Cancel asks first.
+    await opened.getByRole("button", { name: "Cancel" }).click();
+    const question = opened.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+    await expect(question).toBeVisible();
+    await question.getByRole("button", { name: "Discard" }).click();
+    await expect(opened).toHaveCount(0);
+    expect(await threadOf(request, shop, id)).toEqual(before);
+    // The board loaded again: the card is Medium now.
+    await expect(card(page, id).getByRole("img", { name: "Priority: Medium" })).toBeVisible();
+  } finally {
+    // Back to High through the API, as the drawer sends it.
+    const response = await request.patch(`/api/work-items/${shop}/${id}`, {
+      data: { priority },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+  }
 });
 
 test.describe("at a phone's width", () => {

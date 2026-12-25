@@ -227,6 +227,8 @@ function inside(drawer: HTMLElement) {
     queryButton: (name: string) => q.queryByRole("button", { name, hidden: true }),
     textarea: () =>
       q.getByRole("textbox", { name: "Description", hidden: true }) as HTMLTextAreaElement,
+    comment: () =>
+      q.getByRole("textbox", { name: "Add a comment", hidden: true }) as HTMLTextAreaElement,
     tab: (name: string) =>
       within(q.getByRole("tablist", { name: "Description", hidden: true })).getByRole("tab", {
         name,
@@ -468,6 +470,51 @@ describe("the footer", () => {
 
     expect(form.sends()).toContain("No changes yet.");
     expect(form.button("Update")).toBeDisabled();
+  });
+
+  it("says nothing, only a comment, the fields, or the fields with a comment", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+    expect(form.sends()).toContain("No changes yet.");
+
+    // Only a comment: not sent yet, and Update does not send it.
+    await user.type(form.comment(), "Half a thought");
+    expect(form.sends()).toContain("Comment not sent yet");
+    expect(form.sends()).not.toContain("No changes yet.");
+    expect(form.button("Update")).toBeDisabled();
+
+    // Fields and a comment: what Update sends.
+    await user.selectOptions(form.select("Priority"), "3");
+    expect(form.sends()).toContain("Update sends only: Priority.");
+    expect(form.sends()).not.toContain("Comment not sent yet");
+    expect(form.button("Update")).toBeEnabled();
+
+    // Fields only.
+    await user.clear(form.comment());
+    expect(form.sends()).toContain("Update sends only: Priority.");
+    expect(form.button("Update")).toBeEnabled();
+
+    // Nothing again: spaces are no comment.
+    await user.selectOptions(form.select("Priority"), "2");
+    await user.type(form.comment(), "   ");
+    expect(form.sends()).toContain("No changes yet.");
+    expect(form.button("Update")).toBeDisabled();
+  });
+
+  it("closes after an update with no comment typed, spaces being none", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+
+    await user.type(form.comment(), "  ");
+    await user.selectOptions(form.select("Priority"), "1");
+    await user.click(form.button("Update"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([
+      { method: "PATCH", path: "/api/work-items/6/113", body: { priority: 1 } },
+    ]);
   });
 
   it("lists the fields changed, in order, and Update sends only those", async () => {

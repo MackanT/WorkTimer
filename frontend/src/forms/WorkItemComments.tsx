@@ -26,20 +26,24 @@
  *   Refused (409, or a 422): "Failed to add comment: <why>", the text kept. A
  *   signed-out tab says so in its banner, not here.
  * - **The text being typed** is the drawer's (`draft`): one typed but not sent
- *   counts as an unsaved change for its guard (WorkItemForm.tsx).
+ *   counts as an unsaved change for its guard (WorkItemForm.tsx), and Update
+ *   never sends it. An Update saved while one is typed leaves the drawer open
+ *   with it (ticket 26; D17's Q33), and the drawer's `note`, "Comment not sent
+ *   yet", shows under the box, which describes it (aria-describedby) and
+ *   takes the focus, until the comment is sent or emptied.
  * - **Not connected:** the box and Send are disabled; the thread shows what
  *   its request answers.
  */
 import { Button, makeStyles, Spinner, Textarea, tokens } from "@fluentui/react-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useId } from "react";
+import { lazy, Suspense, useId, type Ref } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { commentsKey } from "../board/boardKeys";
 import type { WorkItemRef } from "../board/types";
 import { notify } from "../shell/notify";
-import { slate } from "../theme";
+import { AMBER, slate } from "../theme";
 
 type WorkItemComment = components["schemas"]["WorkItemComment"];
 
@@ -110,6 +114,13 @@ const useStyles = makeStyles({
     minWidth: 0,
   },
   boxText: { height: "56px" },
+  // The comment Update kept, said to be unsent: in the status amber, as the token warning has it.
+  unsent: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    color: AMBER,
+  },
   note: {
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
@@ -173,6 +184,13 @@ export interface WorkItemCommentsProps {
   /** The comment being typed, which the drawer's guard counts. */
   draft: string;
   onDraftChange: (draft: string) => void;
+  /**
+   * A note under the box, which describes it: "Comment not sent yet" once an
+   * Update left the drawer open with the comment typed; null for none.
+   */
+  note?: string | null;
+  /** The box, which the drawer focuses when an Update leaves it open with the comment. */
+  boxRef?: Ref<HTMLTextAreaElement>;
 }
 
 export function WorkItemComments({
@@ -181,9 +199,12 @@ export function WorkItemComments({
   connected,
   draft,
   onDraftChange,
+  note = null,
+  boxRef,
 }: WorkItemCommentsProps) {
   const styles = useStyles();
   const headingId = useId();
+  const noteId = useId();
   const queryClient = useQueryClient();
   const path = { customer_id: item.customerId, item_id: item.id };
   const thread = useQuery({
@@ -258,7 +279,9 @@ export function WorkItemComments({
       </h3>
       <div className={styles.add}>
         <Textarea
+          ref={boxRef}
           aria-label={ADD_COMMENT}
+          aria-describedby={note ? noteId : undefined}
           placeholder={ADD_COMMENT_PLACEHOLDER}
           value={draft}
           resize="vertical"
@@ -276,6 +299,11 @@ export function WorkItemComments({
           {SEND}
         </Button>
       </div>
+      {note && (
+        <span id={noteId} className={styles.unsent}>
+          {note}
+        </span>
+      )}
       <span className={styles.note}>{POSTED_APART}</span>
       {body}
     </section>

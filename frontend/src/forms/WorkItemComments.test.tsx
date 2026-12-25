@@ -13,6 +13,7 @@ import { WorkItemForm } from "./WorkItemForm";
 
 type WorkItemDetail = components["schemas"]["WorkItemDetail"];
 type WorkItemComment = components["schemas"]["WorkItemComment"];
+type WorkItemUpdated = components["schemas"]["WorkItemUpdated"];
 
 /** Webshop's story (Azure's fields, on the Demo). */
 const STORY: WorkItemDetail = {
@@ -86,6 +87,17 @@ interface Answers {
   detail?: () => Response | Promise<Response>;
   comments?: () => Response | Promise<Response>;
   post?: (body: Record<string, unknown>) => Response | Promise<Response>;
+  update?: (body: Record<string, unknown>) => Response | Promise<Response>;
+}
+
+/** PATCH's answer: what was sent, by the keys sent, and the item as it is now. */
+function updated(detail: WorkItemDetail, body: Record<string, unknown>) {
+  return json({
+    sent: Object.keys(body) as WorkItemUpdated["sent"],
+    warning: null,
+    message: `#${detail.id} updated`,
+    item: { ...detail, ...body },
+  } satisfies WorkItemUpdated);
 }
 
 let calls: Call[] = [];
@@ -106,6 +118,9 @@ function mockApi(detail: WorkItemDetail, answers: Answers = {}) {
       }
       if (url.pathname === OWN && method === "GET") {
         return answers.detail ? answers.detail() : json(detail);
+      }
+      if (url.pathname === OWN && method === "PATCH") {
+        return answers.update ? answers.update(body) : updated(detail, body);
       }
       if (url.pathname === COMMENTS && method === "GET") {
         return answers.comments ? answers.comments() : json(THREAD);
@@ -159,6 +174,7 @@ function inside(drawer: HTMLElement) {
       q.getByRole("textbox", { name: "Add a comment", hidden: true }) as HTMLTextAreaElement,
     send: () => q.getByRole("button", { name: "Send", hidden: true }),
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
+    select: (name: string) => q.getByRole("combobox", { name, hidden: true }) as HTMLSelectElement,
     /** The thread's comments, each "<author> · <time>" and its text. */
     comments: () => within(section()).queryAllByRole("listitem", { hidden: true }),
     footer: () => drawer.ownerDocument.querySelector(".fui-DrawerFooter")?.textContent ?? "",
@@ -393,9 +409,11 @@ describe("a comment typed but not sent", () => {
     const form = await renderForm();
     await user.type(form.box(), "Half a thought");
 
-    // Update neither sends it nor counts it.
-    expect(form.footer()).toContain("No changes yet.");
+    // The footer says so, and Update does not send it.
+    expect(form.footer()).toContain("Comment not sent yet");
     expect(form.button("Update")).toBeDisabled();
+    // The note under the box is Update's: nothing was updated.
+    expect(form.box()).not.toHaveAccessibleDescription("Comment not sent yet");
     await user.click(form.button("Cancel"));
 
     const question = form.q.getByRole("alertdialog", { hidden: true });
@@ -445,6 +463,140 @@ describe("a comment typed but not sent", () => {
     await user.click(form.button("Cancel"));
 
     expect(form.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Update with a comment typed", () => {
+  /** The drawer after an Update of its priority with "Half a thought" typed: kept open. */
+  async function updateWithComment() {
+    const user = userEvent.setup();
+    const form = await renderForm();
+    await waitFor(() => expect(form.comments()).toHaveLength(2));
+    await waitFor(() => expect(asked("GET", "/api/board")).toHaveLength(1));
+    await user.type(form.box(), "Half a thought");
+    await user.selectOptions(form.select("Priority"), "3");
+    expect(form.footer()).toContain("Update sends only: Priority.");
+
+    await user.click(form.button("Update"));
+
+    expect(await within(form.section()).findByText("Comment not sent yet")).toBeInTheDocument();
+    return { user, form };
+  }
+
+  it("saves the fields, and keeps the drawer open with the comment, unsent", async () => {
+    mockApi(STORY);
+    const { form } = await updateWithComment();
+
+    // The same PATCH, notification and board reload as without a comment.
+    expect(asked("PATCH", OWN)).toEqual([{ method: "PATCH", path: OWN, body: { priority: 3 } }]);
+    expect(notifications).toEqual([
+      { text: "#109 updated: Priority", intent: "success", sticky: false },
+    ]);
+    await waitFor(() => expect(asked("GET", "/api/board")).toHaveLength(2));
+    // Open, the comment in its box, said to be unsent, and not posted.
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.box().value).toBe("Half a thought");
+    expect(form.box()).toHaveAccessibleDescription("Comment not sent yet");
+    expect(form.box()).toHaveFocus();
+    expect(asked("POST", COMMENTS)).toEqual([]);
+    // The fields show what was saved, none changed.
+    expect(form.select("Priority").value).toBe("3");
+    expect(form.footer()).toContain("Comment not sent yet");
+    expect(form.footer()).not.toContain("Update sends only");
+    expect(form.button("Update")).toBeDisabled();
+  });
+
+  it("keeps it open again on a second Update, the comment still typed", async () => {
+    mockApi(STORY);
+    const { user, form } = await updateWithComment();
+
+    await user.selectOptions(form.select("Priority"), "4");
+    expect(form.footer()).toContain("Update sends only: Priority.");
+    await user.click(form.button("Update"));
+
+    await waitFor(() => expect(asked("PATCH", OWN)).toHaveLength(2));
+    await waitFor(() => expect(form.button("Update")).toBeDisabled());
+    expect(asked("PATCH", OWN)[1].body).toEqual({ priority: 4 });
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.select("Priority").value).toBe("4");
+    expect(form.box().value).toBe("Half a thought");
+    expect(form.box()).toHaveFocus();
+    expect(form.section()).toHaveTextContent("Comment not sent yet");
+    expect(form.footer()).toContain("Comment not sent yet");
+  });
+
+  it("still asks before Cancel discards the comment", async () => {
+    mockApi(STORY);
+    const { user, form } = await updateWithComment();
+
+    await user.click(form.button("Cancel"));
+
+    const question = form.q.getByRole("alertdialog", { hidden: true });
+    expect(question).toHaveAccessibleName("Discard unsaved changes?");
+    await user.click(within(question).getByRole("button", { name: "Discard", hidden: true }));
+    expect(form.onClose).toHaveBeenCalledOnce();
+    expect(asked("POST", COMMENTS)).toEqual([]);
+  });
+
+  it("drops the note once the comment is sent, and the drawer closes at once", async () => {
+    mockApi(STORY);
+    const { user, form } = await updateWithComment();
+
+    await user.click(form.send());
+
+    await waitFor(() => expect(form.box().value).toBe(""));
+    expect(asked("POST", COMMENTS)).toEqual([
+      { method: "POST", path: COMMENTS, body: { text: "Half a thought" } },
+    ]);
+    expect(form.section()).not.toHaveTextContent("Comment not sent yet");
+    expect(form.footer()).toContain("No changes yet.");
+    await user.click(form.button("Cancel"));
+    expect(form.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the note while a send is refused", async () => {
+    const refusal = "Demo board says “Comments are closed on this item.”";
+    mockApi(STORY, { post: () => json({ detail: refusal }, 409) });
+    const { user, form } = await updateWithComment();
+
+    await user.click(form.send());
+
+    await waitFor(() =>
+      expect(notifications.map((n) => n.text)).toContain(`Failed to add comment: ${refusal}`),
+    );
+    expect(form.box().value).toBe("Half a thought");
+    expect(form.section()).toHaveTextContent("Comment not sent yet");
+  });
+
+  it("drops the note once the comment is emptied, and it stays gone", async () => {
+    mockApi(STORY);
+    const { user, form } = await updateWithComment();
+
+    await user.clear(form.box());
+
+    expect(form.section()).not.toHaveTextContent("Comment not sent yet");
+    expect(form.footer()).toContain("No changes yet.");
+    // Typed again: the footer says so, the note stays gone (nothing was updated since).
+    await user.type(form.box(), "Another thought");
+    expect(form.footer()).toContain("Comment not sent yet");
+    expect(form.section()).not.toHaveTextContent("Comment not sent yet");
+  });
+
+  it("closes as before when the comment was emptied while it saved", async () => {
+    const user = userEvent.setup();
+    const answer = held();
+    mockApi(STORY, { update: answer.reply });
+    const form = await renderForm();
+    await user.type(form.box(), "Half a thought");
+    await user.selectOptions(form.select("Priority"), "3");
+    await user.click(form.button("Update"));
+
+    // Saving: the comment box still takes text; the answer goes by what it holds then.
+    await waitFor(() => expect(asked("PATCH", OWN)).toHaveLength(1));
+    await user.clear(form.box());
+    answer.answer(updated(STORY, { priority: 3 }));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
   });
 });
 

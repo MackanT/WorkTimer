@@ -34,19 +34,24 @@
  *   their thread asked for when the drawer opens, and "Add a comment…" with
  *   Send, posted at once, apart from Update.
  * - **The footer:** "Update sends only: <fields>." (in the order above) while
- *   something changed, else "No changes yet."; Cancel and Update, Update
- *   disabled while nothing changed. Update PATCHes only those keys, "" for
- *   Unassigned or an emptied description. Then the item's detail is the
- *   answer's, the board loads again (invalidateBoard), a notification names
- *   what was saved ("#103 updated: Priority", by the form's labels) or shows
- *   the tracker's warning in orange (Jira's refused transition after its
- *   fields saved), and the drawer closes. A refusal (409) or a bad value
- *   (422) keeps it open with the message.
+ *   something changed, else "Comment not sent yet" while a comment is typed
+ *   (ticket 26; D17's Q34), else "No changes yet."; Cancel and Update, Update
+ *   disabled while no field changed, a comment typed or not. Update PATCHes
+ *   only those keys, "" for Unassigned or an emptied description. Then the
+ *   item's detail is the answer's, the board loads again (invalidateBoard),
+ *   and a notification names what was saved ("#103 updated: Priority", by the
+ *   form's labels) or shows the tracker's warning in orange (Jira's refused
+ *   transition after its fields saved). The drawer then closes, unless a
+ *   comment is typed (not empty after trimming) when the answer comes: then
+ *   it stays open with the comment in its box, the fields show the saved
+ *   values with none counted as changed, the comment box has the focus, and
+ *   "Comment not sent yet" shows under it until the comment is sent or
+ *   emptied (D17's Q33). Update never sends a comment, and never loses one. A
+ *   refusal (409) or a bad value (422) keeps the drawer open with the message.
  * - **Unsaved changes:** Esc, a click beside it and ✕ ask "Discard unsaved
  *   changes?" ("Your changes to this work item aren’t saved.", Keep editing /
  *   Discard), as FormDrawer asks for every form, and so does Cancel here. A
- *   comment typed but not sent counts as one. Update neither sends it nor
- *   counts it, and closes the drawer with it unsent.
+ *   comment typed but not sent counts as one, also after Update has kept it.
  * - **Not connected** (the detail's `connected` false: the values are the
  *   last sync's): the fields are read-only under "Not connected to <tracker>:
  *   you can read this item, but saving and comments are refused until it
@@ -109,6 +114,8 @@ export const DESCRIPTION = "Description";
 export const DESCRIPTION_PLACEHOLDER = "Markdown: ## for a heading, - for a list, **bold**";
 export const NO_DESCRIPTION = "No description.";
 export const NO_CHANGES = "No changes yet.";
+/** The footer while no field changed and a comment is typed; after Update, the box's note. */
+export const COMMENT_NOT_SENT = "Comment not sent yet";
 
 /** What closing with changes asks (the mockup's discard dialog), in the footer. */
 const DISCARD_WORDS: DiscardWords = { title: DISCARD_UNSAVED, text: DISCARD_UNSAVED_TEXT };
@@ -154,6 +161,18 @@ function sendsText(labels: readonly string[]): string {
 
 function waitsText(tracker: string): string {
   return `Saving waits until ${tracker} connects.`;
+}
+
+/** What the footer says: why saving waits, what Update sends, a comment not sent, or nothing. */
+function footerText(
+  connected: boolean,
+  tracker: string,
+  labels: readonly string[],
+  typed: boolean,
+): string {
+  if (!connected) return waitsText(tracker);
+  if (labels.length > 0) return sendsText(labels);
+  return typed ? COMMENT_NOT_SENT : NO_CHANGES;
 }
 
 /** "Open in Azure DevOps" (Jira, Demo); "Open in its tracker" when the customer has none. */
@@ -396,6 +415,11 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const [edits, setEdits] = useState<Partial<Values>>({});
   // The comment being typed: its own, posted with Send, never with Update.
   const [comment, setComment] = useState("");
+  // The comment as it is now, for an Update's answer: typing goes on while it saves.
+  const commentNow = useRef("");
+  const commentBox = useRef<HTMLTextAreaElement>(null);
+  // Update kept the drawer open for the comment typed: its note shows until it is sent or emptied.
+  const [kept, setKept] = useState(false);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = useMutation({
@@ -413,14 +437,20 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const changed =
     initial && values ? keysOf(fieldSet).filter((key) => values[key] !== initial[key]) : [];
   const dirty = changed.length > 0;
+  const typed = comment.trim() !== "";
   // What leaving would lose: the fields changed, or a comment typed but not sent.
-  const unsaved = dirty || comment.trim() !== "";
+  const unsaved = dirty || typed;
   const connected = loaded?.connected ?? false;
   const tracker = loaded?.tracker ?? "its tracker";
   const locked = !connected || busy;
 
   const edit = (key: UpdateKey, value: string) =>
     setEdits((before) => ({ ...before, [key]: value }));
+  const changeComment = (value: string) => {
+    commentNow.current = value;
+    setComment(value);
+    if (value.trim() === "") setKept(false);
+  };
   const leave = () => (unsaved ? setAsking(true) : onClose());
 
   const submit = () => {
@@ -436,7 +466,14 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
           const labels = answer.sent.map((key) => labelOf(key, fieldSet));
           notify(`#${loaded.id} updated: ${labels.join(", ")}`, "success");
         }
-        onClose();
+        // A comment typed is never lost: the drawer stays open with it, the fields as saved.
+        if (commentNow.current.trim() === "") onClose();
+        else {
+          // Its box is where it is sent or emptied; Update is about to be disabled.
+          commentBox.current?.focus();
+          setEdits({});
+          setKept(true);
+        }
       },
       // A signed-out tab says so in its banner.
       onError: (failure) =>
@@ -459,10 +496,9 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   let footer;
   if (loaded) {
     const labels = changed.map((key) => labelOf(key, fieldSet));
-    const sends = !connected ? waitsText(tracker) : dirty ? sendsText(labels) : NO_CHANGES;
     footer = (
       <>
-        <span className={styles.sends}>{sends}</span>
+        <span className={styles.sends}>{footerText(connected, tracker, labels, typed)}</span>
         <Button disabled={busy} onClick={leave}>
           Cancel
         </Button>
@@ -584,7 +620,9 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
         shown={loaded !== undefined}
         connected={connected}
         draft={comment}
-        onDraftChange={setComment}
+        onDraftChange={changeComment}
+        note={kept ? COMMENT_NOT_SENT : null}
+        boxRef={commentBox}
       />
     </FormDrawer>
   );
