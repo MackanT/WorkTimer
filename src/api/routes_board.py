@@ -23,7 +23,10 @@ the combined board on a level (`combined=true`, `level`): its columns with
 the cards the search `q` finds, the done ones too with `done` and a search,
 and its Done zone. The search and "Incl. done" run here, in board_data, so
 the page sends them. An unknown tab, a type the tab doesn't have or an
-unknown level is a 404, returned as a JSONResponse.
+unknown level is a 404, returned as a JSONResponse. Each card carries when
+it last changed (WorkTimer's copy's changed date) in the user's zone, as the
+tabs' last sync, which "Recently completed" ends its rows with; POST
+/api/work-items/…/move answers its card the same way (routes_work_items).
 
 GET /api/board/tree answers one tab's Hierarchy (`tab`) from src/work_tree.py
 (spec D4), the plain module behind NiceGUI's Hierarchy too: its tree as
@@ -132,8 +135,9 @@ async def board_items(
     a tab the user does not have, a type it doesn't have, or a level the
     combined board doesn't have."""
     state, engine = await _sync_state(user)
+    zone = await user.timezone()
     if engine is None:
-        return _answer(_items(state, board_data.EMPTY))
+        return _answer(_items(state, board_data.EMPTY, zone))
     customers = await _own_customers(user)
     if combined:
         if level not in board_data.combined_levels(engine):
@@ -146,7 +150,7 @@ async def board_items(
         if wtype not in found.types:
             return _not_found(NO_SUCH_TYPE)
         items = board_data.tab_items(engine, tab, wtype, q, done, customers)
-    return _answer(_items(state, items))
+    return _answer(_items(state, items, zone))
 
 
 @router.get(
@@ -218,14 +222,18 @@ def _last_synced(frame: pd.DataFrame) -> dict:
             if isinstance(stamp, str) and stamp}
 
 
-def _in_zone(stamp: str | None, zone: tzinfo) -> datetime | None:
-    """A time from the data layer (UTC, without an offset) in the user's zone."""
+def _in_zone(stamp: str | datetime | None, zone: tzinfo) -> datetime | None:
+    """A time from the data layer (UTC, without an offset), or a moment, in
+    the user's zone."""
     if not stamp:
         return None
-    try:
-        moment = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
+    if isinstance(stamp, datetime):
+        moment = stamp
+    else:
+        try:
+            moment = datetime.fromisoformat(stamp)
+        except ValueError:
+            return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(zone).replace(microsecond=0)
@@ -244,21 +252,23 @@ def _tree(state: SyncState, tree: work_tree.Tree) -> BoardTree:
     return BoardTree.model_validate({**asdict(tree), "state": state})
 
 
-def _items(state: SyncState, items: board_data.BoardItems) -> BoardItems:
-    zone = items.done
+def _items(state: SyncState, items: board_data.BoardItems, zone: tzinfo) -> BoardItems:
+    done = items.done
     return BoardItems(
         state=state,
-        columns=[BoardColumn(name=c.name, split=c.split, cards=_cards(c.cards))
+        columns=[BoardColumn(name=c.name, split=c.split, cards=_cards(c.cards, zone))
                  for c in items.columns],
-        done=BoardDoneZone(column=zone.column, count=zone.count, recent=_cards(zone.recent)))
+        done=BoardDoneZone(column=done.column, count=done.count,
+                           recent=_cards(done.recent, zone)))
 
 
-def _cards(cards) -> list[BoardCard]:
+def _cards(cards, zone: tzinfo) -> list[BoardCard]:
     """The cards of the user's own customers (a customer_id of theirs)."""
-    return [_card(card) for card in cards if card.customer_id is not None]
+    return [_card(card, zone) for card in cards if card.customer_id is not None]
 
 
-def _card(card: board_data.Card) -> BoardCard:
+def _card(card: board_data.Card, zone: tzinfo) -> BoardCard:
+    """The card as the API answers it, its changed time in the user's `zone`."""
     parent, level = card.parent, card.child_level
     return BoardCard(
         customer_id=card.customer_id, customer=card.customer, project=card.project,
@@ -270,4 +280,5 @@ def _card(card: board_data.Card) -> BoardCard:
         children=[BoardChild(id=c.id, type=c.type, title=c.title, state=c.state)
                   for c in card.children],
         child_level=BoardChildLevel(name=level.name, type=level.type)
-        if level is not None else None)
+        if level is not None else None,
+        changed=_in_zone(card.changed, zone))

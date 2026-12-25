@@ -4,8 +4,9 @@
  * Stories, with Agile's Active split and its two Done-half stories marked
  * "✓ Done", a card's parent, assignee, children and its menu's Open in Demo;
  * the Helpdesk's statuses as its columns; the combined board with a #101 under
- * each customer; the Done zone's "Recently completed"; and at a phone's width
- * one column at a time, chosen by its chip.
+ * each customer; the Done zone's "Recently completed", each row ending with
+ * when its item changed; and at a phone's width one column at a time, chosen
+ * by its chip.
  *
  * The specs share one seeded database. Nothing here changes it: it only reads
  * the board, and its choices live in this test's browser (each test starts
@@ -172,10 +173,16 @@ test("the Done zone opens the recently completed, newest first", async ({ page }
   const popup = page.getByRole("dialog", { name: "Recently completed" });
   await expect(popup).toBeVisible();
   await expect(popup.getByText("Demo Webshop · Webshop · User Story")).toBeVisible();
+  // Each row ends with when it changed: the seed's 6 Nov and 29 Oct, in the user's zone
+  // (Stockholm, the seed's).
   await expect(popup.getByRole("listitem")).toHaveText([
-    /#110\s*Remember the last payment method/,
-    /#117\s*Load product images on scroll/,
+    /#110\s*Remember the last payment method\s*6 Nov 2026$/,
+    /#117\s*Load product images on scroll\s*29 Oct 2026$/,
   ]);
+  await expect(popup.getByRole("listitem").first().locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-11-06T17:50:00+01:00",
+  );
   await popup.getByRole("button", { name: "Close" }).click();
   await expect(popup).toHaveCount(0);
 

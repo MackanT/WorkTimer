@@ -2,7 +2,7 @@
 next-ui-build-7 D2): the tabs, a tab's columns and cards, the Done zone and
 its one Done rule, the columns seen earlier, a card's parent and open
 children matched by customer + id, the search with "Incl. done", the
-combined board and the priority.
+combined board, the priority and a card's changed time.
 
 No database and no network: a TrackerEngine over a TrackerManager holding a
 Demo connection (Shop: Webshop on Agile, Data Platform on a Basic process)
@@ -12,6 +12,7 @@ Helpdesk (Desk). The Jira items' ids repeat the Webshop's.
 """
 
 import logging
+from datetime import datetime, timezone
 
 import pandas as pd
 import pytest
@@ -466,6 +467,38 @@ def test_no_priority_draws_no_dot(engine):
 
     items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
     assert [_card(items, i).priority for i in (106, 109, 113, 103)] == [None, None, None, 1]
+
+
+# ── a card's changed time ───────────────────────────────────────────────────
+
+
+def test_each_card_says_when_it_changed(engine):
+    """The cached changed date as an aware UTC moment: the Done zone's recent
+    ones (Recently completed's rows) and the columns' cards alike; one cached
+    without an offset is UTC, as the data layer hands it out."""
+    engine.df.loc[(engine.df["customer_name"] == SHOP) & (engine.df["id"] == 117),
+                  "changed_date"] = "2026-12-24T15:20:00"  # as load_df reads it: UTC, no offset
+
+    items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
+
+    assert [(card.id, card.changed) for card in items.done.recent] == [  # newest first
+        (117, datetime(2026, 12, 24, 15, 20, tzinfo=timezone.utc)),
+        (110, datetime(2026, 11, 6, 16, 50, tzinfo=timezone.utc)),  # the Demo's "…Z"
+    ]
+    assert _card(items, 103).changed == datetime(2026, 11, 20, 13, 45, tzinfo=timezone.utc)
+    # The same item on its own, by customer + id: Jira's 101 has its own date.
+    assert board_data.card(engine, HELP, 101).changed == datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def test_a_card_without_a_changed_time_says_none(engine):
+    """None, NaN, an empty or unreadable one: no time (the row shows none)."""
+    rows = (engine.df["customer_name"] == SHOP) & engine.df["id"].isin([103, 106, 109, 113])
+    engine.df["changed_date"] = engine.df["changed_date"].astype(object)
+    engine.df.loc[rows, "changed_date"] = [None, float("nan"), "", "yesterday-ish"]
+
+    items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
+
+    assert [_card(items, i).changed for i in (103, 106, 109, 113)] == [None] * 4
 
 
 # ── the one Done rule, by each customer's own tracker ───────────────────────

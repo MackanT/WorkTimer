@@ -44,12 +44,17 @@ draws them, so both apps show the same board. They answer frozen dataclasses
   <title>"; "Incl. done" (`done`) counts only with a search. The Done zone is
   never searched.
 - **Priority** is None where the item has none (NaN included): no dot.
+- **A card's changed time** is its cached `changed_date` as an aware UTC
+  moment (the data layer hands it out in UTC without an offset), None where
+  the copy has none: "Recently completed" ends each row with it. The routes
+  give it in the user's zone.
 """
 
 import threading
 import weakref
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 
 import pandas as pd
 
@@ -156,6 +161,9 @@ class Card:
     """Its open children (Child) among the customer's items, by id."""
     child_level: ChildLevel | None = None
     """The level below its type; None on the lowest one."""
+    changed: datetime | None = None
+    """When it last changed, from WorkTimer's copy (`changed_date`), aware and
+    in UTC; None when the copy has none."""
 
 
 @dataclass(frozen=True)
@@ -608,6 +616,7 @@ class _Index:
             parent=self.parent(customer, record.get("parent_id")),
             children=tuple(self.kids.get((customer, wid), ())),
             child_level=self.child_level(customer, project, wtype),
+            changed=_moment(record.get("changed_date")),
         )
 
 
@@ -631,6 +640,19 @@ def _number(value) -> int | None:
         return int(value)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _moment(value) -> datetime | None:
+    """A cached time as an aware UTC moment: one without an offset is UTC, as
+    the data layer hands them out; None for none, NaN or one that is no
+    time."""
+    if _missing(value) or not _text(value):
+        return None
+    try:
+        moment = pd.to_datetime(value, utc=True)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None if pd.isna(moment) else moment.to_pydatetime()
 
 
 def _raw(value) -> str:

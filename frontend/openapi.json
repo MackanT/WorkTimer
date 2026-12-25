@@ -607,6 +607,19 @@
             "title": "Board",
             "type": "string"
           },
+          "changed": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed, as WorkTimer's copy has it, in the user's zone: \"Recently completed\" ends each row with it. Always sent; null when the copy has none",
+            "title": "Changed"
+          },
           "child_level": {
             "anyOf": [
               {

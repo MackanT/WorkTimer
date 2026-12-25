@@ -19,7 +19,7 @@ import contextlib
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import get_args
 from zoneinfo import ZoneInfo
@@ -591,6 +591,32 @@ def test_a_move_answers_the_moved_card(client, db):
     task = _move(client, ids[SHOP], 105, {"column": "Active"})  # the task level: its state
     assert (task.status_code, task.json()["state"], task.json()["column"]) == (
         200, "Active", None)
+
+
+@pytest.mark.postgres
+def test_the_moved_cards_changed_time_is_in_the_users_zone(client, db):
+    """The moved card says when it changed as GET /api/board/items does: the
+    copy's changed time in the user's zone, read on every request, so
+    Recently completed shows it rightly until the board loads again."""
+    _ready(client)
+    ids = _ids(db)
+
+    def in_zone(zone) -> str:
+        stamp = _cached(db, SHOP, 106)["changed_date"]  # UTC, without an offset
+        return datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).astimezone(
+            zone).isoformat()
+
+    to_active = _move(client, ids[SHOP], 106, {"column": "Active"})
+    assert to_active.status_code == 200, to_active.text
+    changed = datetime.fromisoformat(to_active.json()["changed"])
+    assert to_active.json()["changed"] == in_zone(STOCKHOLM)
+    assert changed.utcoffset() == changed.astimezone(STOCKHOLM).utcoffset()
+
+    db.set_user_timezone("America/New_York")
+    back = _move(client, ids[SHOP], 106, {"column": "New"})  # put back
+    assert back.status_code == 200, back.text
+    assert back.json()["changed"] == in_zone(ZoneInfo("America/New_York"))
+    assert back.json()["changed"] != to_active.json()["changed"]
 
 
 @pytest.mark.postgres

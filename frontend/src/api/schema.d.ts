@@ -1849,6 +1849,11 @@ export interface components {
              * @description Its board's label, as its tab reads: the customer, or "Customer · Project" (the combined board's card line)
              */
             board: string;
+            /**
+             * Changed
+             * @description When it last changed, as WorkTimer's copy has it, in the user's zone: "Recently completed" ends each row with it. Always sent; null when the copy has none
+             */
+            changed?: string | null;
             /** @description The level below its type in its own tracker project; null on the lowest */
             child_level: components["schemas"]["BoardChildLevel"] | null;
             /**

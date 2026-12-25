@@ -478,7 +478,8 @@ def test_a_tabs_columns_with_active_split_and_its_done_half(client, db):
             {"id": 104, "type": "Task", "title": "Build the summary component",
              "state": "Active"},
             {"id": 105, "type": "Task", "title": "Write tests for the summary", "state": "New"}],
-        "child_level": {"name": "Tasks", "type": "Task"}}
+        "child_level": {"name": "Tasks", "type": "Task"},
+        "changed": "2026-11-20T14:45:00+01:00"}  # the Demo's 13:45 UTC, in Stockholm
     assert _card(stories, 106)["assignee"] is None  # nobody: null, not ""
 
 
@@ -520,6 +521,38 @@ def test_the_done_zone(client, db):
     # Never searched.
     assert _items(client, tab=WEBSHOP_TAB, type="User Story", q="nothing like it")["done"] == \
         stories
+
+
+@pytest.mark.postgres
+def test_each_card_says_when_it_changed_in_the_users_zone(client, db, app_db):
+    """A card's changed time is the copy's, in the user's zone read on every
+    request ("Recently completed" ends its rows with it), on a tab and on the
+    combined board; null when the copy has none."""
+    _ready(client)
+    ids = _customer_ids(db)
+
+    stories = _items(client, tab=WEBSHOP_TAB, type="User Story")["done"]
+    assert [(c["id"], c["changed"]) for c in stories["recent"]] == [
+        (110, "2026-11-06T17:50:00+01:00"),  # the Demo's 16:50 UTC, in Stockholm
+        (117, "2026-10-29T16:20:00+01:00")]
+    helpdesk = _items(client, tab=HELP, type="Story")["done"]["recent"]
+    assert [(c["id"], c["changed"]) for c in helpdesk] == [
+        (110, "2026-11-13T17:00:00+01:00"), (112, "2026-10-30T13:00:00+01:00")]
+    combined = _items(client, combined="true", level="Working items")["done"]["recent"]
+    assert {(c["customer"], c["id"]): c["changed"] for c in combined}[(SHOP, 110)] == \
+        "2026-11-06T17:50:00+01:00"
+
+    db.set_user_timezone("America/New_York")
+    stories = _items(client, tab=WEBSHOP_TAB, type="User Story")["done"]["recent"]
+    assert stories[0]["changed"] == "2026-11-06T11:50:00-05:00"
+
+    # A copy without one: null, as load_df reads a null changed_at.
+    with psycopg.connect(app_db) as admin:
+        admin.execute("update work_items set changed_at = null "
+                      "where fk_customer = %s and bk_work_item = 103", (ids[SHOP],))
+    [engine] = core_app._tracker_engines.values()
+    client.portal.call(engine.load_df)
+    assert _card(_items(client, tab=WEBSHOP_TAB, type="User Story"), 103)["changed"] is None
 
 
 @pytest.mark.postgres

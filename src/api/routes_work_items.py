@@ -157,7 +157,7 @@ async def move_work_item(user: CurrentUser, customer_id: CustomerId, item_id: It
     card = board_data.card(found.engine, found.customer, item_id, await _own_customers(user))
     if card is None:
         return _not_found(NO_SUCH_ITEM)
-    return _answer(board_card(card))
+    return _answer(board_card(card, await user.timezone()))
 
 
 @router.get("/comments", response_model=list[WorkItemComment],

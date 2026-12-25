@@ -10,6 +10,12 @@
  *   they are from, or "Showing the 10 most recently changed items" when there
  *   are more. Each row opens its item (`onOpen`) and closes the dialog; Close,
  *   Escape and a click beside it close it.
+ * - **When each changed** ends its row, muted, as the mockup has it: "Today,
+ *   16:20", "Yesterday, 16:20", else the day ("21 Dec 2026"). The card's
+ *   `changed` is in the user's zone, so its day and time are read from the
+ *   text, never as a Date in this browser's zone; today is the day in that
+ *   zone (clock.ts's todayIn, /api/me's zone). No time when the copy has
+ *   none.
  * - **Without one:** greyed, with "No Done column found for this board", and
  *   nothing to open.
  *
@@ -37,10 +43,13 @@ import {
   mergeClasses,
   tokens,
 } from "@fluentui/react-components";
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { api } from "../api/client";
 import type { components } from "../api/schema";
 import { Icon } from "../shell/icons";
 import { slate } from "../theme";
+import { asUtc, DAY_MS, todayIn } from "../time/clock";
 import type { BoardCard } from "./Card";
 import type { WorkItemRef } from "./types";
 
@@ -53,6 +62,32 @@ export const NO_DONE_COLUMN = "No Done column found for this board";
 export const RECENTLY_COMPLETED = "Recently completed";
 export const SHOWING_RECENT = "Showing the 10 most recently changed items";
 export const NO_COMPLETED = "No completed items yet.";
+export const TODAY = "Today";
+export const YESTERDAY = "Yesterday";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The day before `day` (YYYY-MM-DD); "" for none. */
+function dayBefore(day: string): string {
+  const midnight = asUtc({ date: day, time: "00:00" });
+  return Number.isNaN(midnight) ? "" : new Date(midnight - DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * When a card changed, from the API's ISO time in the user's zone, as the
+ * mockup words it: "Today, 16:20", "Yesterday, 16:20" or "21 Dec 2026".
+ * `today` is the day in the user's zone ("" while it is not known: the day).
+ */
+function changedText(iso: string, today: string): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
+  if (!parts) return iso;
+  const [, year, month, day, hour, minute] = parts;
+  const date = `${year}-${month}-${day}`;
+  const time = `${hour}:${minute}`;
+  if (today && date === today) return `${TODAY}, ${time}`;
+  if (today && date === dayBefore(today)) return `${YESTERDAY}, ${time}`;
+  return `${Number(day)} ${MONTHS[Number(month) - 1]} ${year}`;
+}
 
 /** The mockup's Done zone: a green check and count while it holds items (green-400, green-800). */
 const DONE_CHECK = "#4ade80";
@@ -166,6 +201,8 @@ const useStyles = makeStyles({
   },
   rowTitle: { flexGrow: 1, minWidth: 0, fontWeight: tokens.fontWeightSemibold },
   rowBoard: { flexShrink: 0, fontSize: tokens.fontSizeBase200, color: slate[400] },
+  // The mockup's: 12px, slate-400, as the board's name.
+  rowWhen: { flexShrink: 0, fontSize: tokens.fontSizeBase200, color: slate[400] },
   empty: { padding: "20px", textAlign: "center", color: slate[400] },
 });
 
@@ -261,6 +298,12 @@ function RecentlyCompleted({
   onClose,
 }: DoneZoneProps & { onClose: () => void }) {
   const styles = useStyles();
+  // The page has asked already (useBoard): the day in the user's zone, for Today and Yesterday.
+  const me = useQuery({
+    queryKey: ["me"],
+    queryFn: ({ signal }) => api.get("/api/me", { signal }),
+  });
+  const today = todayIn(me.data?.timezone);
   const { recent } = zone;
   const sub = zone.count > recent.length ? SHOWING_RECENT : board;
   const openItem = (card: BoardCard) => {
@@ -293,6 +336,11 @@ function RecentlyCompleted({
                         <span className={styles.rowId}>#{card.id}</span>
                         <span className={styles.rowTitle}>{card.title}</span>
                         {combined && <span className={styles.rowBoard}>{card.board}</span>}
+                        {card.changed && (
+                          <time dateTime={card.changed} className={styles.rowWhen}>
+                            {changedText(card.changed, today)}
+                          </time>
+                        )}
                       </button>
                     </li>
                   );

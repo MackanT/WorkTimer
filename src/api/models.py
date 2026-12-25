@@ -1880,6 +1880,10 @@ class BoardCard(BaseModel):
         description="Its open children among its customer's cached items, by id")
     child_level: BoardChildLevel | None = Field(
         description="The level below its type in its own tracker project; null on the lowest")
+    changed: AwareDatetime | None = Field(
+        None, description="When it last changed, as WorkTimer's copy has it, in the user's "
+                          "zone: \"Recently completed\" ends each row with it. Always sent; "
+                          "null when the copy has none")
 
 
 class BoardColumn(BaseModel):
