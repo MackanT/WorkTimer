@@ -13,7 +13,9 @@
  *   there is no board.
  * - The view: the columns (Columns.tsx) or the tree (HierarchyView.tsx),
  *   always there, both with the filters (types.ts; their tab is null while
- *   there is none to show) and `onOpen`, which opens nothing until ticket 17.
+ *   there is none to show) and `onOpen`: a card's title, a child, a Done-popup
+ *   row or a tree row opens the item's update drawer (forms/WorkItemForm.tsx,
+ *   ticket 17) in the shell's FormHost, through the page's FormOpener.
  *
  * The view shown is remembered per user (prefs.ts): /next/board, arrived at
  * from elsewhere (the rail, a link, a reload), goes on to the Hierarchy when
@@ -44,6 +46,7 @@ import { HierarchyView } from "../board/HierarchyView";
 import { readPrefs, rememberPref } from "../board/prefs";
 import type { BoardView, BoardViewProps } from "../board/types";
 import { useBoard, type Board } from "../board/useBoard";
+import { FormOpener } from "../forms/FormHost";
 import { Icon, type IconName } from "../shell/icons";
 import { slate } from "../theme";
 
@@ -122,15 +125,11 @@ const useStyles = makeStyles({
   loading: { justifyContent: "flex-start" },
 });
 
-/** Opens nothing yet: ticket 17 opens the item's update drawer. */
-function openNothing() {}
-
 export function BoardPage() {
   const styles = useStyles();
   const view: BoardView = useMatch(VIEW_PATHS.hierarchy) ? "hierarchy" : "board";
   useRememberedView(view);
   const board = useBoard(view);
-  const props: BoardViewProps = { filters: board.filters, onOpen: openNothing };
 
   return (
     <div className={styles.page}>
@@ -142,7 +141,16 @@ export function BoardPage() {
         <SyncLine status={board.status} sync={board.sync} />
       </div>
       <Toolbar view={view} board={board} />
-      {view === "board" ? <Columns {...props} /> : <HierarchyView {...props} />}
+      <FormOpener>
+        {(openForm) => {
+          // The item's update drawer, by its customer and id.
+          const props: BoardViewProps = {
+            filters: board.filters,
+            onOpen: (item) => openForm({ kind: "workItem", ...item }),
+          };
+          return view === "board" ? <Columns {...props} /> : <HierarchyView {...props} />;
+        }}
+      </FormOpener>
     </div>
   );
 }
