@@ -291,7 +291,8 @@ def test_the_columns_in_view_follow_the_focus(engine):
     assert work_tree.tree(engine, SHOP, DATA_PLATFORM).columns == ("Doing", "To Do")
     assert work_tree.tree(engine, SHOP, DATA_PLATFORM, focus=207).columns == (
         "Doing", "To Do")
-    assert work_tree.tree(engine, SHOP, WEBSHOP, focus=111).columns == ("New",)
+    # Story 113 under Feature 112 is Active (a Done-half item of the split column).
+    assert work_tree.tree(engine, SHOP, WEBSHOP, focus=111).columns == ("Active", "New")
 
 
 # ── the default focus ───────────────────────────────────────────────────────
