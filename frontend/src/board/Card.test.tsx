@@ -1,0 +1,207 @@
+import { FluentProvider } from "@fluentui/react-components";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { theme } from "../theme";
+import { Card, DONE_HALF, UNASSIGNED, type BoardCard, type CardProps } from "./Card";
+
+/** Webshop's story 103 as GET /api/board/items gives it (tests/test_api_board.py). */
+const STORY: BoardCard = {
+  customer_id: 6,
+  customer: "Demo Webshop",
+  project: "Webshop",
+  board: "Demo Webshop · Webshop",
+  id: 103,
+  type: "User Story",
+  title: "Show the order summary beside the payment form",
+  state: "Active",
+  column: "Active",
+  done_half: false,
+  priority: 2,
+  assignee: "Alex Demo",
+  parent: { id: 102, type: "Feature", title: "One-page checkout" },
+  children: [
+    { id: 104, type: "Task", title: "Build the summary component", state: "Active" },
+    { id: 105, type: "Task", title: "Write tests for the summary", state: "New" },
+  ],
+  child_level: { name: "Tasks", type: "Task" },
+};
+
+/** The Helpdesk's story 102: a key in its title, one open sub-task. */
+const HELPDESK_STORY: BoardCard = {
+  ...STORY,
+  customer_id: 7,
+  customer: "Demo Helpdesk",
+  project: null,
+  board: "Demo Helpdesk",
+  id: 102,
+  type: "Story",
+  title: "HELP-119 Reset a password without calling support",
+  state: "In Review",
+  column: "In Review",
+  priority: 2,
+  assignee: "Robin Demo",
+  parent: { id: 101, type: "Epic", title: "HELP-118 Customer portal" },
+  children: [
+    {
+      id: 104,
+      type: "Sub-task",
+      title: "HELP-121 Expire the link after an hour",
+      state: "In Progress",
+    },
+  ],
+  child_level: { name: "Sub-tasks", type: "Sub-task" },
+};
+
+function renderCard(more: Partial<CardProps> = {}) {
+  const props: CardProps = {
+    card: STORY,
+    combined: false,
+    color: "#a3e635",
+    kind: "demo",
+    onOpen: vi.fn(),
+    ...more,
+  };
+  render(
+    <FluentProvider theme={theme}>
+      <Card {...props} />
+    </FluentProvider>,
+  );
+  return props;
+}
+
+function card(name: string | RegExp = /^#/) {
+  return screen.getByRole("article", { name });
+}
+
+describe("a card", () => {
+  it("is named by its id and title, with its priority, parent and assignee", () => {
+    renderCard();
+
+    const story = card("#103 Show the order summary beside the payment form");
+    expect(within(story).getByRole("img", { name: "Priority: High" })).toBeInTheDocument();
+    expect(within(story).getByText("#103")).toBeInTheDocument();
+    expect(within(story).getByText("Feature #102 – One-page checkout")).toBeInTheDocument();
+    expect(within(story).getByText("Alex Demo")).toBeInTheDocument();
+    expect(within(story).queryByText(DONE_HALF)).not.toBeInTheDocument();
+    // A tab's card: no customer line.
+    expect(within(story).queryByText("Demo Webshop · Webshop · User Story")).toBeNull();
+    // Its edge is the customer's colour.
+    expect(story).toHaveStyle({ borderLeft: "3px solid #a3e635" });
+  });
+
+  it.each([
+    [1, "Critical"],
+    [3, "Medium"],
+    [4, "Low"],
+  ])("names priority %i %s", (priority, name) => {
+    renderCard({ card: { ...STORY, priority } });
+
+    expect(screen.getByRole("img", { name: `Priority: ${name}` })).toHaveAttribute(
+      "title",
+      `Priority: ${name}`,
+    );
+  });
+
+  it("has no priority dot without a priority, and says Unassigned without an assignee", () => {
+    renderCard({ card: { ...STORY, priority: null, assignee: null, parent: null } });
+
+    expect(within(card()).queryByRole("img")).not.toBeInTheDocument();
+    expect(within(card()).getByText(UNASSIGNED)).toBeInTheDocument();
+    expect(within(card()).queryByText(/–/)).not.toBeInTheDocument(); // no parent line
+  });
+
+  it("says ✓ Done in a split column's Done half", () => {
+    renderCard({ card: { ...STORY, id: 109, title: "Pay by invoice", done_half: true } });
+
+    expect(within(card("#109 Pay by invoice")).getByText(DONE_HALF)).toBeInTheDocument();
+  });
+
+  it("opens the item from its title", async () => {
+    const user = userEvent.setup();
+    const { onOpen } = renderCard({ card: HELPDESK_STORY });
+
+    await user.click(
+      screen.getByRole("button", { name: "HELP-119 Reset a password without calling support" }),
+    );
+
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith({ customerId: 7, id: 102 });
+  });
+
+  it("on the combined board, names the customer's board and the type beside its dot", () => {
+    renderCard({ card: HELPDESK_STORY, combined: true, color: "#a78bfa" });
+
+    const line = within(card()).getByText("Demo Helpdesk · Story");
+    const dot = line.parentElement!.querySelector("[data-dot]");
+    expect(dot).toHaveStyle({ backgroundColor: "#a78bfa" });
+  });
+});
+
+describe("a card's children", () => {
+  it("opens its list from the children line, each child opening its own item", async () => {
+    const user = userEvent.setup();
+    const { onOpen } = renderCard();
+    const toggle = screen.getByRole("button", { name: "2 Tasks" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const rows = within(screen.getByRole("list")).getAllByRole("button");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "#104Build the summary componentActive",
+      "#105Write tests for the summaryNew",
+    ]);
+    await user.click(rows[1]);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith({ customerId: 6, id: 105 });
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("names one child by its type, and the Helpdesk's by its sub-task level", () => {
+    renderCard({ card: HELPDESK_STORY });
+
+    expect(screen.getByRole("button", { name: "1 Sub-task" })).toBeInTheDocument();
+  });
+
+  it("has no children line without open children", () => {
+    renderCard({ card: { ...STORY, children: [] } });
+
+    expect(screen.queryByRole("button", { name: /Tasks?$/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("a card's ⋮ menu", () => {
+  it.each([
+    ["demo", "Open in Demo"],
+    ["devops", "Open in Azure DevOps"],
+    ["jira", "Open in Jira"],
+  ] as const)("on a %s tracker links %s to the item's page, in a new tab", async (kind, text) => {
+    const user = userEvent.setup();
+    renderCard({ kind });
+
+    await user.click(screen.getByRole("button", { name: "More for #103" }));
+
+    const link = await screen.findByRole("menuitem", { name: text });
+    expect(link.tagName).toBe("A");
+    expect(link).toHaveAttribute("href", "/api/work-items/6/103/open");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("names the customer and id the link opens", async () => {
+    const user = userEvent.setup();
+    renderCard({ card: HELPDESK_STORY, kind: null });
+
+    await user.click(screen.getByRole("button", { name: "More for #102" }));
+
+    expect(await screen.findByRole("menuitem", { name: "Open in its tracker" })).toHaveAttribute(
+      "href",
+      "/api/work-items/7/102/open",
+    );
+  });
+});
