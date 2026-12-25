@@ -7,7 +7,8 @@ combined board and the priority.
 No database and no network: a TrackerEngine over a TrackerManager holding a
 Demo connection (Shop: Webshop on Agile, Data Platform on a Basic process)
 and a Jira connection that never connects, with made-up cached items, loaded
-as load_df loads them. The Jira items' ids repeat the Webshop's.
+as load_df loads them; the Done rule's tests add the Demo's Jira-like
+Helpdesk (Desk). The Jira items' ids repeat the Webshop's.
 """
 
 import logging
@@ -16,23 +17,29 @@ import pandas as pd
 import pytest
 
 from src import board_data
+from src import globals as wt_globals
 from src.globals import TrackerEngine
 from src.tracker_manager import TrackerManager
 from src.trackers.base import WORK_ITEM_COLUMNS
-from src.trackers.demo import DATA_PLATFORM, WEBSHOP
+from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP
 from src.trackers.jira import JiraProvider
 from src.trackers.process import COMPLETED, IN_PROGRESS, PROPOSED, REMOVED, Level, Process
 
 _log = logging.getLogger("test_board_data")
 
-SHOP, HELP = "Shop", "Help"
+SHOP, HELP, DESK = "Shop", "Help", "Desk"
 WEBSHOP_TAB, PLATFORM_TAB = f"{SHOP} · {WEBSHOP}", f"{SHOP} · {DATA_PLATFORM}"
 
 CUSTOMERS = [{"customer_id": 1, "customer_name": SHOP, "color": "#e11d48"},
              {"customer_id": 2, "customer_name": HELP, "color": "#0ea5e9"}]
 
+# Desk's customers row: the Demo tracker's Helpdesk, a DemoJiraProvider.
+_DESK_ROW = {"customer_name": DESK, "integration_type": "demo", "pat_token": "demo",
+             "org_url": "demo", "tracker_project": HELPDESK}
+
 # A Jira project's items: (id, type, title, status, parent). The status is the
-# board column, and Jira has no process: the category is guessed from the name.
+# board column, and Jira has no process: board_column_done is its status
+# category, set as jira.py's fetch sets it (Done is in the Done category).
 _JIRA_ITEMS = (
     (101, "Epic", "HELP-101 Self-service portal", "In Progress", None),
     (102, "Story", "HELP-102 Reset a password", "In Progress", 101),
@@ -231,20 +238,53 @@ def test_a_done_column_called_released(engine):
     assert [(c.id, c.customer) for c in combined.done.recent][:2] == [(4, "Rel"), (3, "Rel")]
 
 
-def test_without_a_category_the_names_say_done(engine):
-    """Jira guesses its categories from the status names: "In Review" has none
-    and stays open, "Completed" has none and is done by its column's name.
-    Agile's Resolved has a category, which is not Completed: not done,
-    though "resolved" is a done name."""
-    extra = _jira_frame().iloc[:1].assign(id=108, type="Story", title="HELP-108 Archive",
-                                         state="Completed", board_column="Completed",
-                                         changed_date="2026-12-09")
+def test_jira_s_done_is_its_status_category(engine):
+    """Jira has no process: board_column_done, which its fetch sets from the
+    status category, says done, whatever the status is called. "Won't Do"
+    (flagged) is done; "Completed" (not flagged) is not, though its name
+    reads as done; "In Review" stays open. A done item is no open child."""
+    extra = _jira_frame().iloc[:2].assign(
+        id=[108, 109], type="Story", parent_id=101,
+        title=["HELP-108 Archive old tickets", "HELP-109 Merge duplicates"],
+        state=["Won't Do", "Completed"], board_column=["Won't Do", "Completed"],
+        board_column_done=[1, 0], changed_date=["2026-12-09", "2026-12-08"])
     _load(engine, extra)
+
     help_story = board_data.tab_items(engine, HELP, "Story")
-    assert _titles(help_story) == {"To Do": [106], "In Progress": [102]}
+    assert _titles(help_story) == {"To Do": [106], "In Progress": [102], "Completed": [109]}
     assert (help_story.done.column, help_story.done.count) == ("Done", 2)  # 105 and 108
     assert _ids(help_story.done.recent) == [108, 105]
     assert _titles(board_data.tab_items(engine, HELP, "Sub-task")) == {"In Review": [103]}
+    epic = _card(board_data.tab_items(engine, HELP, "Epic"), 101, HELP)
+    assert _ids(epic.children) == [102, 106, 109]  # 105 and 108 done
+    # Its flag is its category, never a Done half.
+    assert _card(board_data.tab_items(engine, HELP, "Story", q="archive", done=True),
+                 108, HELP).done_half is False
+
+
+def test_where_neither_is_known_the_names_say_done(engine):
+    """A customer whose tracker is not known (not connected, and no customers
+    row read for it): its board_column_done may be a split column's Done
+    half, so it says nothing, and its category is guessed from the state's
+    name. "Completed" has none and is done by its column's name; "Won't Do"
+    has none and is no done name, flagged or not. Agile's Resolved has a
+    category, which is not Completed: not done, though "resolved" is a done
+    name."""
+    old = pd.DataFrame([
+        {"customer_name": "Old", "type": "Story", "id": wid, "title": f"Story {wid}",
+         "state": state, "parent_id": None if wid == 1 else 1, "board_column": state,
+         "board_column_done": flag,
+         "assigned_to": "", "changed_date": f"2026-12-1{wid}", "priority": 2,
+         "description": "", "project": "OLD"}
+        for wid, state, flag in ((1, "Active", 0), (2, "Completed", 0), (3, "Won't Do", 1))],
+        columns=WORK_ITEM_COLUMNS)
+    _load(engine, old)
+    assert not engine.connected("Old") and "Old" not in engine._has_process
+
+    items = board_data.tab_items(engine, "Old", "Story")
+    assert _titles(items) == {"Active": [1], "Won't Do": [3]}
+    assert (items.done.column, items.done.count) == ("Completed", 1)
+    assert _card(items, 3, "Old").done_half is True  # it may be one: kept as cached
 
     shop = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
     assert "Resolved" in _titles(shop)
@@ -252,14 +292,15 @@ def test_without_a_category_the_names_say_done(engine):
 
 def test_no_done_column_found(engine):
     """A board whose done items sit in no column, and no column whose name
-    reads as done: the Done zone has no column and counts nothing."""
+    reads as done: the Done zone has no column and counts nothing. Jira's
+    105 is done by its flag all the same, so it leaves the board."""
     engine.df.loc[engine.df["customer_name"] == HELP, "board_column"] = ""
     engine.df.loc[engine.df["customer_name"] == HELP, "state"] = "Waiting"
     engine.df["state_category"] = engine._state_categories(engine.df)
 
     items = board_data.tab_items(engine, HELP, "Story")
     assert items.done == board_data.NO_DONE_ZONE
-    assert _titles(items) == {board_data.UNASSIGNED_COLUMN: [102, 105, 106]}
+    assert _titles(items) == {board_data.UNASSIGNED_COLUMN: [102, 106]}
 
 
 def test_columns_seen_earlier_stay(engine):
@@ -425,3 +466,91 @@ def test_no_priority_draws_no_dot(engine):
 
     items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
     assert [_card(items, i).priority for i in (106, 109, 113, 103)] == [None, None, None, 1]
+
+
+# ── the one Done rule, by each customer's own tracker ───────────────────────
+
+
+def _wont_do(frame: pd.DataFrame, wid: int = 109) -> pd.DataFrame:
+    """`frame` with its item `wid` in a done status named otherwise: "Won't
+    Do", flagged as Jira's fetch flags a status in the Done category."""
+    frame = frame.copy()
+    frame.loc[frame["id"] == wid, ["state", "board_column", "board_column_done"]] = [
+        "Won't Do", "Won't Do", 1]
+    return frame
+
+
+def _with_desk(engine) -> None:
+    """Desk beside them, on the Demo's Helpdesk (Jira-like, no process),
+    connected, its Story 109 in "Won't Do"."""
+    desk = TrackerManager(pd.DataFrame([_DESK_ROW]), _log).clients[DESK]
+    engine.manager.clients[DESK] = desk
+    _load(engine, _wont_do(desk.fetch_work_items()))
+
+
+def _done_recent(items) -> list:
+    return [(card.customer, card.id) for card in items.done.recent]
+
+
+def test_a_helpdesk_item_in_a_done_status_named_otherwise_is_done(engine):
+    """The Demo's Helpdesk has no process: its Story 109 in "Won't Do",
+    flagged, is done: in the Done zone, off the board, shown with a search
+    and "Incl. done" in its own column, no open child of its Epic 108, and
+    in the combined board's Done zone."""
+    _with_desk(engine)
+
+    items = board_data.tab_items(engine, DESK, "Story")
+    assert _titles(items) == {"In Review": [102], "To Do": [105], "In Progress": [106]}
+    assert (items.done.column, items.done.count) == ("Done", 3)  # 109, 110 and 112
+    assert _ids(items.done.recent) == [110, 109, 112]
+    assert items.done.recent[1].done_half is False  # its flag is no Done half
+
+    found = board_data.tab_items(engine, DESK, "Story", q="help articles", done=True)
+    assert _titles(found) == {"In Review": [], "To Do": [], "In Progress": [],
+                              "Won't Do": [109], "Done": []}
+    assert _card(board_data.tab_items(engine, DESK, "Epic"), 108, DESK).children == ()
+
+    combined = board_data.combined_items(engine, "Working items")
+    assert (DESK, 109) in _done_recent(combined)
+    assert all(card.customer != DESK or card.id != 109
+               for column in combined.columns for card in column.cards)
+
+
+def test_an_azure_item_in_a_done_half_is_not_done(engine):
+    """Webshop's 109 sits in Active's Done half (board_column_done 1). On a
+    tracker with a process the flag is only that half: its state, Active, is
+    in progress, so it stays on the board and out of the Done zone, beside a
+    Helpdesk 109 that is done."""
+    _with_desk(engine)
+    row = board_data.cached_row(engine, SHOP, 109)
+    assert (row["state"], row["board_column_done"]) == ("Active", 1)
+
+    items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story")
+    shop = _card(items, 109)
+    assert (shop.column, shop.done_half) == ("Active", True)
+    assert 109 not in _ids(items.done.recent)
+
+    combined = board_data.combined_items(engine, "Working items")
+    assert (SHOP, 109) in [(c.customer, c.id) for c in combined.columns[1].cards]
+    assert combined.columns[1].name == "In progress"
+    assert (SHOP, 109) not in _done_recent(combined) and (DESK, 109) in _done_recent(combined)
+
+
+def test_a_disconnected_jira_like_customer_follows_the_same_rule(engine):
+    """Not connected, the Helpdesk's tracker still has no process, as the
+    engine read it from its customers row before connecting (setup_manager):
+    its board is the connected one, 109 done. A customer whose tracker is not
+    known has only the names, and "Won't Do" is none."""
+    _with_desk(engine)
+    connected = board_data.tab_items(engine, DESK, "Story")
+
+    del engine.manager.clients[DESK]
+    engine._has_process = {DESK: wt_globals._has_process(_DESK_ROW)}  # as setup_manager
+    assert not engine.connected(DESK) and engine._has_process == {DESK: False}
+    assert board_data.tab_items(engine, DESK, "Story") == connected
+    assert (DESK, 109) in _done_recent(board_data.combined_items(engine, "Working items"))
+
+    engine._has_process = {}  # no tracker known: neither a flag nor a category
+    unknown = board_data.tab_items(engine, DESK, "Story")
+    assert _titles(unknown)["Won't Do"] == [109]
+    assert 109 not in _ids(unknown.done.recent)

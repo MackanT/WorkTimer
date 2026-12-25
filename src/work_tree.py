@@ -13,9 +13,14 @@ the working level is the one the board opens on (preferred_type), and the
 task level's items (task_types) fold under their working item. A tracker
 without a task level folds nothing: Jira's Sub-tasks are a plain level.
 
-- **Done** (`is_done`, spec D2 e): the state's category is Completed. Where
-  no category is known, the board column's name says it (DONE_TOKENS), or the
-  state's where the item has no column.
+- **Done** (`is_done`, spec D2 e, also the Board's: src/board_data.py): on a
+  tracker without a process (Jira, the Demo's Helpdesk; `no_process`,
+  connected or not) its status category, which its fetch keeps as
+  `board_column_done`: 1 is done whatever the status is called ("Won't Do").
+  On a tracker with one (Azure DevOps) the state's category is Completed, and
+  `board_column_done` only marks a split column's Done half. Where neither is
+  known, the board column's name says it (DONE_TOKENS), or the state's where
+  the item has no column. A done item is never Removed.
 - **Shown:** done and removed items only with `closed`. An item whose parent
   is not shown is a root, and Focus shows one item's subtree.
 - **Progress** on each level above the working one: the working-level items
@@ -47,9 +52,13 @@ class Levels:
     """The working level's index in `types`."""
     tasks: tuple = ()
     """The task level's types, folded under a working item; () folds nothing."""
+    flag_done: bool = False
+    """The items' `board_column_done` says whether they are done: a tracker
+    without a process (no_process). False on one with a process, where it
+    marks a split column's Done half, and where that is not known."""
 
     @classmethod
-    def of(cls, levels, working_type, task_types=()) -> "Levels":
+    def of(cls, levels, working_type, task_types=(), flag_done=False) -> "Levels":
         """From each level's types root → leaf, the working level's type and
         the task level's types, as the engine gives them. A working type no
         level lists makes the last level above the tasks the working one."""
@@ -59,7 +68,7 @@ class Levels:
         if working is None:
             plain = [i for i, lv in enumerate(types) if not set(lv) & set(tasks)]
             working = plain[-1] if plain else len(types) - 1
-        return cls(types, working, tasks)
+        return cls(types, working, tasks, bool(flag_done))
 
     def level(self, wtype) -> int:
         """A type's level index; a type no level lists sorts after them all."""
@@ -147,20 +156,64 @@ class Tree:
 EMPTY = Tree((), (), None, ())
 
 
-def is_done(state, category, column=None) -> bool:
-    """The one Done rule: the state's category is Completed. Where there is
-    no category, the board column's name, or the state's where the item has
-    no column (on the task level the state is the column)."""
+def is_done(state, category, column=None, column_done=None) -> bool:
+    """The one Done rule. `column_done` is the item's `board_column_done`
+    where its tracker has no process (no_process: Jira, the Demo's
+    Helpdesk), whose fetch sets it from the status category: 1 is done, 0 is
+    not, whatever the status is called. Pass None for a tracker with a
+    process (Azure DevOps), where it marks only a split column's Done half,
+    and where that is not known: then the state's category is Completed.
+    Where neither is known (no flag, no category), the board column's name,
+    or the state's where the item has no column (on the task level the state
+    is the column)."""
+    flag = _flag(column_done)
+    if flag is not None:
+        return flag
     if isinstance(category, str):
         return category == COMPLETED
     return str(column or state or "").strip().lower() in DONE_TOKENS
 
 
+def no_process(engine, customer) -> bool:
+    """The customer's tracker has no process (Jira, the Demo's Helpdesk), so
+    its items' `board_column_done` is their status category: connected, its
+    connection has none; not connected, the tracker its customers row names
+    has none, as the engine read it before connecting (setup_manager's
+    `_has_process`, for task_types). False for a tracker with a process
+    (Azure DevOps, the Demo's Webshop) and where it is not known (no tracker,
+    or before the trackers were read)."""
+    if engine is None or not customer:
+        return False
+    if engine.connected(customer):
+        return engine.process(customer) is None
+    return getattr(engine, "_has_process", {}).get(customer) is False
+
+
+def done_flags(engine, items: pd.DataFrame) -> list:
+    """For is_done, each row of a work-item frame (several customers'): its
+    `board_column_done` where its customer's tracker has no process
+    (no_process), else None."""
+    if items is None or items.empty:
+        return []
+    count = len(items)
+    customers = items["customer_name"] if "customer_name" in items.columns else [None] * count
+    flags = items["board_column_done"] if "board_column_done" in items.columns else [None] * count
+    memo: dict = {}
+    result = []
+    for customer, flag in zip(customers, flags):
+        name = _text(customer)
+        if name not in memo:
+            memo[name] = no_process(engine, name)
+        result.append(flag if memo[name] else None)
+    return result
+
+
 def levels_of(engine, customer, project=None) -> Levels:
     """The tree's levels for a customer's tracker project, from the engine's
-    levels, preferred (working) type and task types."""
+    levels, preferred (working) type and task types, and whether its items'
+    `board_column_done` says done (no_process)."""
     return Levels.of(engine.levels(customer, project), engine.preferred_type(customer, project),
-                     engine.task_types(customer, project))
+                     engine.task_types(customer, project), no_process(engine, customer))
 
 
 def items_of(engine, customer, project=None) -> pd.DataFrame:
@@ -185,7 +238,7 @@ def tree(engine, customer, project=None, focus=None, closed=False) -> Tree:
 def progress_map(items: pd.DataFrame, levels: Levels) -> dict:
     """{id: Progress} for every item above the working level in `items` (one
     customer's, in one project)."""
-    nodes = _read(items)
+    nodes = _read(items, levels)
     return _progress(nodes, _children(nodes, levels), levels)
 
 
@@ -200,7 +253,7 @@ def build(items: pd.DataFrame, levels: Levels, focus=None, closed: bool = False,
           threshold: int = DEFAULT_FOCUS_ROWS) -> Tree:
     """The tree of `items`: one customer's work items in one project, every
     state (progress counts them all)."""
-    nodes = _read(items)
+    nodes = _read(items, levels)
     if not nodes:
         return EMPTY
     children = _children(nodes, levels)
@@ -265,24 +318,38 @@ def _text(value) -> str:
     return str(value).strip()
 
 
-def _read(items) -> dict:
-    """{id: _Item} of a work-item frame."""
+def _flag(value) -> bool | None:
+    """A 0/1 flag as a bool; None for None, NaN or anything that is no number."""
+    try:
+        if value is None or pd.isna(value):
+            return None
+        return bool(int(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _read(items, levels: Levels) -> dict:
+    """{id: _Item} of a work-item frame, done by `levels`' tracker's rule."""
     if items is None or items.empty or "id" not in items.columns:
         return {}
+    flags = (items["board_column_done"]
+             if levels.flag_done and "board_column_done" in items.columns
+             else [None] * len(items))
     nodes = {}
-    for record, category in zip(items.to_dict("records"), categories(items)):
+    for record, category, flag in zip(items.to_dict("records"), categories(items), flags):
         wid = _int(record.get("id"))
         if wid is None:
             continue
         column = _text(record.get("board_column")) or None
+        done = is_done(record.get("state"), category, column, flag)
         nodes[wid] = _Item(
             id=wid,
             type=_text(record.get("type")),
             title=_text(record.get("title")),
             parent=_int(record.get("parent_id")),
             column=column,
-            done=is_done(record.get("state"), category, column),
-            removed=category == REMOVED,
+            done=done,
+            removed=category == REMOVED and not done,
             assignee=_text(record.get("assigned_to")) or None,
         )
     return nodes

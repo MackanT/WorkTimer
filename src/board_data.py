@@ -10,11 +10,16 @@ draws them, so both apps show the same board. They answer frozen dataclasses
 - **Matched by customer + id** (D2 d): ids repeat across customers, each
   tracker numbering its own, so a card's parent, its open children and the
   search's ancestor chain are looked up by (customer, id), never by id alone.
-- **One Done rule** (D2 e, work_tree.is_done, also the Hierarchy's): an item
-  is done when its state's category is Completed (process.categories); the
-  done names (work_tree.DONE_TOKENS), the column's or else the state's, count
-  only where no category is known. Done and removed items leave the columns;
-  "Incl. done" with a search brings the done ones back into them.
+- **One Done rule** (D2 e, work_tree.is_done, also the Hierarchy's), each
+  item by its own customer's tracker: without a process (Jira, the Demo's
+  Helpdesk; work_tree.no_process, connected or not) its status category,
+  which its fetch keeps as `board_column_done` (so "Won't Do" is done); with
+  one (Azure DevOps) its state's category is Completed (process.categories),
+  `board_column_done` only marking a split column's Done half; the done names
+  (work_tree.DONE_TOKENS), the column's or else the state's, count only where
+  neither is known. Done and removed items leave the columns, and a done item
+  is no open child; "Incl. done" with a search brings the done ones back
+  into the columns.
 - **A tab's Done column**, the Done zone's drop target, is the column its
   done items sit in (the one most of them do). Where none sits in a column,
   the names are the fallback: a column whose name reads as a done state of
@@ -51,7 +56,7 @@ import pandas as pd
 from .trackers.base import DEFAULT_TYPE_HIERARCHY, WORK_ITEM_COLUMNS, board_key
 from .trackers.process import (COMBINED_COLUMNS, REMOVED, WORKING_LEVEL, categories,
                                combined_column, guess_category, is_open)
-from .work_tree import is_done
+from .work_tree import done_flags, is_done, no_process
 
 # The Done zone's most recently changed items.
 DONE_COLUMN_LIMIT = 10
@@ -105,7 +110,8 @@ class Parent:
 @dataclass(frozen=True)
 class Child:
     """An open child of a card (not started or in progress, never Resolved:
-    process.is_open)."""
+    process.is_open; and not done by the one Done rule, so never a Jira
+    "Won't Do")."""
 
     id: int
     type: str
@@ -139,7 +145,8 @@ class Card:
     column: str | None
     """Its board column; None without one (the task level)."""
     done_half: bool
-    """It sits in its split column's Done half."""
+    """It sits in its split column's Done half: never on a tracker without a
+    process (Jira), whose `board_column_done` is its status category."""
     priority: int | None
     """None when it has none: no dot."""
     assignee: str | None
@@ -257,7 +264,7 @@ def tab_items(engine, key, wtype, q: str = "", done: bool = False, customers=Non
     rows = df[engine.project_mask(df, customer, project) & (df["type"] == wtype)]
     by_state = wtype in moves_state(engine, customer, project)
     index = _Index(engine, df, customers)
-    items = _rows(rows, "state" if by_state else "board_column")
+    items = _rows(engine, rows, "state" if by_state else "board_column")
 
     order = _column_order(engine, key, customer, project, wtype, items, by_state)
     canon = {c.lower(): c for c in order}
@@ -309,7 +316,7 @@ def combined_items(engine, level, q: str = "", done: bool = False, customers=Non
     df = _frame(engine)
     rows = df[engine.item_levels(df) == level] if not df.empty else df
     index = _Index(engine, df, customers)
-    items = _rows(rows, "state")
+    items = _rows(engine, rows, "state")
 
     show_done = bool(done) and bool(_query(q))
     columns: dict = {c: [] for c in COMBINED_COLUMNS}
@@ -412,23 +419,25 @@ class _Row:
 
     __slots__ = ("record", "category", "done", "removed", "raw_column", "place")
 
-    def __init__(self, record, category, field):
+    def __init__(self, record, category, field, flag=None):
         self.record = record
         self.category = category
         self.done = is_done(record.get("state"), category,
-                            _text(record.get("board_column")) or None)
-        self.removed = category == REMOVED
+                            _text(record.get("board_column")) or None, flag)
+        self.removed = category == REMOVED and not self.done
         self.raw_column = _text(record.get(field))
         self.place = None
 
 
-def _rows(frame, field) -> list:
-    """The frame's items with an id, each with its category and done flag;
-    `field` names its column (the state on the task level)."""
+def _rows(engine, frame, field) -> list:
+    """The frame's items with an id, each with its category and done flag
+    (by its customer's tracker: work_tree.done_flags); `field` names its
+    column (the state on the task level)."""
     if frame.empty:
         return []
-    return [_Row(record, category, field)
-            for record, category in zip(frame.to_dict("records"), categories(frame))
+    return [_Row(record, category, field, flag)
+            for record, category, flag in zip(frame.to_dict("records"), categories(frame),
+                                              done_flags(engine, frame))
             if _number(record.get("id")) is not None]
 
 
@@ -515,16 +524,19 @@ class _Index:
         self.kids: dict = {}
         self._boards: dict = {}
         self._levels: dict = {}
+        self._no_process: dict = {}
         if df.empty:
             return
         records = df.to_dict("records")
-        for record, category in zip(records, categories(df)):
+        for record, category, flag in zip(records, categories(df), done_flags(engine, df)):
             customer, wid = _text(record.get("customer_name")), _number(record.get("id"))
             if wid is None:
                 continue
             self.items.setdefault((customer, wid), record)
             pid = _number(record.get("parent_id"))
-            if pid is not None and is_open(record.get("state"), category):
+            state = record.get("state")
+            if pid is not None and is_open(state, category) and not is_done(
+                    state, category, _text(record.get("board_column")) or None, flag):
                 self.kids.setdefault((customer, pid), []).append(Child(
                     wid, _text(record.get("type")), _text(record.get("title")),
                     _text(record.get("state"))))
@@ -568,6 +580,12 @@ class _Index:
             self._levels[key] = child_level(self.engine, customer, project, wtype)
         return self._levels[key]
 
+    def no_process(self, customer) -> bool:
+        """The customer's tracker has no process (work_tree.no_process)."""
+        if customer not in self._no_process:
+            self._no_process[customer] = no_process(self.engine, customer)
+        return self._no_process[customer]
+
     def card(self, record) -> Card:
         customer = _text(record.get("customer_name"))
         project = _text(record.get("project")) or None
@@ -583,7 +601,8 @@ class _Index:
             title=_text(record.get("title")),
             state=_text(record.get("state")),
             column=_text(record.get("board_column")) or None,
-            done_half=bool(_number(record.get("board_column_done"))),
+            done_half=(bool(_number(record.get("board_column_done")))
+                       and not self.no_process(customer)),
             priority=_number(record.get("priority")),
             assignee=_text(record.get("assigned_to")) or None,
             parent=self.parent(customer, record.get("parent_id")),

@@ -1,11 +1,13 @@
 """One Board tab's Hierarchy as indented rows (src/work_tree.py, spec
 next-ui-build-7 D4): the rows and their depth, progress by level, folded
-tasks, Focus, Closed and the default focus.
+tasks, Focus, Closed and the default focus, and the one Done rule (D2 e), by
+each customer's own tracker.
 
 No database and no network: a TrackerEngine over a TrackerManager holding a
 Demo connection (Webshop on Agile, Data Platform on a Basic process) and an
 unconnected Jira connection with made-up cached items, loaded as load_df
-loads them. The Jira items' ids repeat the Webshop's.
+loads them; the Done rule's tests add the Demo's Jira-like Helpdesk. The
+Jira items' ids repeat the Webshop's.
 """
 
 import logging
@@ -13,20 +15,26 @@ import logging
 import pandas as pd
 import pytest
 
+from src import globals as wt_globals
 from src import work_tree
 from src.globals import TrackerEngine
 from src.tracker_manager import TrackerManager
 from src.trackers.base import WORK_ITEM_COLUMNS
-from src.trackers.demo import DATA_PLATFORM, WEBSHOP
+from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP
 from src.trackers.jira import JiraProvider
 from src.work_tree import Levels, Progress
 
 _log = logging.getLogger("test_work_tree")
 
-SHOP, HELP = "Shop", "Help"
+SHOP, HELP, DESK = "Shop", "Help", "Desk"
+
+# Desk's customers row: the Demo tracker's Helpdesk, a DemoJiraProvider.
+_DESK_ROW = {"customer_name": DESK, "integration_type": "demo", "pat_token": "demo",
+             "org_url": "demo", "tracker_project": HELPDESK}
 
 # A Jira project's items: (id, type, title, status, parent). The status is the
-# board column, and Jira has no process: the category is guessed from the name.
+# board column, and Jira has no process: board_column_done is its status
+# category, set as jira.py's fetch sets it (Done is in the Done category).
 _JIRA_ITEMS = (
     (101, "Epic", "HELP-101 Self-service portal", "In Progress", None),
     (102, "Story", "HELP-102 Reset a password", "In Progress", 101),
@@ -41,16 +49,17 @@ _JIRA_ITEMS = (
 def _jira_frame() -> pd.DataFrame:
     return pd.DataFrame([
         {"customer_name": HELP, "type": wtype, "id": wid, "title": title, "state": status,
-         "parent_id": parent, "board_column": status, "board_column_done": 0,
+         "parent_id": parent, "board_column": status,
+         "board_column_done": int(status == "Done"),
          "assigned_to": "Lena Dahl" if wid % 2 else "", "changed_date": "2026-12-01T10:00:00",
          "priority": 3, "description": "", "project": "HELP"}
         for wid, wtype, title, status, parent in _JIRA_ITEMS], columns=WORK_ITEM_COLUMNS)
 
 
-def _load(engine) -> None:
+def _load(engine, *frames) -> None:
     """The cache as load_df builds it: the Demo connection's items, then the
-    Jira ones, each with its display name and state category."""
-    df = pd.concat([engine.manager.clients[SHOP].fetch_work_items(), _jira_frame()],
+    Jira ones (and `frames`), each with its display name and state category."""
+    df = pd.concat([engine.manager.clients[SHOP].fetch_work_items(), _jira_frame(), *frames],
                    ignore_index=True)
     df["display_name"] = [f"{t}: {int(i)} - {n}" for t, i, n in
                           zip(df["type"], df["id"], df["title"])]
@@ -231,7 +240,7 @@ def test_jira_levels_come_from_its_type_hierarchy(engine):
 def test_jira_sub_tasks_are_plain_rows_and_nothing_folds(engine):
     tree = work_tree.tree(engine, HELP)
 
-    # 104, 105 and 107 are Done; In Review guesses no category and is no done column.
+    # 104, 105 and 107 are Done (flagged); In Review is not.
     assert _rows(tree) == [(101, 0), (102, 1), (103, 2), (106, 1)]
     assert all(r.tasks is None for r in tree.rows)
     assert _row(tree, 103).type == "Sub-task" and _row(tree, 103).column == "In Review"
@@ -344,14 +353,90 @@ def test_the_default_focus_goes_by_level_not_by_the_name_epic():
 # ── the Done rule ───────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("state, category, column, done", [
-    ("Closed", "Completed", "Closed", True),
-    ("Active", "InProgress", "Done", False),  # the category decides where there is one
-    ("Resolved", "Resolved", "Resolved", False),
-    ("Shipped", None, "Done", True),  # no category: the column's name
-    ("Released", None, "Released", False),
-    ("Completed", None, None, True),  # no column either: the state's name
-    ("Waiting", None, "", False),
+@pytest.mark.parametrize("state, category, column, flag, done", [
+    # A tracker with a process (its flag passed as None): the category.
+    ("Closed", "Completed", "Closed", None, True),
+    ("Active", "InProgress", "Done", None, False),  # the category decides where there is one
+    ("Resolved", "Resolved", "Resolved", None, False),
+    ("Active", "InProgress", "Active", None, False),  # Azure's Done half
+    # Neither a flag nor a category: the column's name, else the state's.
+    ("Shipped", None, "Done", None, True),
+    ("Released", None, "Released", None, False),
+    ("Completed", None, None, None, True),
+    ("Waiting", None, "", None, False),
+    ("Closed", None, "Closed", float("nan"), True),  # a flag not known: none
+    # A tracker without a process (Jira): its flag, the status category.
+    ("Won't Do", None, "Won't Do", 1, True),
+    ("Done", "Completed", "Done", 0, False),
+    ("In Review", None, "In Review", 0, False),
 ])
-def test_one_done_rule(state, category, column, done):
-    assert work_tree.is_done(state, category, column) is done
+def test_one_done_rule(state, category, column, flag, done):
+    assert work_tree.is_done(state, category, column, flag) is done
+
+
+def _wont_do(frame: pd.DataFrame, wid: int = 109) -> pd.DataFrame:
+    """`frame` with its item `wid` in a done status named otherwise: "Won't
+    Do", flagged as Jira's fetch flags a status in the Done category."""
+    frame = frame.copy()
+    frame.loc[frame["id"] == wid, ["state", "board_column", "board_column_done"]] = [
+        "Won't Do", "Won't Do", 1]
+    return frame
+
+
+def _with_desk(engine) -> None:
+    """Desk beside them, on the Demo's Helpdesk (Jira-like, no process),
+    connected, its Story 109 in "Won't Do"."""
+    desk = TrackerManager(pd.DataFrame([_DESK_ROW]), _log).clients[DESK]
+    engine.manager.clients[DESK] = desk
+    _load(engine, _wont_do(desk.fetch_work_items()))
+
+
+def test_a_helpdesk_item_in_a_done_status_named_otherwise_is_done(engine):
+    """The Demo's Helpdesk has no process: its flag is its status category,
+    so Story 109 in "Won't Do" is done, though no category and no done name
+    says so. Epic 108's stories, 109 and 110 (Done), are both done."""
+    _with_desk(engine)
+    assert work_tree.levels_of(engine, DESK).flag_done
+
+    tree = work_tree.tree(engine, DESK)
+    assert 109 not in [r.id for r in tree.rows]  # done: shown only with Closed
+    assert _row(tree, 108).progress == Progress(2, 2)
+    row = _row(work_tree.tree(engine, DESK, closed=True), 109)
+    assert (row.column, row.done) == ("Won't Do", True)
+    assert "Won't Do" not in work_tree.tree(engine, DESK, closed=True).columns
+
+
+def test_an_azure_item_in_a_done_half_is_not_done(engine):
+    """Webshop's 109 sits in Active's Done half (board_column_done 1). On a
+    tracker with a process the flag is only that half: its state, Active, is
+    in progress, so it is not done, beside a Helpdesk 109 that is."""
+    _with_desk(engine)
+    assert not work_tree.levels_of(engine, SHOP, WEBSHOP).flag_done
+    flag = engine.df.loc[(engine.df["customer_name"] == SHOP) & (engine.df["id"] == 109),
+                         "board_column_done"]
+    assert flag.tolist() == [1]
+
+    tree = work_tree.tree(engine, SHOP, WEBSHOP)
+    assert (_row(tree, 109).column, _row(tree, 109).done) == ("Active", False)
+    assert _row(tree, 108).progress == Progress(1, 2)  # 110 Closed only
+    assert _row(work_tree.tree(engine, DESK, closed=True), 109).done
+
+
+def test_a_disconnected_jira_like_customer_follows_the_same_rule(engine):
+    """Not connected, the Helpdesk's tracker still has no process, as the
+    engine read it from its customers row before connecting (setup_manager):
+    its tree is the connected one, 109 done. A customer whose tracker is not
+    known has only the names, and "Won't Do" is none."""
+    _with_desk(engine)
+    connected = work_tree.tree(engine, DESK, closed=True)
+
+    del engine.manager.clients[DESK]
+    engine._has_process = {DESK: wt_globals._has_process(_DESK_ROW)}  # as setup_manager
+    assert not engine.connected(DESK) and engine._has_process == {DESK: False}
+    assert work_tree.levels_of(engine, DESK).flag_done
+    assert work_tree.tree(engine, DESK, closed=True) == connected
+    assert _row(connected, 109).done
+
+    engine._has_process = {}  # no tracker known: neither a flag nor a category
+    assert not work_tree.levels_of(engine, DESK).flag_done
+    assert not _row(work_tree.tree(engine, DESK, closed=True), 109).done
