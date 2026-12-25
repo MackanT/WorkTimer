@@ -13,7 +13,16 @@ Cloud REST API (v3). Scope of this first iteration:
           in Jira; when the workflow forbids one, the move fails with the
           allowed targets listed. Descriptions are written as minimal ADF
           (paragraphs + line breaks) — saving over a richly-formatted Jira
-          description flattens it. Attachments remain unsupported.
+          description flattens it. In an update, None or a key left out
+          leaves a field, and "" clears the description and the assignee
+          (both set to null).
+  ATTACHMENTS — per issue, as Jira keeps them (attachments_require_item):
+          upload_attachment needs the issue and returns its authenticated
+          content URL, which the description embeds as external media and
+          the app's preview fetches through fetch_attachment. On the add form
+          the issue doesn't exist yet, so its images are staged, uploaded to
+          it right after the create, and the description saved again with
+          their URLs.
 
 Credentials (v1 — reuses the existing customer columns, no schema change):
   pat_token = "email:api-token"   (Jira basic auth needs both, packed)
@@ -904,16 +913,23 @@ class JiraProvider(TrackerProvider):
         )
         return (True, f"Moved to '{target}'")
 
-    def _translate_fields(self, azure_fields: dict) -> tuple:
+    def _translate_fields(self, azure_fields: dict, clear: bool = False) -> tuple:
         """(jira_fields, warnings) from the handler layer's Azure-era field
         names. System.State is NOT handled here — a status change is a
-        workflow transition, not a field write."""
+        workflow transition, not a field write.
+
+        None, or a key left out, sends nothing. With `clear` (an update), ""
+        clears the description and the assignee: each is sent as null, which
+        Jira's edit takes for an empty field. Without it (a create, whose
+        form sends "" for "no assignee") "" sends nothing, as before."""
         out: dict = {}
         warnings: list = []
         src = azure_fields or {}
         desc = src.get("System.Description")
         if desc:
             out["description"] = _text_to_adf(desc)
+        elif clear and desc == "":
+            out["description"] = None
         pr = src.get("Microsoft.VSTS.Common.Priority")
         if pr:
             try:
@@ -929,6 +945,8 @@ class JiraProvider(TrackerProvider):
                 out["assignee"] = {"accountId": account_id}
             else:
                 warnings.append(f"no Jira user found for '{assignee}'")
+        elif clear and assignee == "":
+            out["assignee"] = None  # unassigned
         tags = src.get("System.Tags")
         if tags:
             labels = [  # Jira labels can't contain spaces
@@ -1037,10 +1055,12 @@ class JiraProvider(TrackerProvider):
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
         """Update an issue from Azure-era field names. Field writes that
         succeed stay written even when a requested state transition is
-        forbidden — that comes back as a warning in the message."""
+        forbidden — that comes back as a warning in the message. None, or a
+        key left out, leaves a field; "" clears the description and the
+        assignee (_translate_fields)."""
         try:
             issue_id = int(work_item_id)
-            payload, warnings = self._translate_fields(fields)
+            payload, warnings = self._translate_fields(fields, clear=True)
             if payload:
                 self._request(
                     "PUT", f"/rest/api/3/issue/{issue_id}",

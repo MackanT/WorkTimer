@@ -13,6 +13,10 @@ from urllib.parse import quote
 
 from .trackers.process import AGILE, from_azure
 
+CLEARABLE_FIELDS = frozenset({"System.AssignedTo", "System.Description"})
+"""The fields an update clears when it gets "" (spec next-ui-build-7, D6 c):
+unassigned, an empty description. None, or a key left out, leaves a field."""
+
 
 def _branch_artifact_url(project_id, repo_id, branch_name) -> str:
     """The vstfs artifact URL that links a git branch to a work item (what
@@ -207,7 +211,10 @@ class TrackerManager:
     def update_work_item_fields(
         self, customer_name, work_item_id, fields, markdown=False
     ):
-        """Update multiple fields of a work item. Returns (True, msg) or (False, msg)."""
+        """Update multiple fields of a work item. Returns (True, msg) or (False, msg).
+
+        In `fields`, None (or a key left out) leaves a field and "" clears the
+        assignee or the description, on every tracker (CLEARABLE_FIELDS)."""
         client = self._get_client(customer_name)
         if not client:
             return (False, f"No tracker connection for {customer_name}")
@@ -953,27 +960,39 @@ class AzureDevOpsClient:
 
         Args:
             work_item_id: ID of the work item to update
-            fields: Dictionary of field names to values (e.g., {"System.State": "Active"})
+            fields: Dictionary of field names to values (e.g., {"System.State": "Active"}).
+                None, or a key left out, leaves a field as it is. "" clears the
+                fields in CLEARABLE_FIELDS (unassigns, empties the description)
+                and leaves any other field, which can't be empty (a state).
             markdown: Whether to format System.Description as markdown
 
         Returns (True, message) on success; (False, message) on failure.
         """
         try:
             patch_document = []
+            sent = []
 
             # Add each field to the patch document
-            for field_name, value in fields.items():
-                if value is not None and value != "":
-                    patch_document.append(
-                        {
-                            "op": "add",
-                            "path": f"/fields/{field_name}",
-                            "value": value,
-                        }
-                    )
+            for field_name, value in (fields or {}).items():
+                if value is None:
+                    continue
+                if value == "" and field_name not in CLEARABLE_FIELDS:
+                    continue
+                # "add" sets the field, to "" as well: that is how Azure DevOps
+                # clears one (Work Items - Update's "Reset an identity field"
+                # example is {"op": "add", "path": "/fields/System.AssignedTo",
+                # "value": ""}), whether or not the field has a value now.
+                patch_document.append(
+                    {
+                        "op": "add",
+                        "path": f"/fields/{field_name}",
+                        "value": value,
+                    }
+                )
+                sent.append(field_name)
 
             # If updating description and markdown is True, set the format
-            if markdown and "System.Description" in fields:
+            if markdown and "System.Description" in sent:
                 patch_document.append(
                     {
                         "op": "add",
@@ -990,8 +1009,7 @@ class AzureDevOpsClient:
                 patch_document, int(work_item_id), project=self.project_for(work_item_id)
             )
 
-            field_names = list(fields.keys())
-            self.log.info(f"Updated fields {field_names} for work item {work_item_id}")
+            self.log.info(f"Updated fields {sent} for work item {work_item_id}")
             return (True, f"Updated work item {work_item_id} successfully")
 
         except AzureDevOpsServiceError as e:

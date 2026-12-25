@@ -467,6 +467,28 @@ def test_create_item_resolves_issue_type_parent_and_priority(monkeypatch):
     assert fields["description"]["type"] == "doc"
 
 
+def test_create_item_sends_nothing_for_an_empty_assignee_or_description(monkeypatch):
+    """Only an update clears with "": the add form's "" means no value."""
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    p._issue_types_cache = _ISSUE_TYPES
+    posted = {}
+
+    def _fake(method, path, **kw):
+        assert method == "POST" and path == "/rest/api/3/issue"
+        posted.update(kw["json"])
+        return {"id": "10052", "key": "ABC-52"}
+
+    monkeypatch.setattr(p, "_request", _fake)
+    ok, _ = p.create_item(
+        "Story", "Empty", description="",
+        additional_fields={"System.AssignedTo": "", "System.Description": "",
+                           "System.Tags": ""},
+    )
+    assert ok is True
+    assert not {"assignee", "description", "labels"} & set(posted["fields"])
+
+
 def test_create_item_retries_without_rejected_fields(monkeypatch):
     p = create_provider_for_row(_row(), _log)
     p.project_key = "ABC"
@@ -585,7 +607,9 @@ def test_update_fields_unknown_state_warns_but_succeeds(monkeypatch):
     assert ok is True and "Active" in msg
 
 
-def test_attachments_remain_stubbed():
+def test_attachments_need_an_issue_and_the_sites_own_url():
+    """Attachments are per issue: none without one, and only the site's own
+    attachment URLs are owned and fetched."""
     p = create_provider_for_row(_row(), _log)
     assert p.upload_attachment("a.png", b"x") is None
     assert p.owns_attachment_url("https://x.atlassian.net/whatever") is False

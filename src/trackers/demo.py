@@ -12,9 +12,11 @@ starts from the same 30 items; comments, field updates and board moves change
 its own copy and are gone when it is.
 
 Field updates speak the Azure field names the handler layer sends
-(System.State, System.AssignedTo, Microsoft.VSTS.Common.Priority, ...). Each
-board's columns are its states in workflow order, Removed left out, so a
-board move also sets the state and a state change moves the card.
+(System.State, System.AssignedTo, Microsoft.VSTS.Common.Priority, ...): None
+leaves a field, and "" clears the assignee and the description, as on the
+real trackers. Each board's columns are its states in workflow order, Removed
+left out, so a board move also sets the state and a state change moves the
+card.
 
 What only real trackers did before (spec next-ui-build-7, D1):
 - **A split column:** Agile's working board (Stories) splits its Active
@@ -157,6 +159,17 @@ _FIELDS = {
     "Microsoft.VSTS.Common.Priority": "priority",
     "System.Tags": "tags",
 }
+
+_CLEARABLE = frozenset({"System.AssignedTo", "System.Description"})
+"""The fields "" clears, as Azure's and Jira's updates clear them (spec
+next-ui-build-7, D6 c): unassigned, an empty description."""
+
+
+def _changes(fields) -> dict:
+    """The fields an update writes: None leaves a field, and so does "",
+    except in _CLEARABLE, where it clears the field."""
+    return {name: value for name, value in (fields or {}).items()
+            if value is not None and (value != "" or name in _CLEARABLE)}
 
 
 def _now() -> str:
@@ -407,11 +420,12 @@ class DemoProvider(TrackerProvider):
         return None if value in (None, "") else int(value)
 
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
-        """Update an item from Azure field names; empty values are skipped,
-        as Azure's client skips them. A new state moves the card to its
-        column (out of a Done half, when that is another column).
+        """Update an item from Azure field names. None leaves a field, and ""
+        clears the assignee and the description, as Azure's client does; ""
+        in any other field leaves it too (_changes). A new state moves the
+        card to its column (out of a Done half, when that is another column).
         REFUSED_ID refuses a new state, and then saves nothing."""
-        changes = {k: v for k, v in (fields or {}).items() if v is not None and v != ""}
+        changes = _changes(fields)
         unknown = sorted(set(changes) - set(_FIELDS))
         if unknown:
             return (False, f"The Demo tracker has no field {', '.join(unknown)}")
@@ -728,8 +742,10 @@ class DemoJiraProvider(DemoProvider):
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
         """Update an issue as jira.py does: the fields first, then a new state
         as a workflow transition. A transition the workflow refuses leaves
-        the fields written and comes back as a warning in the message."""
-        changes = {k: v for k, v in (fields or {}).items() if v is not None and v != ""}
+        the fields written and comes back as a warning in the message. None
+        leaves a field, and "" clears the assignee and the description, as
+        jira.py's update does (_changes)."""
+        changes = _changes(fields)
         unknown = sorted(set(changes) - set(_FIELDS))
         if unknown:
             return (False, f"The Demo tracker has no field {', '.join(unknown)}")
