@@ -359,6 +359,9 @@ const useStyles = makeStyles({
     cursor: "default",
     ":hover": { backgroundColor: slate[100], color: slate[900] },
   },
+  // The Write box spans the panel, as Preview does: Fluent's Textarea is
+  // inline at its default width unless stretched, and no Field stretches this one.
+  textareaRoot: { width: "100%" },
   textarea: {
     height: "200px",
     lineHeight: "20px",
@@ -783,6 +786,7 @@ function Description({ value, disabled, onChange }: DescriptionProps) {
             placeholder={DESCRIPTION_PLACEHOLDER}
             resize="vertical"
             disabled={disabled}
+            className={styles.textareaRoot}
             textarea={{ className: mergeClasses(styles.textarea, phone && styles.textareaPhone) }}
             onChange={(_, data) => onChange(data.value)}
           />

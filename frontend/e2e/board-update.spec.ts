@@ -266,6 +266,12 @@ test("a description emptied, previewed, and written again", async ({ page, reque
     const text = opened.getByRole("textbox", { name: "Description" });
     await expect(tabs.getByRole("tab", { name: "Write" })).toHaveAttribute("aria-selected", "true");
     await expect(text).toHaveValue(NEW_STORY_DESCRIPTION);
+    // The box spans its panel, as Preview does, less its own border and padding
+    // (ticket 34: unstretched, it was 199 px wide in the 640 px drawer).
+    const panel = await opened.getByRole("tabpanel", { name: "Write" }).boundingBox();
+    const box = await text.boundingBox();
+    expect(panel!.width - box!.width).toBeGreaterThanOrEqual(0);
+    expect(panel!.width - box!.width).toBeLessThanOrEqual(8);
 
     await text.fill("");
     await expect(footer(opened)).toContainText("Update sends only: Description.");
