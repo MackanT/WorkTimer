@@ -334,6 +334,17 @@ class TrackerManager:
             return (False, f"No tracker connection for {customer_name}")
         return client.set_board_column(work_item_id, column_name)
 
+    def move_to_column(
+        self, customer_name: str, work_item_id: int, column_name: str
+    ) -> tuple:
+        """Move a work item to a board column, as set_board_column, and tell
+        the state the move gave it: (status, msg, state or None) — None when
+        refused or not told (TrackerProvider.move_to_column)."""
+        client = self._get_client(customer_name)
+        if not client:
+            return (False, f"No tracker connection for {customer_name}", None)
+        return client.move_to_column(work_item_id, column_name)
+
 
 class AzureDevOpsClient:
     def __init__(
@@ -1059,6 +1070,16 @@ class AzureDevOpsClient:
 
         Returns (True, message) or (False, message).
         """
+        ok, message, _state = self.move_to_column(work_item_id, column_name)
+        return (ok, message)
+
+    def move_to_column(self, work_item_id: int, column_name: str) -> tuple:
+        """set_board_column's move (one GET, one PATCH), also telling the
+        state the column gave the item: Azure maps each board column to a
+        state, so a move can change it (spec next-ui-build-7 D17's Q32). The
+        state is the PATCH answer's System.State, the answer set_board_column
+        reads System.BoardColumn from. Returns (True, message, state or None)
+        or (False, message, None)."""
         try:
             token = base64.b64encode(
                 f":{self.personal_access_token}".encode("ascii")
@@ -1072,7 +1093,7 @@ class AzureDevOpsClient:
             )
             get_resp = requests.get(get_url, headers=headers, timeout=30)
             if get_resp.status_code != 200:
-                return (False, f"Could not fetch work item: {get_resp.text}")
+                return (False, f"Could not fetch work item: {get_resp.text}", None)
 
             fields = get_resp.json().get("fields", {})
 
@@ -1093,6 +1114,7 @@ class AzureDevOpsClient:
                     f"#{work_item_id} isn't on a team board yet (new items get "
                     "board fields when the board next loads) — open the board "
                     "in Azure DevOps once, or check the item's area path",
+                    None,
                 )
 
             # Step 2 — patch the Kanban.Column field
@@ -1124,23 +1146,25 @@ class AzureDevOpsClient:
             )
 
             if patch_resp.status_code in (200, 201):
-                actual = patch_resp.json().get("fields", {}).get("System.BoardColumn")
+                answered = patch_resp.json().get("fields", {}) or {}
+                actual = answered.get("System.BoardColumn")
+                state = str(answered.get("System.State") or "").strip() or None
                 self.log.info(
                     f"Moved work item {work_item_id} to '{column_name}' "
-                    f"(board confirms: '{actual}')"
+                    f"(board confirms: '{actual}', state '{state}')"
                 )
-                return (True, f"Moved work item {work_item_id} to '{column_name}'")
+                return (True, f"Moved work item {work_item_id} to '{column_name}'", state)
             else:
                 try:
                     error_msg = patch_resp.json().get("message", patch_resp.text)
                 except Exception:
                     error_msg = patch_resp.text or f"HTTP {patch_resp.status_code}"
                 self.log.error(f"Board column update failed: {error_msg}")
-                return (False, f"Error: {error_msg}")
+                return (False, f"Error: {error_msg}", None)
 
         except Exception as e:
             self.log.error(f"Error moving work item to board column: {e}")
-            return (False, f"Error: {e}")
+            return (False, f"Error: {e}", None)
 
     def get_board_columns_via_team_autodetect(self, board_type: str = None,
                                               project: str = None) -> tuple:

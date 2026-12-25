@@ -18,13 +18,14 @@ import threading
 import pandas as pd
 import pytest
 
-from src import board_data, work_items
+from src import board_data, work_items, work_tree
+from src import tracker_manager as tm
 from src.globals import TrackerEngine
-from src.tracker_manager import TrackerManager
+from src.tracker_manager import AzureDevOpsClient, TrackerManager
 from src.trackers.demo import (DATA_PLATFORM, DONE_HALF, HELPDESK, REFUSED_ID, REFUSED_MESSAGE,
                                WEBSHOP)
 from src.trackers.process import COMPLETED, IN_PROGRESS, PROPOSED, RESOLVED
-from src.work_items import MoveResult
+from src.work_items import MoveResult, UpdateResult
 
 pytestmark = pytest.mark.postgres
 
@@ -32,6 +33,7 @@ _log = logging.getLogger("test_work_item_moves")
 
 SHOP, HELP = "Demo Webshop", "Demo Helpdesk"
 TRACKER = "Demo tracker"
+SHOP_TAB = f"{SHOP} · {WEBSHOP}"  # its tab: the customer has two projects
 
 
 class _QueryEngine:
@@ -86,6 +88,26 @@ def _where(record) -> tuple:
     return (record["state"], record["board_column"], int(record["board_column_done"]))
 
 
+def _on_board(items, wid):
+    """The card `wid` among a board_data answer's columns, or None."""
+    return next((card for column in items.columns for card in column.cards if card.id == wid),
+                None)
+
+
+def _tree_row(engine, customer, project, wid):
+    """The item's row in its tab's Hierarchy (work_tree), done ones shown."""
+    tree = work_tree.tree(engine, customer, project, closed=True)
+    return next(row for row in _rows(tree.rows) if row.id == wid)
+
+
+def _rows(rows):
+    """Every row of a tree, its folded tasks too."""
+    for row in rows:
+        yield row
+        if row.tasks is not None:
+            yield from _rows(row.tasks.rows)
+
+
 def _refuse_calls(engine, customer, monkeypatch):
     """The customer's tracker fails the test if it is called."""
     def called(*args, **kwargs):
@@ -102,12 +124,15 @@ async def test_a_webshop_move_reaches_the_tracker_then_the_cache(engine, db):
     result = await work_items.move(engine, SHOP, 106, column="Active")
 
     assert result == MoveResult(True, "#106: New → Active",
-                                {"board_column": "Active", "board_column_done": 0})
+                                {"state": "Active", "board_column": "Active",
+                                 "board_column_done": 0})
     assert _tracker(engine, SHOP, 106)["board_column"] == "Active"
     # The cache, matched by customer + id, and the engine's frame, which the
-    # board reads: the column. Azure's move tells nothing of the state.
-    assert _where(_cached(db, SHOP, 106)) == ("New", "Active", 0)
-    assert _where(board_data.cached_row(engine, SHOP, 106)) == ("New", "Active", 0)
+    # board reads: the column, and the state the tracker says the column gave
+    # it (D17's Q32), with its process's category in the frame.
+    assert _where(_cached(db, SHOP, 106)) == ("Active", "Active", 0)
+    row = board_data.cached_row(engine, SHOP, 106)
+    assert _where(row) == ("Active", "Active", 0) and row["state_category"] == IN_PROGRESS
     # The Helpdesk's own 106 stays.
     assert _where(_cached(db, HELP, 106)) == ("In Progress", "In Progress", 0)
 
@@ -117,10 +142,19 @@ async def test_a_column_move_takes_the_card_out_of_a_done_half(engine, db):
 
     result = await work_items.move(engine, SHOP, 109, column="Resolved")
 
-    assert result.ok and result.fields == {"board_column": "Resolved", "board_column_done": 0}
+    # An Azure move still writes 0: the Done half is left.
+    assert result.ok and result.fields == {"state": "Resolved", "board_column": "Resolved",
+                                           "board_column_done": 0}
     assert int(_tracker(engine, SHOP, 109)["board_column_done"]) == 0
     assert _cached(db, SHOP, 109)["board_column_done"] == 0
     assert board_data.cached_row(engine, SHOP, 109)["board_column_done"] == 0
+    # Moved out of Active's Done half, it is not done: on the board, a card in
+    # Resolved and not in the Done zone; in the tree, not done.
+    items = board_data.tab_items(engine, SHOP_TAB, "User Story")
+    card = _on_board(items, 109)
+    assert (card.column, card.done_half) == ("Resolved", False)
+    assert 109 not in [c.id for c in items.done.recent]
+    assert not _tree_row(engine, SHOP, WEBSHOP, 109).done
 
 
 async def test_a_move_on_the_task_level_changes_the_state(engine, db):
@@ -146,6 +180,166 @@ async def test_a_helpdesk_move_is_a_transition_that_moves_the_status(engine, db)
     assert _where(_cached(db, HELP, 102)) == ("Done", "Done", 1)
     assert board_data.cached_row(engine, HELP, 102)["state_category"] == COMPLETED
     assert _where(_cached(db, SHOP, 102)) == ("Active", "Active", 0)  # the Webshop's 102
+
+
+# ── the copy matches the tracker (D17's Q32) ────────────────────────────────
+
+
+async def test_a_drop_on_the_done_zone_lands_in_the_done_zone(engine, db):
+    """Webshop 103 dropped on the Done zone, its done column: the column's
+    state comes with the move, so the copy holds Closed (Completed) and the
+    board shows the card in the Done zone, with no "Closed" column holding an
+    item that is not done."""
+    before = board_data.tab_items(engine, SHOP_TAB, "User Story")
+    assert _on_board(before, 103).column == "Active"
+    assert before.done.column == "Closed" and before.done.count == 2  # 110 and 117
+
+    result = await work_items.move(engine, SHOP, 103, column=before.done.column)
+
+    assert result == MoveResult(True, "#103: Active → Closed",
+                                {"state": "Closed", "board_column": "Closed",
+                                 "board_column_done": 0})
+    assert _where(_cached(db, SHOP, 103)) == ("Closed", "Closed", 0)
+    row = board_data.cached_row(engine, SHOP, 103)
+    assert (row["state"], row["state_category"]) == ("Closed", COMPLETED)
+    after = board_data.tab_items(engine, SHOP_TAB, "User Story")
+    assert "Closed" not in [c.name for c in after.columns]
+    assert _on_board(after, 103) is None
+    assert (after.done.column, after.done.count) == ("Closed", 3)
+    assert 103 in [c.id for c in after.done.recent]
+    assert _tree_row(engine, SHOP, WEBSHOP, 103).done
+
+
+@pytest.mark.parametrize(("customer", "wid", "key", "wtype"), [
+    (SHOP, 103, SHOP_TAB, "User Story"),  # Azure-like: the column's state
+    (HELP, 102, HELP, "Story"),           # Jira-like: a status in the Done category
+])
+async def test_nicegui_boards_dropped_card_leaves_the_board(engine, customer, wid, key, wtype):
+    """NiceGUI's Board drops through the same move (src/pages/board.py's
+    _move) and draws board_data.tab_items as it does here (_items): the card
+    dropped on the Done zone leaves the columns for the Done zone."""
+    before = board_data.tab_items(engine, key, wtype, limit=board_data.DONE_COLUMN_LIMIT)
+    assert _on_board(before, wid) is not None
+
+    result = await work_items.move(engine, customer, wid, column=before.done.column)
+
+    assert result.ok and result.fields
+    after = board_data.tab_items(engine, key, wtype, limit=board_data.DONE_COLUMN_LIMIT)
+    assert _on_board(after, wid) is None
+    assert after.done.count == before.done.count + 1
+    assert wid in [c.id for c in after.done.recent]
+
+
+def _azure(monkeypatch, patched) -> tuple:
+    """(an Azure DevOps client whose REST calls are fakes, the calls made):
+    the GET finds the Kanban fields, the PATCH answers `patched` (status,
+    body)."""
+    calls = []
+
+    class _Resp:
+        def __init__(self, status, body):
+            self.status_code, self._body, self.text = status, body, str(body)
+
+        def json(self):
+            return self._body
+
+    def get(url, **kwargs):
+        calls.append(("GET", url))
+        return _Resp(200, {"fields": {"WEF_1_Kanban.Column": "Active",
+                                      "WEF_1_Kanban.Column.Done": True}})
+
+    def patch(url=None, data=None, **kwargs):
+        calls.append(("PATCH", url))
+        return _Resp(*patched)
+
+    monkeypatch.setattr(tm.requests, "get", get)
+    monkeypatch.setattr(tm.requests, "patch", patch)
+    return AzureDevOpsClient("pat", "https://dev.azure.com/org", _log), calls
+
+
+def test_azures_column_move_tells_the_state_from_its_patch_answer(monkeypatch):
+    client, calls = _azure(monkeypatch, (200, {"fields": {"System.BoardColumn": "Closed",
+                                                          "System.State": "Closed"}}))
+
+    assert client.move_to_column(103, "Closed") == (
+        True, "Moved work item 103 to 'Closed'", "Closed")
+    assert [method for method, _url in calls] == ["GET", "PATCH"]  # as before
+    # set_board_column answers as it always did, from the same one GET + PATCH.
+    calls.clear()
+    assert client.set_board_column(103, "Closed") == (True, "Moved work item 103 to 'Closed'")
+    assert [method for method, _url in calls] == ["GET", "PATCH"]
+    # TrackerManager passes it on, as set_board_column.
+    manager = TrackerManager.__new__(TrackerManager)
+    manager.clients, manager.log = {SHOP: client}, _log
+    assert manager.move_to_column(SHOP, 103, "Closed")[2] == "Closed"
+    assert manager.move_to_column("Nobody", 103, "Closed") == (
+        False, "No tracker connection for Nobody", None)
+
+
+def test_azures_column_move_without_a_state_or_refused(monkeypatch):
+    client, _calls = _azure(monkeypatch, (200, {"fields": {"System.BoardColumn": "Closed"}}))
+    assert client.move_to_column(103, "Closed") == (
+        True, "Moved work item 103 to 'Closed'", None)
+
+    client, _calls = _azure(monkeypatch, (400, {"message": "TF401320: Rule Error"}))
+    assert client.move_to_column(103, "Closed") == (False, "Error: TF401320: Rule Error", None)
+
+
+async def test_a_move_whose_tracker_tells_no_state_keeps_the_state(engine, db, monkeypatch):
+    # A tracker that tells no state (the base default): the copy keeps its
+    # state till the next sync, the column moved and its Done half left.
+    client = engine.manager.clients[SHOP]
+    monkeypatch.setattr(client, "move_to_column",
+                        lambda wid, column: (*client.set_board_column(wid, column), None))
+
+    result = await work_items.move(engine, SHOP, 109, column="Resolved")
+
+    assert result.fields == {"board_column": "Resolved", "board_column_done": 0}
+    assert _where(_cached(db, SHOP, 109)) == ("Active", "Resolved", 0)
+
+
+async def test_a_state_change_on_azure_writes_its_column_too(engine, db, monkeypatch):
+    """A new state moves the card on Azure (the Demo's state is its column):
+    after the update the item is read once (as load reads it), and its board
+    column and Done half go into the copy."""
+    reads = []
+    client = engine.manager.clients[SHOP]
+
+    def read(wid, _call=client.get_work_item_description):
+        reads.append(wid)
+        return _call(wid)
+    monkeypatch.setattr(client, "get_work_item_description", read)
+
+    result = await work_items.update(engine, SHOP, 109, {"state": "Resolved"})
+
+    assert result == UpdateResult(True, "#109 updated: State", ("state",), None,
+                                  {"state": "Resolved", "board_column": "Resolved",
+                                   "board_column_done": 0})
+    assert reads == [109]  # one read
+    assert _where(_cached(db, SHOP, 109)) == ("Resolved", "Resolved", 0)
+    row = board_data.cached_row(engine, SHOP, 109)
+    # Agile files Resolved under In Progress.
+    assert _where(row) == ("Resolved", "Resolved", 0) and row["state_category"] == IN_PROGRESS
+
+    # No state change: no read, nothing of the column.
+    reads.clear()
+    assert (await work_items.update(engine, SHOP, 109, {"priority": 1})).fields == {
+        "priority": 1}
+    assert reads == []
+
+
+async def test_a_state_change_whose_column_cannot_be_read_keeps_the_state(
+        engine, db, monkeypatch, caplog):
+    monkeypatch.setattr(engine.manager.clients[SHOP], "get_work_item_description",
+                        lambda wid: (False, "timed out", "markdown", {}))
+
+    with caplog.at_level(logging.WARNING, logger=_log.name):
+        result = await work_items.update(engine, SHOP, 106, {"state": "Active"})
+
+    assert result.ok and result.fields == {"state": "Active"}
+    assert _where(_cached(db, SHOP, 106)) == ("Active", "New", 0)  # the column at the next sync
+    assert any("#106" in r.getMessage() and "next sync" in r.getMessage()
+               for r in caplog.records)
 
 
 # ── refused ─────────────────────────────────────────────────────────────────

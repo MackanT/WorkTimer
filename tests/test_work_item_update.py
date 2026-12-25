@@ -258,8 +258,8 @@ async def test_a_state_update_sends_only_the_state(engine, db, monkeypatch):
     result = await work_items.update(engine, SHOP, 106, {"state": "Active"})
 
     assert result == UpdateResult(True, "#106 updated: State", ("state",), None,
-                                  {"state": "Active"})
-    assert calls == [("update_work_item_fields", (106, {STATE: "Active"}, True))]
+                                  {"state": "Active", "board_column": "Active"})
+    assert _sent(calls) == [("update_work_item_fields", (106, {STATE: "Active"}, True))]
     assert _cached(db, SHOP, 106)["state"] == "Active"
     row = board_data.cached_row(engine, SHOP, 106)
     assert (row["state"], row["state_category"]) == ("Active", IN_PROGRESS)
@@ -553,7 +553,7 @@ async def test_the_dialog_sends_the_board_column_only_when_move_to_column_change
 
     assert (result.ok, result.sent) == (True, ("column",))
     assert calls == [("set_board_column", (109, "Resolved"))]
-    assert _where(_cached(db, SHOP, 109)) == ("Active", "Resolved", 0)
+    assert _where(_cached(db, SHOP, 109)) == ("Resolved", "Resolved", 0)
 
 
 async def test_the_dialog_sends_an_emptied_description_but_not_an_unchanged_one(

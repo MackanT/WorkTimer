@@ -35,6 +35,8 @@ Field mapping notes:
   - `board_column` is the status name and `board_column_done` comes from the
     status category — Jira boards group statuses into columns, and
     status-as-column is the faithful v1 without the Agile board-config API.
+    `done_statuses` names the statuses in the Done category, so a move
+    records done in WorkTimer's copy as the next sync would.
   - `id` is Jira's internal numeric issue id (satisfies the integer git_id
     contract); the human key (ABC-123) appears in titles/URLs.
 """
@@ -559,6 +561,9 @@ class JiraProvider(TrackerProvider):
         # column / state dropdowns) — each fetched once, per provider.
         self._issue_types_cache: list | None = None
         self._statuses_cache: list | None = None
+        # Each status's category key ("new", "indeterminate", "done"), from
+        # the same call as the names and cached beside them: done_statuses.
+        self._status_categories: dict | None = None
 
     # ── identity / classification ─────────────────────────────────────────
     @classmethod
@@ -764,6 +769,7 @@ class JiraProvider(TrackerProvider):
             # category by first appearance.
             category_order = {"new": 0, "indeterminate": 1, "done": 2}
             seen: dict = {}
+            categories: dict = {}
             for itype in data if isinstance(data, list) else []:
                 for st in itype.get("statuses") or []:
                     nm = st.get("name")
@@ -773,8 +779,10 @@ class JiraProvider(TrackerProvider):
                     seen[nm.lower()] = (
                         category_order.get(cat, 1), len(seen), nm
                     )
+                    categories[nm] = cat
             if seen:
                 names = [nm for _, _, nm in sorted(seen.values())]
+                self._status_categories = categories
                 self._statuses_cache = names
                 return (True, list(names))
             return (False, "No statuses found for the project")
@@ -787,6 +795,19 @@ class JiraProvider(TrackerProvider):
         offer the project's statuses, not Azure's New/Active/... names."""
         ok, cols = self.get_board_columns_via_team_autodetect()
         return list(cols) if ok else super().state_options()
+
+    def done_statuses(self, project=None):
+        """The project's statuses in Jira's Done category (statusCategory
+        "done": a "Won't Do" counts, a "Closed" in another category does
+        not), as fetch_work_items sets board_column_done. From the statuses
+        call the board columns make, its categories cached beside the names:
+        no second call once the columns are read. Its names as Jira writes
+        them, compared case aside (`project` aside: one project per
+        customer). None when the statuses can't be read."""
+        ok, _names = self.get_board_columns_via_team_autodetect()
+        if not ok or self._status_categories is None:
+            return None
+        return frozenset(nm for nm, cat in self._status_categories.items() if cat == "done")
 
     # ── comments ──────────────────────────────────────────────────────────
     def get_work_item_comments(self, work_item_id):

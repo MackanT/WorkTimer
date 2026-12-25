@@ -680,6 +680,37 @@ class TrackerEngine:
         client = self._client(customer_name)
         return client.process(project) if client is not None else None
 
+    def has_process(self, customer_name: str) -> bool | None:
+        """Whether the customer's tracker has a process to read (Azure
+        DevOps, the Demo's Webshop) or none (Jira, the Demo's Helpdesk):
+        connected, its connection's; not connected, the tracker its customers
+        row names, as setup_manager read it before connecting (_has_process).
+        None when not known: no tracker, or before the trackers were read."""
+        if not customer_name:
+            return None
+        client = self._client(customer_name)
+        if client is not None:
+            return client.process() is not None
+        return getattr(self, "_has_process", {}).get(customer_name)
+
+    def done_statuses(self, customer_name: str, project: str | None = None):
+        """The statuses in the Done category of the customer's tracker (Jira's
+        statusCategory "done"), for a tracker whose status is its column
+        (TrackerProvider.done_statuses); None when not connected, or when the
+        tracker names none or can't read them. May do one blocking HTTP call
+        (Jira's statuses, on a cache miss) — call via to_thread from async
+        code."""
+        client = self._client(customer_name) if customer_name else None
+        done = getattr(client, "done_statuses", None)
+        if done is None:
+            return None
+        try:
+            statuses = done(project)
+        except Exception as e:
+            self.log.error(f"Done statuses failed for {customer_name}: {e}")
+            return None
+        return frozenset(statuses) if statuses is not None else None
+
     def state_options(self, customer_name: str | None = None, project: str | None = None,
                       wtype: str | None = None) -> list:
         """State names for a customer's tracker — of one type, in one of its

@@ -35,6 +35,11 @@ What only real trackers did before (spec next-ui-build-7, D1):
   Epic → Story → Sub-task, the statuses are every type's columns, a move is
   a workflow transition and the titles carry a key. Its own 12 items' ids
   start at 101, so they repeat the Webshop's.
+- **After a move** (spec next-ui-build-7 D17's Q28, Q32): move_to_column
+  tells the item's state after it, as Azure's answer does (the column's
+  state; the Helpdesk's status), and the Helpdesk names its Done category's
+  statuses (done_statuses: DONE_STATUSES), as jira.py does; the Azure-like
+  Demo names none.
 """
 
 import threading
@@ -472,6 +477,15 @@ class DemoProvider(TrackerProvider):
             item["changed_date"] = _now()
         return (True, f"Moved work item {work_item_id} to '{column_name}'")
 
+    def move_to_column(self, work_item_id, column_name) -> tuple:
+        """set_board_column's move, telling the item's state after it, as
+        Azure's answer tells it: the column's state here, the status on the
+        Helpdesk (DemoJiraProvider). None when the move was refused."""
+        with self._lock:
+            ok, message = self.set_board_column(work_item_id, column_name)
+            item = self._items.get(self._id(work_item_id))
+            return (ok, message, item["state"] if ok and item is not None else None)
+
     def get_board_columns_via_team_autodetect(self, board_type: str = None,
                                               project: str = None) -> tuple:
         """(True, columns) of the board named `board_type` in `project` (the
@@ -633,6 +647,11 @@ class DemoJiraProvider(DemoProvider):
     def split_columns(self, board_type, project=None) -> set:
         """None: Jira's columns are its statuses, none split."""
         return set()
+
+    def done_statuses(self, project=None):
+        """DONE_STATUSES: its statuses in Jira's Done category, as jira.py's
+        done_statuses names a project's."""
+        return DONE_STATUSES
 
     def get_board_columns_via_team_autodetect(self, board_type: str = None,
                                               project: str = None) -> tuple:

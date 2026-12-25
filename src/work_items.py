@@ -9,7 +9,7 @@ the API's work-item routes answer what it answers.
 - **The tracker first.** `move` calls the customer's own tracker and writes
   WorkTimer's copy (the cached row, matched by customer + id, and the
   engine's frame) only once the tracker accepted:
-  - on a tab, the board column (`set_board_column`; it leaves a split
+  - on a tab, the board column (`move_to_column`; it leaves a split
     column's Done half, so `board_column_done` becomes 0);
   - on the task level, whose columns are its states, the state;
   - on the combined board, `category`'s first state for the item's type in
@@ -19,10 +19,15 @@ the API's work-item routes answer what it answers.
   capability `distinct_board_column` off) a move is a workflow transition,
   also on the combined board, so a refused one comes back refused: the
   cache then gets the status as both the state and the column, and
-  `board_column_done` from the status's category, as Jira's sync reads it.
-  On Azure a column move tells nothing of the state the column maps to: the
-  next sync brings it. The changed date is never written, as the incremental
-  sync starts from the latest one cached.
+  `board_column_done` 1 exactly for a status in the tracker's Done category
+  (TrackerEngine.done_statuses, case aside: a "Won't Do" counts, a "Closed"
+  outside it does not), as Jira's sync reads it; where the tracker names
+  none, from the status's name (guess_category). On Azure a column moves
+  the state too (each column maps to one): the copy gets the state the
+  tracker answered (move_to_column) with its process's category, and
+  `board_column_done` 0; where the tracker tells no state, the state stays
+  till the next sync. The changed date is never written, as the incremental
+  sync starts from the latest one cached (spec D17's Q28, Q32).
 - **Refused:** nothing is written, and the message is the tracker's own: its
   text as it is where it names the tracker already (its row's name or its
   kind's, "Azure DevOps", "Jira"), else "<tracker> says “<its text>”" (a rule
@@ -60,7 +65,11 @@ the API's work-item routes answer what it answers.
     so the copy holds what it kept, not what was asked.
   - The copy gets what the tracker accepted: the state (with its category in
     the frame), the assignee and the priority. On a tracker whose status is
-    its column (Jira) a new status is the column too, as a move writes it.
+    its column (Jira) a new status is the column too, with its Done flag, as
+    a move writes them. On one whose column is its own (Azure), where a new
+    state moves the card too, the item is read once more (one call, as
+    `load` reads it) and its board column and Done half written through;
+    they follow at the next sync when that read fails. Otherwise
     `board_column_done` changes only when the column moved. The description
     is not cached here: the data layer keeps the sync's search text of it,
     which the next sync brings.
@@ -554,7 +563,7 @@ def _send(engine, customer, row, column, category, name) -> _Plan:
         if target == state:
             plan.unchanged = True
         elif transition:
-            plan.fields = _status_fields(target, category)
+            plan.fields = _status_fields(target, _done_flag(engine, customer, target))
             _call(plan, manager.set_board_column, customer, wid, target, name)
         else:
             plan.fields = {"state": target}
@@ -577,32 +586,56 @@ def _send(engine, customer, row, column, category, name) -> _Plan:
     if column == plan.source:
         plan.unchanged = True
         return plan
-    if transition:
+    # The column move, and the state the tracker says it gave the item.
+    moved_to = _call(plan, manager.move_to_column, customer, wid, column, name)
+    if not plan.ok:
+        return plan
+    if transition:  # the status is the column: the tracker's, else the one asked
+        status = moved_to or column
         plan.state_changed = True
-        plan.category = _category(engine, customer, project, wtype, column)
-        plan.fields = _status_fields(column, plan.category)
-    else:
+        plan.category = _category(engine, customer, project, wtype, status)
+        plan.fields = _status_fields(status, _done_flag(engine, customer, status))
+    elif moved_to:  # Azure: the column's state, with its process's category
+        plan.state_changed = True
+        plan.category = _category(engine, customer, project, wtype, moved_to)
+        plan.fields = {"state": moved_to, "board_column": column, "board_column_done": 0}
+    else:  # no state told: it stays till the next sync
         plan.fields = {"board_column": column, "board_column_done": 0}
-    _call(plan, manager.set_board_column, customer, wid, column, name)
     return plan
 
 
-def _call(plan, method, customer, wid, value, name) -> None:
+def _call(plan, method, customer, wid, value, name) -> str | None:
     """The tracker's answer into `plan`; an exception is a refusal that says
-    so, in WorkTimer's words."""
+    so, in WorkTimer's words. Answers the state the tracker told with an
+    accepted move (move_to_column's third value), else None."""
     try:
-        ok, text = method(customer, wid, value)
+        answer = method(customer, wid, value)
     except Exception as exc:
         plan.ok, plan.text, plan.ours = False, f"Could not reach {name}: {exc}", True
-        return
+        return None
+    ok, text = answer[0], answer[1]
     plan.ok, plan.text = bool(ok), _text(text)
+    told = answer[2] if len(answer) > 2 else None
+    return (_text(told) or None) if plan.ok else None
 
 
-def _status_fields(status, category) -> dict:
+def _status_fields(status, done) -> dict:
     """The cached fields of a status that is its board column (Jira): both,
-    and the Done flag Jira's sync sets for a status in its Done category."""
-    return {"state": status, "board_column": status,
-            "board_column_done": int(category == COMPLETED)}
+    and its Done flag (`done`, _done_flag's), as Jira's sync sets it."""
+    return {"state": status, "board_column": status, "board_column_done": int(bool(done))}
+
+
+def _done_flag(engine, customer, status) -> int:
+    """`board_column_done` for `status` on a tracker whose status is its
+    column (no process: Jira, the Demo's Helpdesk), as its sync reads the
+    status category: 1 exactly when the tracker names it among its Done
+    category's statuses (TrackerEngine.done_statuses, case aside), else 0;
+    where it names none, from the status's name (guess_category). May make
+    one blocking call (Jira's statuses, on a cache miss)."""
+    done = engine.done_statuses(customer)
+    if done is None:
+        return int(guess_category(status) == COMPLETED)
+    return int(_text(status).lower() in {_text(s).lower() for s in done})
 
 
 def _category(engine, customer, project, wtype, state) -> str | None:
@@ -741,19 +774,18 @@ def _read(engine, customer, row, parent, name) -> _Read:
     if state != cached_state:
         category = _category(engine, customer, _text(row.get("project")) or None,
                              _text(row.get("type")), state)
-        fields.update(_status_fields(state, category) if status_column else {"state": state})
+        fields.update(_status_fields(state, _done_flag(engine, customer, state))
+                      if status_column else {"state": state})
 
     column = _text(row.get("board_column"))
     flag = _number(row.get("board_column_done")) or 0
     if status_column:
         column = state
     else:
-        if "board_column" in live and _text(live["board_column"]) != column:
-            column = fields["board_column"] = _text(live["board_column"])
-        if "board_column_done" in live:
-            live_flag = int(bool(live["board_column_done"]))
-            if live_flag != flag:
-                flag = fields["board_column_done"] = live_flag
+        board = _board_fields(row, live)
+        fields.update(board)
+        column = board.get("board_column", column)
+        flag = board.get("board_column_done", flag)
     if "assigned_to" in live and _text(live["assigned_to"]) != _text(row.get("assigned_to")):
         fields["assigned_to"] = _text(live["assigned_to"])
     priority = _number(row.get("priority"))
@@ -784,26 +816,45 @@ def _save(engine, customer, row, wanted, name) -> _Saved:
     if not ok:
         return _Saved(False, _refusal(engine, customer, name, text, False, "the update"))
     warning = text if _WARNING in text else None
+    # A new state on a tracker whose column is its own (Azure) moves the card
+    # too: read once more for its column, as `load` reads it.
+    own_column = engine.capabilities(customer).distinct_board_column
+    moves_card = own_column and _text(wanted.get("state")) not in ("", _text(row.get("state")))
+    live = None
+    if warning is not None:
+        live = _live(engine, customer, wid, name, "saved with a warning", "the copy")
+    elif moves_card:
+        live = _live(engine, customer, wid, name, "saved a new state", "its board column")
     if warning is None:
         accepted = {_CACHED[key]: value for key, value in wanted.items() if key in _CACHED}
     else:  # some of it was not kept: the copy gets what the tracker holds now
-        accepted = _kept(engine, customer, wid, wanted, name)
+        accepted = _kept(live, wanted)
     fields, category = _cache_fields(engine, customer, row, accepted)
+    if moves_card and live is not None and "state" in fields:
+        fields.update(_board_fields(row, live))
     return _Saved(True, text, warning, fields, category)
 
 
-def _kept(engine, customer, wid, wanted, name) -> dict:
-    """After a save with a warning: the wanted fields as the tracker holds
-    them now, in the cache's names; {} when it can't be read (the next sync
-    brings them)."""
+def _live(engine, customer, wid, name, done, what) -> dict | None:
+    """The item's live values, read once more after a save that `done` says
+    (the tracker's one call, as `load` makes it); None, logged, when it
+    can't be read: `what` follows at the next sync."""
     try:
         ok, _raw, _format, live = engine.manager.get_description(customer, wid)
     except Exception:
         ok, live = False, None
     if not ok or not isinstance(live, dict):
-        _log(engine).warning(f"[BOARD] #{wid} ({customer}) saved with a warning, and "
-                             f"{name} could not be read again: the copy follows at the "
-                             f"next sync")
+        _log(engine).warning(f"[BOARD] #{wid} ({customer}) {done}, and {name} could not be "
+                             f"read again: {what} follows at the next sync")
+        return None
+    return live
+
+
+def _kept(live, wanted) -> dict:
+    """After a save with a warning: the wanted fields as the tracker holds
+    them now (`live`, _live's), in the cache's names; {} when they could not
+    be read (the next sync brings them)."""
+    if live is None:
         return {}
     kept = {}
     for key, cached in _CACHED.items():
@@ -813,12 +864,26 @@ def _kept(engine, customer, wid, wanted, name) -> dict:
     return kept
 
 
+def _board_fields(row, live) -> dict:
+    """The live board column and Done half of an item whose column is its
+    own (Azure), in the cache's names, where they differ from the cached
+    `row`'s."""
+    fields = {}
+    if "board_column" in live and _text(live["board_column"]) != _text(row.get("board_column")):
+        fields["board_column"] = _text(live["board_column"])
+    if "board_column_done" in live:
+        flag = int(bool(live["board_column_done"]))
+        if flag != (_number(row.get("board_column_done")) or 0):
+            fields["board_column_done"] = flag
+    return fields
+
+
 def _cache_fields(engine, customer, row, accepted) -> tuple:
     """(the cached row's fields, the frame's new state category or _KEEP)
     for the `accepted` values (the cache's names). A state only where it
     changed: on a tracker whose status is its column (Jira) with the column
-    and its Done flag, as a move writes them; elsewhere the state alone, the
-    column staying till the next sync."""
+    and its Done flag, as a move writes them; elsewhere the state, its board
+    column read after it (_save)."""
     fields, category = {}, _KEEP
     state = accepted.get("state")
     if state and state != _text(row.get("state")):
@@ -827,7 +892,7 @@ def _cache_fields(engine, customer, row, accepted) -> tuple:
         if engine.capabilities(customer).distinct_board_column:
             fields["state"] = state
         else:
-            fields.update(_status_fields(state, category))
+            fields.update(_status_fields(state, _done_flag(engine, customer, state)))
     for key in ("assigned_to", "priority"):
         if key in accepted:
             fields[key] = accepted[key]

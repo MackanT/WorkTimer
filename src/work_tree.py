@@ -183,17 +183,15 @@ def is_done(state, category, column=None, column_done=None) -> bool:
 
 def no_process(engine, customer) -> bool:
     """The customer's tracker has no process (Jira, the Demo's Helpdesk), so
-    its items' `board_column_done` is their status category: connected, its
-    connection has none; not connected, the tracker its customers row names
-    has none, as the engine read it before connecting (setup_manager's
-    `_has_process`, for task_types). False for a tracker with a process
-    (Azure DevOps, the Demo's Webshop) and where it is not known (no tracker,
-    or before the trackers were read)."""
+    its items' `board_column_done` is their status category
+    (TrackerEngine.has_process): connected, its connection has none; not
+    connected, the tracker its customers row names has none, as the engine
+    read it before connecting. False for a tracker with a process (Azure
+    DevOps, the Demo's Webshop) and where it is not known (no tracker, or
+    before the trackers were read)."""
     if engine is None or not customer:
         return False
-    if engine.connected(customer):
-        return engine.process(customer) is None
-    return getattr(engine, "_has_process", {}).get(customer) is False
+    return engine.has_process(customer) is False
 
 
 def done_flags(engine, items: pd.DataFrame) -> list:

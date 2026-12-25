@@ -176,6 +176,15 @@ class TrackerProvider(ABC):
         an item's `board_column_done` telling which. Default: none (Jira)."""
         return set()
 
+    def done_statuses(self, project=None):
+        """The statuses (in `project`, where a customer has several) in the
+        tracker's own Done category, for a tracker whose status is its board
+        column (Jira's statusCategory "done": a "Won't Do" counts, a "Closed"
+        outside it does not); its names as the tracker writes them, compared
+        case aside. None where the tracker names none or they can't be read
+        (spec next-ui-build-7 D17's Q28). May make one blocking call."""
+        return None
+
     def state_options(self) -> list:
         """State names for this tracker's work items, offered by the State
         dropdowns. Instance-level (may need a live call, e.g. Jira statuses);
@@ -229,6 +238,15 @@ class TrackerProvider(ABC):
     @abstractmethod
     def set_board_column(self, work_item_id, column_name):
         """Move a work item to a board column. Returns (status, msg)."""
+
+    def move_to_column(self, work_item_id, column_name) -> tuple:
+        """Move a work item to a board column, as set_board_column does, and
+        tell the state the move gave it (Azure maps each column to a state;
+        spec next-ui-build-7 D17's Q32): (status, msg, state). The state is
+        None when the move was refused or the tracker does not tell it, as
+        here, by default."""
+        ok, message = self.set_board_column(work_item_id, column_name)
+        return (ok, message, None)
 
     # ── comments ──────────────────────────────────────────────────────────
     @abstractmethod

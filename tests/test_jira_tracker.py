@@ -258,6 +258,71 @@ def test_board_columns_come_from_project_statuses(monkeypatch):
     assert columns == ["To Do", "In Progress", "Done"]
 
 
+_STATUSES_WITH_WONT_DO = [  # a workflow whose Done category holds Won't Do, not Closed
+    {"name": "Story", "statuses": [
+        {"name": "To Do", "statusCategory": {"key": "new"}},
+        {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        {"name": "Closed", "statusCategory": {"key": "indeterminate"}},
+        {"name": "Done", "statusCategory": {"key": "done"}},
+        {"name": "Won't Do", "statusCategory": {"key": "done"}},
+    ]},
+    {"name": "Sub-task", "statuses": [
+        {"name": "done", "statusCategory": {"key": "done"}},  # Done again, case aside
+        {"name": "To Do", "statusCategory": {"key": "new"}},
+    ]},
+]
+
+
+def _statuses_provider(monkeypatch, payload) -> tuple:
+    """(a provider whose /statuses call answers `payload`, the paths it asked)."""
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    calls = []
+
+    def _fake_request(method, path, **kw):
+        calls.append(path)
+        return payload
+    monkeypatch.setattr(p, "_request", _fake_request)
+    return p, calls
+
+
+def test_done_statuses_are_the_done_category_from_the_column_listing(monkeypatch):
+    """Jira's Done category (spec next-ui-build-7 D17's Q28): a "Won't Do" in
+    it is done, a "Closed" outside it is not, as fetch_work_items sets
+    board_column_done. The columns' statuses call gives both: no second one."""
+    p, calls = _statuses_provider(monkeypatch, _STATUSES_WITH_WONT_DO)
+
+    status, columns = p.get_board_columns_via_team_autodetect()
+    assert status is True
+    assert columns == ["To Do", "In Progress", "Closed", "Done", "Won't Do"]
+    assert p.done_statuses() == {"Done", "Won't Do"}
+    assert p.done_statuses("ABC") == {"Done", "Won't Do"}  # one project per customer
+    assert "Closed" not in p.done_statuses()
+    assert calls == ["/rest/api/3/project/ABC/statuses"]  # one call for all of it
+
+
+def test_done_statuses_first_read_the_statuses_once(monkeypatch):
+    p, calls = _statuses_provider(monkeypatch, _STATUSES_WITH_WONT_DO)
+
+    assert p.done_statuses() == {"Done", "Won't Do"}
+    assert p.get_board_columns_via_team_autodetect()[0] is True
+    assert p.state_options() == ["To Do", "In Progress", "Closed", "Done", "Won't Do"]
+    assert len(calls) == 1
+
+
+def test_done_statuses_are_not_known_when_the_statuses_cannot_be_read(monkeypatch):
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+
+    def _boom(method, path, **kw):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(p, "_request", _boom)
+    assert p.done_statuses() is None
+
+    monkeypatch.setattr(p, "_request", lambda m, path, **kw: [])  # no statuses
+    assert p.done_statuses() is None
+
+
 def test_capabilities_mark_state_as_the_board_column():
     caps = JiraProvider.capabilities()
     assert caps.distinct_board_column is False  # status IS the column
