@@ -1,9 +1,18 @@
 import { FluentProvider } from "@fluentui/react-components";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { theme } from "../theme";
-import { Card, DONE_HALF, UNASSIGNED, type BoardCard, type CardProps } from "./Card";
+import {
+  Card,
+  DONE_HALF,
+  MOVE_TO,
+  UNASSIGNED,
+  type BoardCard,
+  type CardDrag,
+  type CardProps,
+} from "./Card";
+import type { MoveTarget } from "./useMove";
 
 /** Webshop's story 103 as GET /api/board/items gives it (tests/test_api_board.py). */
 const STORY: BoardCard = {
@@ -60,14 +69,34 @@ function renderCard(more: Partial<CardProps> = {}) {
     color: "#a3e635",
     kind: "demo",
     onOpen: vi.fn(),
+    moves: [],
+    onMove: vi.fn(),
     ...more,
   };
-  render(
+  const view = render(
     <FluentProvider theme={theme}>
       <Card {...props} />
     </FluentProvider>,
   );
-  return props;
+  return { ...props, unmount: view.unmount };
+}
+
+/** Story 103's Move to… in Active: the board's other columns and its Done column. */
+const MOVES: MoveTarget[] = [
+  { column: "New", done: false },
+  { column: "Resolved", done: false },
+  { column: "Closed", done: true },
+];
+
+/** A card's drag parts, as Columns.tsx gives them (no DndContext here). */
+function dragParts(more: Partial<CardDrag> = {}): CardDrag {
+  return {
+    ref: vi.fn(),
+    listeners: { onKeyDown: vi.fn() },
+    describedBy: "drag-help",
+    dragging: false,
+    ...more,
+  };
 }
 
 function card(name: string | RegExp = /^#/) {
@@ -203,5 +232,80 @@ describe("a card's ⋮ menu", () => {
       "href",
       "/api/work-items/7/102/open",
     );
+  });
+});
+
+describe("a card's Move to…", () => {
+  it("lists where it can go under MOVE TO, before Open in, and moves it there", async () => {
+    const user = userEvent.setup();
+    const { onMove } = renderCard({ moves: MOVES });
+
+    await user.click(screen.getByRole("button", { name: "More for #103" }));
+
+    const group = await screen.findByRole("group", { name: MOVE_TO });
+    expect(
+      within(group)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["New", "Resolved", "Closed"]);
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toEqual(["New", "Resolved", "Closed", "Open in Demo"]);
+
+    await user.click(within(group).getByRole("menuitem", { name: "Closed" }));
+
+    expect(onMove).toHaveBeenCalledExactlyOnceWith({ column: "Closed", done: true });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("has no MOVE TO where it can go nowhere", async () => {
+    const user = userEvent.setup();
+    renderCard({ moves: [] });
+
+    await user.click(screen.getByRole("button", { name: "More for #103" }));
+
+    expect(await screen.findByRole("menuitem", { name: "Open in Demo" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: MOVE_TO })).not.toBeInTheDocument();
+  });
+});
+
+describe("a card that drags", () => {
+  it("takes the focus, with its drag instructions, and hands its keys to the drag", async () => {
+    const user = userEvent.setup();
+    const drag = dragParts();
+    render(<div id="drag-help">Press Space to pick it up</div>);
+    renderCard({ drag });
+
+    const story = card();
+    expect(drag.ref).toHaveBeenCalledWith(story);
+    expect(story).toHaveAttribute("tabindex", "0");
+    expect(story).toHaveAccessibleDescription("Press Space to pick it up");
+    story.focus();
+    await user.keyboard(" ");
+    expect(drag.listeners!.onKeyDown).toHaveBeenCalled();
+  });
+
+  it("does not take the focus without its drag parts (a tracker not connected)", () => {
+    renderCard();
+
+    expect(card()).not.toHaveAttribute("tabindex");
+    expect(card()).not.toHaveAccessibleDescription();
+  });
+
+  it("gives the focus back after a move took it: to the card, or to its ⋮ button", () => {
+    const { unmount } = renderCard({ drag: dragParts(), refocus: "card" });
+    expect(card()).toHaveFocus();
+    unmount();
+
+    renderCard({ drag: dragParts(), refocus: "menu" });
+    expect(screen.getByRole("button", { name: "More for #103" })).toHaveFocus();
+  });
+
+  it("never takes the focus from where the user put it", () => {
+    render(<input aria-label="Elsewhere" />);
+    screen.getByRole("textbox", { name: "Elsewhere" }).focus();
+
+    renderCard({ drag: dragParts(), refocus: "card" });
+
+    expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
   });
 });

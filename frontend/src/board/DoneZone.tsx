@@ -15,7 +15,14 @@
  *
  * Columns.tsx puts it at the right of the columns, outside their sideways
  * scroll, or at a phone's width in place of a column, as the last chip's.
- * Ticket 15 makes it a drop target.
+ *
+ * **A drop target** (spec D11), when Columns.tsx gives it `drop` (a board
+ * with a Done column whose cards drag): a card dropped on it moves to the
+ * board's Done column, and while one is over it its dashed outline turns
+ * green. Its hint then reads "Drop a card here, or click to see the recent
+ * ones"; where nothing can be dropped (a tracker not connected), "Click to
+ * see the recent ones". Its drop target is named "the Done zone" (Columns.tsx's
+ * announcements), apart from a Done column that Incl. done shows beside it.
  */
 import {
   Button,
@@ -41,6 +48,7 @@ export type BoardDoneZone = components["schemas"]["BoardDoneZone"];
 
 export const DONE_NAME = "Done";
 export const DONE_HINT = "Click to see the recent ones";
+export const DROP_HINT = "Drop a card here, or click to see the recent ones";
 export const NO_DONE_COLUMN = "No Done column found for this board";
 export const RECENTLY_COMPLETED = "Recently completed";
 export const SHOWING_RECENT = "Showing the 10 most recently changed items";
@@ -61,6 +69,8 @@ const useStyles = makeStyles({
     backgroundColor: ZONE_GROUND,
   },
   phone: { minHeight: "180px" },
+  // A card is over it: the green of its check.
+  over: { border: `2px dashed ${DONE_CHECK}` },
   open: {
     flexGrow: 1,
     display: "flex",
@@ -159,6 +169,14 @@ const useStyles = makeStyles({
   empty: { padding: "20px", textAlign: "center", color: slate[400] },
 });
 
+/** The Done zone as a drop target (Columns.tsx's, from @dnd-kit's useDroppable). */
+export interface DoneZoneDrop {
+  /** The zone's element, where a card drops. */
+  ref: (node: HTMLElement | null) => void;
+  /** A card is over it: the outline shows it. */
+  over: boolean;
+}
+
 export interface DoneZoneProps {
   zone: BoardDoneZone;
   /** Under the popup's title: the board its items are from ("Demo Helpdesk · Story"). */
@@ -170,12 +188,14 @@ export interface DoneZoneProps {
   onOpen: (item: WorkItemRef) => void;
   /** In place of a column (a phone's width): as wide as the screen. */
   phone?: boolean;
+  /** A card can be dropped on it; none, nothing can (and the hint says only "Click…"). */
+  drop?: DoneZoneDrop;
   className?: string;
 }
 
 /** The Done zone, and its "Recently completed" popup. */
 export function DoneZone(props: DoneZoneProps) {
-  const { zone, phone = false, className } = props;
+  const { zone, phone = false, drop, className } = props;
   const styles = useStyles();
   const nameId = useId();
   const countId = useId();
@@ -197,7 +217,11 @@ export function DoneZone(props: DoneZoneProps) {
 
   const some = zone.count > 0;
   return (
-    <section aria-label={DONE_NAME} className={zoneClass}>
+    <section
+      ref={drop?.ref}
+      aria-label={DONE_NAME}
+      className={mergeClasses(zoneClass, drop?.over && styles.over)}
+    >
       <button
         type="button"
         className={styles.open}
@@ -219,7 +243,7 @@ export function DoneZone(props: DoneZoneProps) {
           {zone.count}
         </span>
         <span id={hintId} className={styles.hint}>
-          {DONE_HINT}
+          {drop ? DROP_HINT : DONE_HINT}
         </span>
       </button>
       {open && <RecentlyCompleted {...props} onClose={() => setOpen(false)} />}

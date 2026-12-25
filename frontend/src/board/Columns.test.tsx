@@ -5,10 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
+import { setNotifier, type Notification } from "../shell/notify";
 import { findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import type { BoardCard } from "./Card";
-import { Columns, type BoardItems } from "./Columns";
+import { Columns, DRAG_HINT, type BoardItems } from "./Columns";
 import { START_FILTERS, type BoardFilters, type WorkItemRef } from "./types";
 import type { BoardTab, BoardTabs } from "./useBoard";
 
@@ -142,21 +143,48 @@ let asked: URLSearchParams[] = [];
 /** The items' answer for a query: a response, or one that waits. */
 type Answer = (query: URLSearchParams) => Response | Promise<Response>;
 
-function mockServer(answer: Answer) {
+/** A move's POST (…/move): its path and body. */
+interface Moved {
+  path: string;
+  body: unknown;
+}
+
+let moved: Moved[] = [];
+
+/** The move's answer: a response, or one that waits. */
+type MoveAnswer = (move: Moved) => Response | Promise<Response>;
+
+function mockServer(answer: Answer, move?: MoveAnswer, tabs: BoardTabs = TABS) {
   asked = [];
+  moved = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn<typeof fetch>(async (input) => {
+    vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input), "http://localhost");
-      if (url.pathname === "/api/board") return json(TABS);
+      if (url.pathname === "/api/board") return json(tabs);
       if (url.pathname === "/api/board/items") {
         asked.push(url.searchParams);
         return answer(url.searchParams);
+      }
+      if (move && init?.method === "POST" && url.pathname.endsWith("/move")) {
+        const each = { path: url.pathname, body: JSON.parse(String(init.body)) };
+        moved.push(each);
+        return move(each);
       }
       return json({ detail: "Not found" }, 404);
     }),
   );
 }
+
+/** A response that waits until `answer` is called. */
+function waiting() {
+  let answer: (response: Response) => void = () => {};
+  const response = new Promise<Response>((resolve) => (answer = resolve));
+  return { response: () => response, answer: (r: Response) => answer(r) };
+}
+
+let notifications: Notification[] = [];
+let stopNotifying: () => void = () => {};
 
 function phoneWidth(phone: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -205,9 +233,26 @@ function cardNames(section: HTMLElement): string[] {
     });
 }
 
-beforeEach(() => phoneWidth(false));
+/** A card's ⋮ menu, opened: its Move to… targets' names. */
+async function moveTo(user: ReturnType<typeof userEvent.setup>, id: number) {
+  await user.click(within(board()).getByRole("button", { name: `More for #${id}` }));
+  const group = await screen.findByRole("group", { name: "Move to" });
+  return {
+    names: within(group)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+    choose: (name: string) => user.click(within(group).getByRole("menuitem", { name })),
+  };
+}
+
+beforeEach(() => {
+  phoneWidth(false);
+  notifications = [];
+  stopNotifying = setNotifier((notification) => notifications.push(notification));
+});
 
 afterEach(() => {
+  stopNotifying();
   vi.unstubAllGlobals();
 });
 
@@ -381,6 +426,175 @@ describe("a tab's columns", () => {
   });
 });
 
+describe("moving a card", () => {
+  const REFUSAL = "Demo board says “The field Acceptance Criteria must have a value.”";
+
+  it("Move to… lists the board's other columns, then its Done column", async () => {
+    const user = userEvent.setup();
+    mockServer(() => json(STORIES));
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", { name: "Active" });
+
+    expect((await moveTo(user, 103)).names).toEqual(["New", "Resolved", "Closed"]);
+    await user.keyboard("{Escape}");
+    expect((await moveTo(user, 107)).names).toEqual(["New", "Active", "Closed"]);
+  });
+
+  it("Move to… lists the Done column once when Incl. done shows it", async () => {
+    const user = userEvent.setup();
+    const closed = { name: "Closed", split: false, cards: STORIES.done.recent };
+    mockServer(() => json({ ...STORIES, columns: [...STORIES.columns, closed] }));
+    renderColumns({ ...WEBSHOP_STORIES, q: "o", done: true });
+    await within(board()).findByRole("region", { name: "Closed" });
+
+    expect((await moveTo(user, 106)).names).toEqual(["Active", "Resolved", "Closed"]);
+    await user.keyboard("{Escape}");
+    expect((await moveTo(user, 110)).names).toEqual(["New", "Active", "Resolved"]);
+  });
+
+  it("shows the move at once, and keeps it once accepted, with a toast", async () => {
+    const user = userEvent.setup();
+    const later = waiting();
+    mockServer(() => json(STORIES), later.response);
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", { name: "New" });
+
+    await (await moveTo(user, 106)).choose("Resolved");
+
+    // At once, before the answer.
+    await vi.waitFor(() =>
+      expect(cardNames(column("Resolved"))).toEqual([
+        "#107 Check postal codes while typing",
+        "#106 Save the delivery address",
+      ]),
+    );
+    expect(cardNames(column("New"))).toEqual([]);
+    expect(moved).toEqual([{ path: "/api/work-items/6/106/move", body: { column: "Resolved" } }]);
+
+    later.answer(json({ ...STORIES.columns[0].cards[0], state: "Resolved", column: "Resolved" }));
+
+    await vi.waitFor(() =>
+      expect(notifications).toEqual([
+        { text: "#106: New → Resolved", intent: "success", sticky: false },
+      ]),
+    );
+    // Then the board loads again.
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+  });
+
+  it("puts a refused card back where it was, with the tracker's message", async () => {
+    const user = userEvent.setup();
+    const later = waiting();
+    mockServer(() => json(STORIES), later.response);
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", { name: "Active" });
+
+    await (await moveTo(user, 109)).choose("Resolved");
+    await vi.waitFor(() => expect(cardNames(column("Resolved"))).toHaveLength(2));
+
+    later.answer(json({ detail: REFUSAL }, 409));
+
+    await vi.waitFor(() =>
+      expect(notifications).toEqual([
+        {
+          text: `Couldn’t move #109. ${REFUSAL} It stays in Active.`,
+          intent: "warning",
+          sticky: false,
+        },
+      ]),
+    );
+    expect(cardNames(column("Active"))).toEqual([
+      "#103 Show the order summary beside the payment form",
+      "#109 Pay by invoice",
+      "#113 Suggest products while typing",
+    ]);
+    const back = within(column("Active")).getByRole("article", { name: "#109 Pay by invoice" });
+    expect(within(back).getByText("✓ Done")).toBeInTheDocument();
+    expect(cardNames(column("Resolved"))).toEqual(["#107 Check postal codes while typing"]);
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+  });
+
+  it("without a connection: back, saying the tracker is not connected", async () => {
+    const user = userEvent.setup();
+    mockServer(
+      () => json(STORIES),
+      () => json({ detail: "Not connected to Demo board" }, 409),
+    );
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", { name: "New" });
+
+    await (await moveTo(user, 106)).choose("Active");
+
+    await vi.waitFor(() =>
+      expect(notifications).toEqual([
+        {
+          text: "Not connected to Demo board: #106 was not moved.",
+          intent: "warning",
+          sticky: false,
+        },
+      ]),
+    );
+    expect(cardNames(column("New"))).toEqual(["#106 Save the delivery address"]);
+    expect(cardNames(column("Active"))).toHaveLength(3);
+    // The focus is back on the card's ⋮ button, in its column.
+    await vi.waitFor(() =>
+      expect(within(column("New")).getByRole("button", { name: "More for #106" })).toHaveFocus(),
+    );
+  });
+
+  it("to the Done zone: the card leaves the columns, and the zone counts it", async () => {
+    const user = userEvent.setup();
+    const later = waiting();
+    mockServer(() => json(STORIES), later.response);
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("region", { name: "New" });
+
+    await (await moveTo(user, 106)).choose("Closed");
+
+    expect(await within(board()).findByRole("button", { name: "Done 3" })).toBeInTheDocument();
+    expect(cardNames(column("New"))).toEqual([]);
+    expect(moved[0].body).toEqual({ column: "Closed" });
+    later.answer(json({ ...STORIES.columns[0].cards[0], state: "Closed", column: "Closed" }));
+    await vi.waitFor(() => expect(notifications[0]?.text).toBe("#106: New → Closed"));
+  });
+
+  it("drags where the tracker is connected: the cards take the focus, the zone a drop", async () => {
+    mockServer(() => json(STORIES));
+    renderColumns(WEBSHOP_STORIES);
+
+    const story = await within(board()).findByRole("article", { name: /^#103 / });
+    expect(story).toHaveAttribute("tabindex", "0");
+    expect(story).toHaveAccessibleDescription(/press Space or Enter/);
+    expect(
+      within(column("Done")).getByRole("button", { name: "Done 2" }),
+    ).toHaveAccessibleDescription("Drop a card here, or click to see the recent ones");
+  });
+
+  it("a tab whose tracker is not connected: its cards do not drag, Move to… stays", async () => {
+    const user = userEvent.setup();
+    const offline = { ...TABS, tabs: [tab(HELPDESK), tab(WEBSHOP, { connected: false })] };
+    mockServer(
+      () => json(STORIES),
+      () => json({ detail: "Not connected to Demo board" }, 409),
+      offline,
+    );
+    renderColumns(WEBSHOP_STORIES);
+
+    const story = await within(board()).findByRole("article", { name: /^#103 / });
+    await vi.waitFor(() => expect(story).not.toHaveAttribute("tabindex"));
+    expect(
+      within(column("Done")).getByRole("button", { name: "Done 2" }),
+    ).toHaveAccessibleDescription("Click to see the recent ones");
+
+    await (await moveTo(user, 103)).choose("New");
+
+    await vi.waitFor(() =>
+      expect(notifications[0]?.text).toBe("Not connected to Demo board: #103 was not moved."),
+    );
+    expect(cardNames(column("Active"))).toHaveLength(3);
+  });
+});
+
 describe("the combined board", () => {
   it("asks for the level and shows each card's customer, board and type", async () => {
     const user = userEvent.setup();
@@ -413,6 +627,60 @@ describe("the combined board", () => {
     // The same id, each opening its own customer's item.
     await user.click(within(help).getByRole("button", { name: "HELP-118 Customer portal" }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith({ customerId: HELP, id: 101 });
+  });
+
+  it("moves a card by the category of the column it goes to", async () => {
+    const user = userEvent.setup();
+    const helpdesk = EPICS_101.columns[1].cards[1];
+    const later = waiting();
+    mockServer(() => json(EPICS_101), later.response);
+    renderColumns(COMBINED_EPICS);
+    await within(board()).findByRole("region", { name: "In progress" });
+
+    // The Helpdesk's #101, by its customer: the other column, then Done.
+    const help = within(column("In progress")).getByRole("article", {
+      name: "#101 HELP-118 Customer portal",
+    });
+    await user.click(within(help).getByRole("button", { name: "More for #101" }));
+    const group = await screen.findByRole("group", { name: "Move to" });
+    expect(
+      within(group)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["To do", "Done"]);
+    await user.click(within(group).getByRole("menuitem", { name: "Done" }));
+
+    await vi.waitFor(() =>
+      expect(moved).toEqual([
+        { path: "/api/work-items/7/101/move", body: { category: "Completed" } },
+      ]),
+    );
+    // At once: the zone counts it.
+    expect(await within(board()).findByRole("button", { name: "Done 1" })).toBeInTheDocument();
+    later.answer(json({ ...helpdesk, state: "Done", column: "Done" }));
+    await vi.waitFor(() => expect(notifications[0]?.text).toBe("#101: In progress → Done"));
+  });
+
+  it("sends To do's category, Proposed", async () => {
+    const user = userEvent.setup();
+    mockServer(
+      () => json(EPICS_101),
+      () => json(EPICS_101.columns[1].cards[0]),
+    );
+    renderColumns(COMBINED_EPICS);
+    await within(board()).findByRole("region", { name: "In progress" });
+
+    const shop = within(column("In progress")).getByRole("article", {
+      name: "#101 Checkout redesign",
+    });
+    await user.click(within(shop).getByRole("button", { name: "More for #101" }));
+    await user.click(await screen.findByRole("menuitem", { name: "To do" }));
+
+    await vi.waitFor(() =>
+      expect(moved).toEqual([
+        { path: "/api/work-items/6/101/move", body: { category: "Proposed" } },
+      ]),
+    );
   });
 });
 
@@ -455,6 +723,32 @@ describe("at a phone's width", () => {
 
     expect(sections()).toEqual(["Done"]);
     expect(within(column("Done")).getByRole("button", { name: "Done 2" })).toBeInTheDocument();
+  });
+
+  it("moves with Move to… there too, the hint under the chips saying how", async () => {
+    const user = userEvent.setup();
+    const later = waiting();
+    mockServer(() => json(STORIES), later.response);
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("group", { name: "Columns" });
+    expect(within(board()).getByText(DRAG_HINT)).toBeInTheDocument();
+
+    await (await moveTo(user, 106)).choose("Active");
+
+    // At once: New is empty and Active counts it.
+    await vi.waitFor(() => expect(chips().map(([name]) => name)).toContain("Active 4"));
+    expect(chip("New")).toHaveTextContent("New 0");
+    later.answer(json({ ...STORIES.columns[0].cards[0], column: "Active" }));
+    await vi.waitFor(() => expect(notifications[0]?.text).toBe("#106: New → Active"));
+  });
+
+  it("has no hint on a tab whose tracker is not connected", async () => {
+    const offline = { ...TABS, tabs: [tab(HELPDESK), tab(WEBSHOP, { connected: false })] };
+    mockServer(() => json(STORIES), undefined, offline);
+    renderColumns(WEBSHOP_STORIES);
+    await within(board()).findByRole("group", { name: "Columns" });
+
+    await vi.waitFor(() => expect(within(board()).queryByText(DRAG_HINT)).not.toBeInTheDocument());
   });
 
   it("has no Done zone chip when Incl. done shows the Done column", async () => {

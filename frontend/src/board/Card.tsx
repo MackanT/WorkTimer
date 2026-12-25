@@ -8,10 +8,13 @@
  *   label and its type ("Demo Webshop · Webshop · User Story");
  * - the priority dot (an image named "Priority: High", 1 Critical … 4 Low;
  *   none without a priority), the id, and "✓ Done" in a split column's Done
- *   half; at the end the ⋮ menu, "More for #<id>", with "Open in Azure DevOps
- *   / Jira / Demo": a link to GET /api/work-items/{customer_id}/{item_id}/open
- *   (spec D8, which answers 303 to the item's page) in a new tab, so no popup
- *   is blocked. Ticket 15 adds Move to… to it;
+ *   half; at the end the ⋮ menu, "More for #<id>", on every width:
+ *   - MOVE TO (a group named "Move to"): the board's columns other than its
+ *     own, then its Done column where there is one (`moves`, useMove's
+ *     moveTargets), each calling `onMove`;
+ *   - "Open in Azure DevOps / Jira / Demo": a link to GET
+ *     /api/work-items/{customer_id}/{item_id}/open (spec D8, which answers
+ *     303 to the item's page) in a new tab, so no popup is blocked;
  * - the title, a button that opens the item (`onOpen`: the update drawer,
  *   ticket 17);
  * - the parent line, "<type> #<id> – <title>";
@@ -21,12 +24,28 @@
  *
  * An item is its customer's + its id everywhere (spec D2 d): `onOpen` gets
  * both, as ids repeat across customers.
+ *
+ * **Dragging** (spec D11; Columns.tsx gives `drag` to the cards of a
+ * connected tracker): the card itself drags, with a mouse or a pen once it
+ * moved a few pixels, on touch after a long-press, and from the keyboard: it
+ * takes the focus, and Space or Enter on it picks it up (on its title, its
+ * menu or a child they keep their own meaning). While dragged it stays faded
+ * where it sits. `refocus` gives the focus back to a card a keyboard move or
+ * Move to… took it from (the card is drawn anew in its new column, or back in
+ * its old one): after a keyboard move the card (its ⋮ button where it does
+ * not drag), after Move to… its ⋮ button, and only when the focus was lost,
+ * never taken from where the user put it.
  */
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import {
   createFocusOutlineStyle,
   makeStyles,
   Menu,
   MenuButton,
+  MenuDivider,
+  MenuGroup,
+  MenuGroupHeader,
+  MenuItem,
   MenuItemLink,
   MenuList,
   MenuPopover,
@@ -34,13 +53,14 @@ import {
   mergeClasses,
   tokens,
 } from "@fluentui/react-components";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { buildUrl } from "../api/client";
 import type { components } from "../api/schema";
 import { Icon } from "../shell/icons";
 import { slate } from "../theme";
 import type { WorkItemRef } from "./types";
 import type { BoardTab } from "./useBoard";
+import type { MoveTarget } from "./useMove";
 
 export type BoardCard = components["schemas"]["BoardCard"];
 /** A tracker's kind, as GET /api/board's tabs give it. */
@@ -48,6 +68,8 @@ export type TrackerKind = NonNullable<BoardTab["kind"]>;
 
 export const UNASSIGNED = "Unassigned";
 export const DONE_HALF = "✓ Done";
+/** The ⋮ menu's group of the columns a card can move to (drawn as MOVE TO). */
+export const MOVE_TO = "Move to";
 
 /** D8's route that answers 303 to the item's page in its tracker. */
 const OPEN_ROUTE = "/api/work-items/{customer_id}/{item_id}/open";
@@ -93,6 +115,18 @@ function childrenText(card: BoardCard): string {
   return `${count} ${count === 1 ? level.type : level.name}`;
 }
 
+/** A card's parts for dragging it (Columns.tsx's, from @dnd-kit's useDraggable). */
+export interface CardDrag {
+  /** The card's element: it drags, and the keyboard picks it up there. */
+  ref: (node: HTMLElement | null) => void;
+  /** The sensors' listeners: the pointer's, the touch's and the keyboard's. */
+  listeners: DraggableSyntheticListeners;
+  /** The id of the instructions for dragging it, read out with the card. */
+  describedBy: string;
+  /** It is being dragged: faded where it sits. */
+  dragging: boolean;
+}
+
 const useStyles = makeStyles({
   card: {
     position: "relative",
@@ -109,6 +143,21 @@ const useStyles = makeStyles({
       border: `${tokens.strokeWidthThin} solid ${slate[500]}`,
       boxShadow: "0 4px 14px rgba(0, 0, 0, 0.35)",
     },
+  },
+  // It drags from anywhere on it: no double-tap zoom or callout on touch.
+  draggable: {
+    cursor: "grab",
+    touchAction: "manipulation",
+    WebkitTouchCallout: "none",
+    ...createFocusOutlineStyle(),
+  },
+  dragging: { opacity: 0.45 },
+  moveTo: {
+    color: slate[400],
+    fontSize: tokens.fontSizeBase100,
+    fontWeight: tokens.fontWeightSemibold,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
   },
   line: {
     display: "flex",
@@ -278,10 +327,32 @@ export interface CardProps {
   kind: TrackerKind | null;
   /** Open an item: this card's, or one of its children's. */
   onOpen: (item: WorkItemRef) => void;
+  /** The ⋮ menu's Move to…: where the card can go; none, no MOVE TO group. */
+  moves: MoveTarget[];
+  /** Move the card (Move to…). */
+  onMove: (to: MoveTarget) => void;
+  /** Its parts for dragging it; none where it does not drag (a tracker not connected). */
+  drag?: CardDrag;
+  /**
+   * Take the focus back when it was lost: a keyboard move ("card": the card, or
+   * its ⋮ button where it does not drag) or Move to… ("menu": its ⋮ button)
+   * moved this card.
+   */
+  refocus?: "card" | "menu";
 }
 
 /** One work item on the board. */
-export function Card({ card, combined, color, kind, onOpen }: CardProps) {
+export function Card({
+  card,
+  combined,
+  color,
+  kind,
+  onOpen,
+  moves,
+  onMove,
+  drag,
+  refocus,
+}: CardProps) {
   const styles = useStyles();
   const idId = useId();
   const titleId = useId();
@@ -291,10 +362,36 @@ export function Card({ card, combined, color, kind, onOpen }: CardProps) {
   const open = (id: number) => onOpen({ customerId: card.customer_id, id });
   const href = buildUrl(OPEN_ROUTE, { customer_id: card.customer_id, item_id: card.id });
 
+  const article = useRef<HTMLElement | null>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const dragRef = drag?.ref;
+  const setArticle = useCallback(
+    (node: HTMLElement | null) => {
+      article.current = node;
+      dragRef?.(node);
+    },
+    [dragRef],
+  );
+  const draggable = drag !== undefined;
+  useEffect(() => {
+    if (refocus === undefined) return;
+    const focused = document.activeElement;
+    if (focused !== null && focused !== document.body) return;
+    (refocus === "card" && draggable ? article.current : more.current)?.focus();
+  }, [refocus, draggable]);
+
   return (
     <article
+      ref={setArticle}
       aria-labelledby={`${idId} ${titleId}`}
-      className={styles.card}
+      aria-describedby={drag?.describedBy}
+      tabIndex={draggable ? 0 : undefined}
+      {...drag?.listeners}
+      className={mergeClasses(
+        styles.card,
+        draggable && styles.draggable,
+        drag?.dragging && styles.dragging,
+      )}
       style={{ borderLeft: `3px solid ${color ?? slate[600]}` }}
     >
       {combined && (
@@ -323,6 +420,7 @@ export function Card({ card, combined, color, kind, onOpen }: CardProps) {
         <Menu positioning={{ position: "below", align: "end" }}>
           <MenuTrigger disableButtonEnhancement>
             <MenuButton
+              ref={more}
               appearance="subtle"
               size="small"
               className={styles.more}
@@ -333,7 +431,20 @@ export function Card({ card, combined, color, kind, onOpen }: CardProps) {
             />
           </MenuTrigger>
           <MenuPopover>
-            <MenuList>
+            <MenuList hasIcons>
+              {moves.length > 0 && (
+                <>
+                  <MenuGroup>
+                    <MenuGroupHeader className={styles.moveTo}>{MOVE_TO}</MenuGroupHeader>
+                    {moves.map((to) => (
+                      <MenuItem key={to.column} onClick={() => onMove(to)}>
+                        {to.column}
+                      </MenuItem>
+                    ))}
+                  </MenuGroup>
+                  <MenuDivider />
+                </>
+              )}
               <MenuItemLink
                 href={href}
                 target="_blank"

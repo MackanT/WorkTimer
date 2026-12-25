@@ -24,7 +24,49 @@
  *
  * Each card's customer colour and tracker ("Open in …") come from GET
  * /api/board's tabs, which the page has loaded already.
+ *
+ * **Moving a card** (spec D11; decision 56's Q7 a, Q9, Q17), through useMove,
+ * which shows the move at once and sends it (useMove.ts says what follows):
+ * - **Drag and drop** (@dnd-kit, as Edit order's rows, time/EditOrder.tsx): a
+ *   card drags to another column or to the Done zone, with a mouse or a pen
+ *   once it moved 5 px, on touch after a long-press (250 ms, held within 5
+ *   px, so a swipe still scrolls), and with the keyboard: Space or Enter on
+ *   the card picks it up, ← / → take it from column to column (the Done zone
+ *   last) and Space or Enter drops it, Escape puts it back. A copy of the card
+ *   follows the pointer, the card itself faded where it sits. The column, the
+ *   Done zone or the phone's chip it is over gets the dashed outline (the
+ *   accent; the Done zone's green). A drop on its own column, or beside every
+ *   column, does nothing.
+ * - **At a phone's width** the column chips are the drop targets (the Done
+ *   zone's chip too), with "Hold a card to drag it onto another column, or use
+ *   its ⋮ menu: Move to…" under them.
+ * - **Move to…**, each card's ⋮ menu, on every width: the board's other
+ *   columns and its Done column (useMove's moveTargets).
+ * - **A tracker not connected:** its cards do not drag (Move to… stays, and
+ *   its move is refused), and the Done zone takes no drop.
+ * - A screen reader hears how to drag a card, and where it is: the columns by
+ *   their names, the zone as "the Done zone", apart from a Done column that
+ *   Incl. done shows beside it. After a keyboard move or Move to… the focus
+ *   goes back to the card in its new column (Card.tsx's `refocus`).
  */
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  pointerWithin,
+  TouchSensor,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type Active,
+  type Announcements,
+  type CollisionDetection,
+  type KeyboardCoordinateGetter,
+  type Over,
+  type PointerSensorOptions,
+} from "@dnd-kit/core";
 import {
   createFocusOutlineStyle,
   makeStyles,
@@ -36,17 +78,25 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState, type FunctionComponent } from "react";
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useState,
+  type FunctionComponent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { usePhoneLayout } from "../shell/nav";
 import { slate } from "../theme";
 import { itemsKey } from "./boardKeys";
-import { Card, type TrackerKind } from "./Card";
-import { DONE_NAME, DoneZone } from "./DoneZone";
+import { Card, type BoardCard, type TrackerKind } from "./Card";
+import { DONE_NAME, DoneZone, type DoneZoneProps } from "./DoneZone";
 import type { BoardFilters, BoardViewProps, WorkItemRef } from "./types";
-import { useBoardTabs } from "./useBoard";
+import { useBoardTabs, type BoardTab } from "./useBoard";
+import { moveTargets, useMove, type MoveTarget } from "./useMove";
 
 export type BoardItems = components["schemas"]["BoardItems"];
 export type BoardColumn = components["schemas"]["BoardColumn"];
@@ -58,6 +108,19 @@ export const SPLIT_TEXT = "Doing · Done";
 export const NO_ITEMS = "No items";
 export const NO_MATCHES = "Nothing here matches the search";
 export const LOADING_BOARD = "Loading the board";
+/** Under the phone's column chips: the ways to move a card there. */
+export const DRAG_HINT = "Hold a card to drag it onto another column, or use its ⋮ menu: Move to…";
+/** How to drag a card with the keyboard, read out with the card. */
+export const DRAG_INSTRUCTIONS =
+  "To move the card, press Space or Enter, then the left and right arrows to choose a column, " +
+  "and Space or Enter again to drop it. Escape puts it back.";
+/** The Done zone as a drop target, apart from a Done column (Incl. done) beside it. */
+export const DONE_ZONE_TARGET = "the Done zone";
+
+/** How far a mouse or a pen moves a card before it drags, and a long-press may wander. */
+const DRAG_DISTANCE = 5;
+/** How long a touch holds a card before it drags. */
+const LONG_PRESS_MS = 250;
 
 /** The columns' ground (the mockup's), a step below the page's slate-900. */
 const COLUMN_GROUND = "#0b1222";
@@ -96,12 +159,14 @@ function useBoardItems(filters: BoardFilters) {
   });
 }
 
-/** Each customer's colour and tracker kind, from GET /api/board's tabs. */
+/** Each customer's colour, tracker kind and connection, from GET /api/board's tabs. */
 interface Customers {
   colorOf: (customerId: number) => string | null;
   kindOf: (customerId: number) => TrackerKind | null;
-  /** What the shown tab reads ("Demo Webshop · Webshop"). */
-  labelOf: (key: string | null) => string;
+  /** The customer's tracker is connected (an unknown one is, for the move to say otherwise). */
+  connectedOf: (customerId: number) => boolean;
+  /** The tab with this key. */
+  tabOf: (key: string | null) => BoardTab | undefined;
 }
 
 function useCustomers(): Customers {
@@ -111,10 +176,137 @@ function useCustomers(): Customers {
     return {
       colorOf: (id) => byId.get(id)?.color ?? null,
       kindOf: (id) => byId.get(id)?.kind ?? null,
-      labelOf: (key) => (tabs ?? []).find((tab) => tab.key === key)?.label ?? key ?? "",
+      connectedOf: (id) => byId.get(id)?.connected ?? true,
+      tabOf: (key) => (tabs ?? []).find((tab) => tab.key === key),
     };
   }, [tabs]);
 }
+
+// ── Dragging ────────────────────────────────────────────────────────────────
+
+/** What a dragged card carries: the card and the column it sits in. */
+interface DragData {
+  card: BoardCard;
+  from: string;
+}
+
+/** What a drop target carries: where a card dropped there goes, and how it is named. */
+interface DropData {
+  target: MoveTarget;
+  /** Its place in the keyboard's order: the columns (or chips) left to right, the Done zone last. */
+  order: number;
+  /** What a screen reader hears: "the Resolved column", "the Done zone". */
+  name: string;
+}
+
+function dragData(active: Active | null): DragData | undefined {
+  return (active?.data.current ?? undefined) as DragData | undefined;
+}
+
+function dropData(over: Over | null): DropData | undefined {
+  return (over?.data.current ?? undefined) as DropData | undefined;
+}
+
+/** A card's key on the board, and its draggable's id: its customer's and its id. */
+function cardKey(card: BoardCard): string {
+  return `${card.customer_id}-${card.id}`;
+}
+
+/** "the Resolved column": a column as a drop target. */
+function columnName(name: string): string {
+  return `the ${name} column`;
+}
+
+/**
+ * The pointer sensor for a mouse or a pen. Touch is left to TouchSensor, whose
+ * long-press keeps a swipe a scroll: the pointer events a touch fires first
+ * would otherwise start the drag at once.
+ */
+class MouseAndPenSensor extends PointerSensor {
+  static activators = [
+    {
+      eventName: "onPointerDown" as const,
+      handler: (event: ReactPointerEvent, options: PointerSensorOptions) =>
+        event.nativeEvent.pointerType !== "touch" &&
+        PointerSensor.activators[0].handler(event, options),
+    },
+  ];
+}
+
+/**
+ * The drop target under the pointer (or the finger); for the keyboard, the one
+ * under the centre of the card it moves.
+ */
+const collisions: CollisionDetection = (args) => {
+  if (args.pointerCoordinates !== null) return pointerWithin(args);
+  const { left, top, width, height } = args.collisionRect;
+  return pointerWithin({
+    ...args,
+    pointerCoordinates: { x: left + width / 2, y: top + height / 2 },
+  });
+};
+
+/** The keys that take a card to the next drop target, and which way. */
+const STEPS: Readonly<Record<string, -1 | 1>> = { ArrowLeft: -1, ArrowRight: 1 };
+
+/**
+ * The keyboard's moves: ← / → take the card to the previous or next drop
+ * target of another column (DropData's order), its centre inside it, as near
+ * its own height as that target allows.
+ */
+const columnKeys: KeyboardCoordinateGetter = (event, { context }) => {
+  const step = STEPS[event.code];
+  if (step === undefined) return undefined;
+  event.preventDefault();
+  const { collisionRect, droppableRects, droppableContainers, over } = context;
+  if (collisionRect === null) return undefined;
+  const targets = droppableContainers
+    .getEnabled()
+    .flatMap((container) => {
+      const drop = container.data.current as DropData | undefined;
+      const rect = droppableRects.get(container.id);
+      return drop?.target && rect ? [{ id: container.id, drop, rect }] : [];
+    })
+    .sort((a, b) => a.drop.order - b.drop.order);
+  const from = dragData(context.active)?.from;
+  const here = over === null ? -1 : targets.findIndex((each) => each.id === over.id);
+  const start = here >= 0 ? here : targets.findIndex((each) => each.drop.target.column === from);
+  const column = start >= 0 ? targets[start].drop.target.column : from;
+  let next = start;
+  do next += step;
+  while (next >= 0 && next < targets.length && targets[next].drop.target.column === column);
+  const goal = targets[next];
+  if (goal === undefined) return undefined;
+  const { rect } = goal;
+  const centre = collisionRect.top + collisionRect.height / 2;
+  const y = Math.min(Math.max(centre, rect.top + 1), rect.top + rect.height - 1);
+  return {
+    x: rect.left + (rect.width - collisionRect.width) / 2,
+    y: y - collisionRect.height / 2,
+  };
+};
+
+/** What a screen reader hears while a card is dragged. */
+const announcements: Announcements = {
+  onDragStart: ({ active }) => {
+    const drag = dragData(active);
+    return drag ? `Picked up #${drag.card.id}, in ${columnName(drag.from)}.` : "";
+  },
+  onDragOver: ({ active, over }) => {
+    const id = `#${dragData(active)?.card.id ?? ""}`;
+    const drop = dropData(over);
+    return drop ? `${id} is over ${drop.name}.` : `${id} is over no column.`;
+  },
+  onDragEnd: ({ active, over }) => {
+    const drag = dragData(active);
+    const drop = dropData(over);
+    if (!drag) return "";
+    return drop && drop.target.column !== drag.from
+      ? `#${drag.card.id} was dropped on ${drop.name}.`
+      : `#${drag.card.id} was put back.`;
+  },
+  onDragCancel: ({ active }) => `#${dragData(active)?.card.id ?? ""} was put back.`,
+};
 
 const useStyles = makeStyles({
   view: {
@@ -159,6 +351,14 @@ const useStyles = makeStyles({
   },
   // At a phone's width: the one column shown, as wide as the screen.
   phoneColumn: { minWidth: 0, maxWidth: "none", flexBasis: "auto" },
+  // A card is over it: the accent's dashed outline.
+  over: { border: `2px dashed ${tokens.colorBrandStroke1}` },
+  // The card that follows the pointer.
+  lifted: {
+    cursor: "grabbing",
+    borderRadius: "6px",
+    boxShadow: "0 12px 28px rgba(0, 0, 0, 0.55)",
+  },
   head: {
     display: "flex",
     alignItems: "center",
@@ -249,6 +449,19 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorNeutralForegroundOnBrand,
     color: tokens.colorBrandBackground,
   },
+  // A card is over the chip: its column's outline.
+  chipOver: {
+    border: `${tokens.strokeWidthThin} dashed ${tokens.colorBrandStroke1}`,
+    backgroundColor: tokens.colorSubtleBackgroundHover,
+    color: tokens.colorNeutralForeground1,
+  },
+  dragHint: {
+    margin: 0,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: slate[400],
+  },
+  phoneHead: { display: "flex", flexDirection: "column", gap: "6px" },
 
   // Loading: three columns of skeleton cards.
   skeletonCard: { height: "92px", borderRadius: "6px" },
@@ -321,6 +534,28 @@ interface Chip {
   name: string;
   count: number;
   column: BoardColumn | null;
+  /** Where a card dropped on it goes; null for the Done zone of a board without a Done column. */
+  target: MoveTarget | null;
+}
+
+/** Where the focus goes back after a move: the card's key, and to the card or its ⋮ button. */
+interface Refocus {
+  key: string;
+  to: "card" | "menu";
+}
+
+/** What every card of the board is given: its board, its customers and its moves. */
+interface CardsProps {
+  combined: boolean;
+  customers: Customers;
+  /** The board's cards drag (a tab's tracker is connected; on the combined board, each card's). */
+  drags: boolean;
+  /** Move to… for a card in the column `from`. */
+  targets: (from: string) => MoveTarget[];
+  /** Move to… chosen. */
+  onMove: (card: BoardCard, from: string, to: MoveTarget) => void;
+  onOpen: (item: WorkItemRef) => void;
+  refocus: Refocus | null;
 }
 
 /** The columns and the Done zone; at a phone's width, the chips and the one chosen. */
@@ -328,25 +563,55 @@ function Board({ items, filters, onOpen }: BoardProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
   const customers = useCustomers();
+  const move = useMove(filters);
   const [picked, setPicked] = useState<string | null>(null);
+  const [dragged, setDragged] = useState<DragData | null>(null);
+  const [refocus, setRefocus] = useState<Refocus | null>(null);
+  const sensors = useSensors(
+    useSensor(MouseAndPenSensor, { activationConstraint: { distance: DRAG_DISTANCE } }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: LONG_PRESS_MS, tolerance: DRAG_DISTANCE },
+    }),
+    useSensor(KeyboardSensor, { coordinateGetter: columnKeys }),
+  );
   const searching = filters.q !== "";
   const board = filters.combined
     ? `Every board · ${filters.level ?? ""}`
-    : `${customers.labelOf(filters.tab)} · ${filters.type ?? ""}`;
+    : `${customers.tabOf(filters.tab)?.label ?? filters.tab ?? ""} · ${filters.type ?? ""}`;
+  const drags = filters.combined || (customers.tabOf(filters.tab)?.connected ?? true);
+  const doneColumn = items.done.column;
+  const doneTarget: MoveTarget | null =
+    doneColumn === null ? null : { column: doneColumn, done: true };
+  const targetOf = (name: string): MoveTarget => ({ column: name, done: name === doneColumn });
 
-  const column = (each: BoardColumn) => (
+  const cards: CardsProps = {
+    combined: filters.combined,
+    customers,
+    drags,
+    targets: (from) => moveTargets(items, from),
+    onMove: (card, from, to) => {
+      setRefocus({ key: cardKey(card), to: "menu" });
+      move(card, from, to);
+    },
+    onOpen,
+    refocus,
+  };
+
+  const column = (each: BoardColumn, order: number) => (
     <BoardColumnView
       key={each.name}
       column={each}
-      combined={filters.combined}
+      target={targetOf(each.name)}
+      order={order}
       searching={searching}
-      customers={customers}
       phone={phone}
-      onOpen={onOpen}
+      cards={cards}
     />
   );
-  const doneZone = (
-    <DoneZone
+  const doneZone = (order: number) => (
+    <DroppableDoneZone
+      target={drags ? doneTarget : null}
+      order={order}
       zone={items.done}
       board={board}
       combined={filters.combined}
@@ -357,76 +622,175 @@ function Board({ items, filters, onOpen }: BoardProps) {
     />
   );
 
+  let shown;
   if (!phone) {
-    return (
+    shown = (
       <div className={styles.board}>
-        <div className={styles.scroller}>{items.columns.map(column)}</div>
-        {doneZone}
+        <div className={styles.scroller}>{items.columns.map((each, at) => column(each, at))}</div>
+        {doneZone(items.columns.length)}
       </div>
+    );
+  } else {
+    const chips: Chip[] = items.columns.map((each) => ({
+      name: each.name,
+      count: each.cards.length,
+      column: each,
+      target: targetOf(each.name),
+    }));
+    // The Done zone last, unless Incl. done shows its column already.
+    if (!items.columns.some((each) => each.name === doneColumn)) {
+      chips.push({ name: DONE_NAME, count: items.done.count, column: null, target: doneTarget });
+    }
+    const chosen = chips.find((chip) => chip.name === picked) ?? chips[0];
+    // The column shown sits right after its chip in the keyboard's order.
+    const at = chips.indexOf(chosen) + 0.5;
+    shown = (
+      <>
+        <div className={styles.phoneHead}>
+          <div role="group" aria-label={COLUMN_CHIPS} className={styles.chips}>
+            {chips.map((chip, order) => (
+              <ColumnChip
+                key={chip.name}
+                chip={chip}
+                pressed={chip === chosen}
+                order={order}
+                drops={drags}
+                onPick={() => setPicked(chip.name)}
+              />
+            ))}
+          </div>
+          {drags && <p className={styles.dragHint}>{DRAG_HINT}</p>}
+        </div>
+        {chosen.column === null ? doneZone(at) : column(chosen.column, at)}
+      </>
     );
   }
 
-  const chips: Chip[] = items.columns.map((each) => ({
-    name: each.name,
-    count: each.cards.length,
-    column: each,
-  }));
-  // The Done zone last, unless Incl. done shows its column already.
-  if (!items.columns.some((each) => each.name === items.done.column)) {
-    chips.push({ name: DONE_NAME, count: items.done.count, column: null });
-  }
-  const chosen = chips.find((chip) => chip.name === picked) ?? chips[0];
   return (
-    <>
-      <div role="group" aria-label={COLUMN_CHIPS} className={styles.chips}>
-        {chips.map((chip) => {
-          const pressed = chip === chosen;
-          return (
-            <button
-              key={chip.name}
-              type="button"
-              aria-pressed={pressed}
-              className={mergeClasses(styles.chip, pressed && styles.chipChosen)}
-              onClick={() => setPicked(chip.name)}
-            >
-              {chip.name}
-              {/* A space, for the chip's name ("Active 3"); the gap draws it. */}{" "}
-              <span className={mergeClasses(styles.chipCount, pressed && styles.chipCountChosen)}>
-                {chip.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      {chosen.column === null ? doneZone : column(chosen.column)}
-    </>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={collisions}
+      accessibility={{
+        announcements,
+        screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS },
+      }}
+      onDragStart={({ active }) => setDragged(dragData(active) ?? null)}
+      onDragCancel={() => setDragged(null)}
+      onDragEnd={({ active, over, activatorEvent }) => {
+        setDragged(null);
+        const drag = dragData(active);
+        const drop = dropData(over);
+        if (drag === undefined || drop === undefined || drop.target.column === drag.from) return;
+        if (activatorEvent instanceof KeyboardEvent) {
+          setRefocus({ key: cardKey(drag.card), to: "card" });
+        }
+        move(drag.card, drag.from, drop.target);
+      }}
+    >
+      {shown}
+      <DragOverlay dropAnimation={null}>
+        {dragged && (
+          <div inert aria-hidden="true" className={styles.lifted}>
+            <Card
+              card={dragged.card}
+              combined={filters.combined}
+              color={customers.colorOf(dragged.card.customer_id)}
+              kind={customers.kindOf(dragged.card.customer_id)}
+              onOpen={() => {}}
+              moves={[]}
+              onMove={() => {}}
+            />
+          </div>
+        )}
+      </DragOverlay>
+    </DndContext>
   );
+}
+
+interface ColumnChipProps {
+  chip: Chip;
+  pressed: boolean;
+  order: number;
+  /** A card can be dropped on it. */
+  drops: boolean;
+  onPick: () => void;
+}
+
+/** A phone's column chip: it shows its column, and a card dropped on it moves there. */
+function ColumnChip({ chip, pressed, order, drops, onPick }: ColumnChipProps) {
+  const styles = useStyles();
+  const { target } = chip;
+  const zone = chip.column === null;
+  const { setNodeRef, isOver, active } = useDroppable({
+    id: `chip:${chip.name}`,
+    data:
+      target === null
+        ? undefined
+        : ({
+            target,
+            order,
+            name: zone ? DONE_ZONE_TARGET : columnName(chip.name),
+          } satisfies DropData),
+    disabled: !drops || target === null,
+  });
+  const over = isOver && target !== null && dragData(active)?.from !== target.column;
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      aria-pressed={pressed}
+      className={mergeClasses(styles.chip, pressed && styles.chipChosen, over && styles.chipOver)}
+      onClick={onPick}
+    >
+      {chip.name}
+      {/* A space, for the chip's name ("Active 3"); the gap draws it. */}{" "}
+      <span className={mergeClasses(styles.chipCount, pressed && styles.chipCountChosen)}>
+        {chip.count}
+      </span>
+    </button>
+  );
+}
+
+/** The Done zone, a drop target for the board's Done column when `target` is given. */
+function DroppableDoneZone({
+  target,
+  order,
+  ...zone
+}: Omit<DoneZoneProps, "drop"> & { target: MoveTarget | null; order: number }) {
+  const { setNodeRef, isOver, active } = useDroppable({
+    id: "done-zone",
+    data:
+      target === null ? undefined : ({ target, order, name: DONE_ZONE_TARGET } satisfies DropData),
+    disabled: target === null,
+  });
+  const over = isOver && target !== null && dragData(active)?.from !== target.column;
+  return <DoneZone {...zone} drop={target === null ? undefined : { ref: setNodeRef, over }} />;
 }
 
 interface BoardColumnProps {
   column: BoardColumn;
-  combined: boolean;
+  /** Where a card dropped on it goes. */
+  target: MoveTarget;
+  order: number;
   searching: boolean;
-  customers: Customers;
   phone: boolean;
-  onOpen: (item: WorkItemRef) => void;
+  cards: CardsProps;
 }
 
-/** One column: a section named by its column, with its count and its cards. */
-function BoardColumnView({
-  column,
-  combined,
-  searching,
-  customers,
-  phone,
-  onOpen,
-}: BoardColumnProps) {
+/** One column: a section named by its column, with its count and its cards, a drop target. */
+function BoardColumnView({ column, target, order, searching, phone, cards }: BoardColumnProps) {
   const styles = useStyles();
   const nameId = useId();
+  const { setNodeRef, isOver, active } = useDroppable({
+    id: `column:${column.name}`,
+    data: { target, order, name: columnName(column.name) } satisfies DropData,
+  });
+  const over = isOver && dragData(active)?.from !== column.name;
   return (
     <section
+      ref={setNodeRef}
       aria-labelledby={nameId}
-      className={mergeClasses(styles.column, phone && styles.phoneColumn)}
+      className={mergeClasses(styles.column, phone && styles.phoneColumn, over && styles.over)}
     >
       <div className={styles.head}>
         <h2 id={nameId} className={styles.name}>
@@ -436,18 +800,62 @@ function BoardColumnView({
         {column.split && <span className={styles.split}>{SPLIT_TEXT}</span>}
       </div>
       {column.cards.map((card) => (
-        <Card
-          key={`${card.customer_id}-${card.id}`}
-          card={card}
-          combined={combined}
-          color={customers.colorOf(card.customer_id)}
-          kind={customers.kindOf(card.customer_id)}
-          onOpen={onOpen}
-        />
+        <DraggableCard key={cardKey(card)} card={card} from={column.name} {...cards} />
       ))}
       {column.cards.length === 0 && (
         <p className={styles.empty}>{searching ? NO_MATCHES : NO_ITEMS}</p>
       )}
     </section>
+  );
+}
+
+/** A card in its column: it drags where its tracker is connected. */
+function DraggableCard({
+  card,
+  from,
+  combined,
+  customers,
+  drags,
+  targets,
+  onMove,
+  onOpen,
+  refocus,
+}: CardsProps & { card: BoardCard; from: string }) {
+  const key = cardKey(card);
+  const disabled = !drags || !customers.connectedOf(card.customer_id);
+  const { setNodeRef, setActivatorNodeRef, listeners, attributes, isDragging } = useDraggable({
+    id: key,
+    data: { card, from } satisfies DragData,
+    disabled,
+  });
+  // The card is what drags, and where the keyboard picks it up (never its buttons).
+  const ref = useCallback(
+    (node: HTMLElement | null) => {
+      setNodeRef(node);
+      setActivatorNodeRef(node);
+    },
+    [setNodeRef, setActivatorNodeRef],
+  );
+  return (
+    <Card
+      card={card}
+      combined={combined}
+      color={customers.colorOf(card.customer_id)}
+      kind={customers.kindOf(card.customer_id)}
+      onOpen={onOpen}
+      moves={targets(from)}
+      onMove={(to) => onMove(card, from, to)}
+      drag={
+        disabled
+          ? undefined
+          : {
+              ref,
+              listeners,
+              describedBy: attributes["aria-describedby"],
+              dragging: isDragging,
+            }
+      }
+      refocus={refocus?.key === key ? refocus.to : undefined}
+    />
   );
 }
