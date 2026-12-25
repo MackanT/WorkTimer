@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
@@ -190,6 +190,17 @@ function mockApi(detail: WorkItemDetail, answers: Answers = {}) {
 
 function writes(): Call[] {
   return calls.filter((call) => call.method !== "GET");
+}
+
+/** The times the item's detail was asked for. */
+function details(): Call[] {
+  const detail = /^\/api\/work-items\/\d+\/\d+$/;
+  return calls.filter((call) => call.method === "GET" && detail.test(call.path));
+}
+
+/** The times the board's tabs were asked for (GET /api/board): loaded again by invalidateBoard. */
+function boards(): Call[] {
+  return calls.filter((call) => call.method === "GET" && call.path === "/api/board");
 }
 
 beforeEach(() => {
@@ -598,8 +609,133 @@ describe("the footer", () => {
     expect(await form.q.findByText(refusal)).toBeInTheDocument();
     expect(form.onClose).not.toHaveBeenCalled();
     expect(notifications).toEqual([]);
+    // Nothing saved: the item loaded again is the same, so the state still counts as changed.
+    await waitFor(() => expect(details()).toHaveLength(2));
+    await waitFor(() => expect(form.button("Update")).toBeEnabled());
     expect(form.select("State").value).toBe("Resolved");
-    expect(form.button("Update")).toBeEnabled();
+    expect(form.sends()).toContain("Update sends only: State.");
+    expect(form.q.getByText(refusal)).toBeInTheDocument();
+  });
+
+  describe("after the fields saved and the column move was refused", () => {
+    /** Webshop's story that refuses every move (the Demo's REFUSED_ID). */
+    const REFUSED: WorkItemDetail = {
+      ...STORY,
+      id: 107,
+      title: "Check postal codes while typing",
+      parent: { id: 102, type: "Feature", title: "One-page checkout" },
+      state: "Resolved",
+      column: "Resolved",
+      done_half: false,
+      assignee: "Robin Demo",
+      priority: 2,
+    };
+    const SAYS = "Demo board says “The field Acceptance Criteria must have a value.”";
+    const PARTLY = `Saved Priority, but #107 was not moved to Active: ${SAYS}`;
+
+    /** The tracker: the fields save, every move is refused, and GET answers the item as it is. */
+    function mockRefusingTracker(reload: () => Response | null = () => null) {
+      let now = REFUSED;
+      mockApi(REFUSED, {
+        detail: () => reload() ?? json(now),
+        update: (body) => {
+          const { column, ...fields } = body;
+          now = { ...now, ...fields };
+          if (column === undefined) return updated(now, body);
+          return json({ detail: Object.keys(fields).length > 0 ? PARTLY : SAYS }, 409);
+        },
+      });
+    }
+
+    it("loads the item and the board again: only the column still counts, and is sent", async () => {
+      const user = userEvent.setup();
+      mockRefusingTracker();
+      const form = await renderForm(REFUSED);
+      await waitFor(() => expect(boards()).toHaveLength(1));
+
+      await user.selectOptions(form.select("Priority"), "4");
+      await user.selectOptions(form.select("Board column"), "Active");
+      expect(form.sends()).toContain("Update sends only: Board column, Priority.");
+      await user.click(form.button("Update"));
+
+      expect(await form.q.findByText(PARTLY)).toBeInTheDocument();
+      // The item and the board are asked again; the drawer stays open.
+      await waitFor(() => expect(details()).toHaveLength(2));
+      await waitFor(() => expect(boards()).toHaveLength(2));
+      // The priority saved: it is the item's now, no longer a change; the column still is.
+      await waitFor(() => expect(form.sends()).toContain("Update sends only: Board column."));
+      expect(form.select("Priority").value).toBe("4");
+      expect(form.q.getByRole("img", { name: "Priority: Low", hidden: true })).toBeInTheDocument();
+      expect(form.select("Board column").value).toBe("Active");
+      expect(form.onClose).not.toHaveBeenCalled();
+      expect(notifications).toEqual([]);
+
+      // The next Update sends the column alone.
+      await waitFor(() => expect(form.button("Update")).toBeEnabled());
+      await user.click(form.button("Update"));
+      expect(await form.q.findByText(SAYS)).toBeInTheDocument();
+      expect(writes()).toEqual([
+        {
+          method: "PATCH",
+          path: "/api/work-items/6/107",
+          body: { column: "Active", priority: 4 },
+        },
+        { method: "PATCH", path: "/api/work-items/6/107", body: { column: "Active" } },
+      ]);
+      await waitFor(() => expect(details()).toHaveLength(3));
+      expect(form.sends()).toContain("Update sends only: Board column.");
+      expect(form.onClose).not.toHaveBeenCalled();
+    });
+
+    it("waits with Update until the item is back", async () => {
+      const user = userEvent.setup();
+      let answer: (response: Response) => void = () => {};
+      let held = false;
+      mockRefusingTracker(() => {
+        if (!held) return null;
+        // The item loaded again: answered when the test says.
+        return new Promise<Response>((resolve) => (answer = resolve)) as never;
+      });
+      const form = await renderForm(REFUSED);
+
+      await user.selectOptions(form.select("Priority"), "4");
+      await user.selectOptions(form.select("Board column"), "Active");
+      held = true;
+      await user.click(form.button("Update"));
+
+      expect(await form.q.findByText(PARTLY)).toBeInTheDocument();
+      await waitFor(() => expect(details()).toHaveLength(2));
+      // Settled, the save over: still disabled while the item is on its way.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(form.button("Update")).toBeDisabled();
+      expect(form.sends()).toContain("Update sends only: Board column, Priority.");
+      answer(json({ ...REFUSED, priority: 4 }));
+      await waitFor(() => expect(form.button("Update")).toBeEnabled());
+      expect(form.sends()).toContain("Update sends only: Board column.");
+    });
+
+    it("keeps the form as it was when the item cannot be loaded again", async () => {
+      const user = userEvent.setup();
+      let refused = false;
+      mockRefusingTracker(() =>
+        refused ? json({ detail: "Connecting to Demo board…" }, 409) : null,
+      );
+      const form = await renderForm(REFUSED);
+
+      await user.selectOptions(form.select("Priority"), "4");
+      await user.selectOptions(form.select("Board column"), "Active");
+      refused = true;
+      await user.click(form.button("Update"));
+
+      expect(await form.q.findByText(PARTLY)).toBeInTheDocument();
+      await waitFor(() => expect(details()).toHaveLength(2));
+      await waitFor(() => expect(form.button("Update")).toBeEnabled());
+      // Still the form, with what it showed: no "Could not load the work item".
+      expect(form.drawer).not.toHaveTextContent("Could not load the work item");
+      expect(form.select("Priority").value).toBe("4");
+      expect(form.select("Board column").value).toBe("Active");
+      expect(form.sends()).toContain("Update sends only: Board column, Priority.");
+    });
   });
 });
 

@@ -58,6 +58,7 @@ import { buildUrl } from "../api/client";
 import type { components } from "../api/schema";
 import { Icon } from "../shell/icons";
 import { slate } from "../theme";
+import { PRIORITIES, TRACKER_NAMES } from "./labels";
 import type { WorkItemRef } from "./types";
 import type { BoardTab } from "./useBoard";
 import type { MoveTarget } from "./useMove";
@@ -73,21 +74,6 @@ export const MOVE_TO = "Move to";
 
 /** D8's route that answers 303 to the item's page in its tracker. */
 const OPEN_ROUTE = "/api/work-items/{customer_id}/{item_id}/open";
-
-/** The trackers' names, as "Open in …" reads them. */
-const TRACKER_NAMES: Readonly<Record<TrackerKind, string>> = {
-  devops: "Azure DevOps",
-  jira: "Jira",
-  demo: "Demo",
-};
-
-/** The priorities' names and dots (the mockup's; NiceGUI's labels). */
-const PRIORITIES: Readonly<Record<number, { name: string; color: string }>> = {
-  1: { name: "Critical", color: "#f87171" },
-  2: { name: "High", color: "#fb923c" },
-  3: { name: "Medium", color: "#60a5fa" },
-  4: { name: "Low", color: slate[500] },
-};
 
 /** The mockup's "✓ Done" chip: Tailwind's green-400 at 16 % behind green-300. */
 const DONE_HALF_GROUND = "rgba(74, 222, 128, 0.16)";

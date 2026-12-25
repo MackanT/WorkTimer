@@ -2,7 +2,9 @@
  * The update drawer at /next/board (spec next-ui-build-7 D13; ticket 17), on
  * the seed's Demo trackers: a story in Active's Done half whose priority
  * changes and which stays in the Done half; an assignee cleared; a
- * description emptied, previewed and written again; Esc with changes asking
+ * description emptied, previewed and written again; the story that refuses
+ * every move (#107), whose priority saves while its column does not, after
+ * which only the column is left to send (ticket 30); Esc with changes asking
  * before Discard; Open in Demo's link to demo.invalid; the Helpdesk's
  * Jira-like fields; a tree row opening its item; and at a phone's width the
  * drawer on the whole screen.
@@ -44,6 +46,15 @@ const ASSIGNED_STORY = {
   title: "Show the order summary beside the payment form",
 };
 const NEW_STORY = { id: 106, title: "Save the delivery address for next time" };
+/** Webshop's story that refuses every move and every state change (the Demo's REFUSED_ID). */
+const REFUSED_STORY = {
+  id: 107,
+  title: "Check postal codes while typing",
+  priority: 2,
+  column: "Resolved",
+};
+/** What the Demo answers then, in Azure's words (src/trackers/demo.py). */
+const REFUSED_MESSAGE = "The field Acceptance Criteria must have a value.";
 /** The Demo's descriptions: "<title>. A made-up work item of the Demo tracker." */
 const NEW_STORY_DESCRIPTION = `${NEW_STORY.title}. A made-up work item of the Demo tracker.`;
 
@@ -95,8 +106,26 @@ function notification(page: Page, text: string) {
   return page.getByRole("listitem", { name: text });
 }
 
+/**
+ * A card behind the open drawer: the drawer is modal, so the page behind it is
+ * hidden from the accessibility tree meanwhile.
+ */
+function cardBehind(page: Page, id: number) {
+  return page
+    .getByRole("region", { name: "Board", exact: true, includeHidden: true })
+    .getByRole("article", { name: new RegExp(`^#${id} `), includeHidden: true });
+}
+
 /** A customer's key, by its tab (GET /api/board). */
 async function customerId(request: APIRequestContext, tab: string): Promise<number> {
+  return (await boardTab(request, tab)).customer_id;
+}
+
+/** GET /api/board's tab `tab`, once the trackers have connected and synced. */
+async function boardTab(
+  request: APIRequestContext,
+  tab: string,
+): Promise<BoardTabs["tabs"][number]> {
   let found: BoardTabs["tabs"][number] | undefined;
   // The tabs come once the trackers have connected and synced: waited for.
   await expect
@@ -110,7 +139,7 @@ async function customerId(request: APIRequestContext, tab: string): Promise<numb
       { timeout: SYNC_TIMEOUT },
     )
     .toBe(true);
-  return found!.customer_id;
+  return found!;
 }
 
 async function detailOf(
@@ -263,6 +292,68 @@ test("a description emptied, previewed, and written again", async ({ page, reque
     expect((await detailOf(request, shop, id)).description).toBe(NEW_STORY_DESCRIPTION);
   } finally {
     await putBack(request, shop, id, { description: NEW_STORY_DESCRIPTION });
+  }
+});
+
+test("the priority saved and the column refused: only the column is left to send", async ({
+  page,
+  request,
+}) => {
+  const { customer_id: shop, tracker } = await boardTab(request, WEBSHOP);
+  const { id, title, priority, column } = REFUSED_STORY;
+  const refusal = `${tracker} says “${REFUSED_MESSAGE}”`;
+  try {
+    await openBoard(page);
+    await expect(card(page, id).getByRole("img", { name: "Priority: High" })).toBeVisible();
+
+    const opened = await openCard(page, id, title);
+    await opened.getByRole("combobox", { name: "Priority" }).selectOption("4");
+    await opened.getByRole("combobox", { name: "Board column" }).selectOption("Active");
+    await expect(footer(opened)).toContainText("Update sends only: Board column, Priority.");
+    await opened.getByRole("button", { name: "Update" }).click();
+
+    // The fields saved first, then the move was refused: the drawer stays, saying both.
+    await expect(
+      opened.getByText(`Saved Priority, but #${id} was not moved to Active: ${refusal}`),
+    ).toBeVisible();
+    // The item loaded again: the priority is its own now, the column the one change left.
+    await expect(footer(opened)).toContainText("Update sends only: Board column.");
+    await expect(footer(opened)).not.toContainText("Priority");
+    await expect(opened.getByRole("combobox", { name: "Priority" })).toHaveValue("4");
+    await expect(opened.getByRole("img", { name: "Priority: Low" })).toBeVisible();
+    await expect(opened.getByRole("combobox", { name: "Board column" })).toHaveValue("Active");
+    // The board loaded again behind the drawer: the card is Low, still in its column.
+    await expect(
+      cardBehind(page, id).getByRole("img", { name: "Priority: Low", includeHidden: true }),
+    ).toBeVisible();
+    const saved = await detailOf(request, shop, id);
+    expect([saved.priority, saved.column]).toEqual([4, column]);
+
+    // The next Update sends the column alone, refused again.
+    const update = opened.getByRole("button", { name: "Update" });
+    await expect(update).toBeEnabled();
+    const [sent] = await Promise.all([
+      page.waitForRequest(
+        (each) => each.method() === "PATCH" && each.url().endsWith(`/api/work-items/${shop}/${id}`),
+      ),
+      update.click(),
+    ]);
+    expect(sent.postDataJSON()).toEqual({ column: "Active" });
+    await expect(opened.getByText(refusal, { exact: true })).toBeVisible();
+    await expect(footer(opened)).toContainText("Update sends only: Board column.");
+
+    // The column is still unsaved: Cancel asks, and Discard closes.
+    await opened.getByRole("button", { name: "Cancel" }).click();
+    await opened
+      .getByRole("alertdialog", { name: "Discard unsaved changes?" })
+      .getByRole("button", { name: "Discard" })
+      .click();
+    await expect(opened).toHaveCount(0);
+    await expect(card(page, id).getByRole("img", { name: "Priority: Low" })).toBeVisible();
+    expect((await detailOf(request, shop, id)).column).toBe(column);
+  } finally {
+    // Back to High; its column never moved.
+    await putBack(request, shop, id, { priority });
   }
 });
 

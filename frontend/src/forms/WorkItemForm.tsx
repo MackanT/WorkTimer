@@ -14,8 +14,9 @@
  * - **Loading:** GET /api/work-items/{customer_id}/{item_id} (boardKeys'
  *   workItemKey), skeleton rows meanwhile. Each opening loads it anew (a
  *   cached detail is stale: the form waits for this opening's), and nothing
- *   reloads it while the drawer is open, so the values edited stay what was
- *   loaded. A failure says "Could not load the work item" and why, with Close.
+ *   but a refusal (the footer, below) reloads it while the drawer is open, so
+ *   the values edited stay what was loaded. A failure says "Could not load
+ *   the work item" and why, with Close.
  * - **The fields**, from the detail: Azure's State, Board column (with "In
  *   the Done half of <column>. It stays there unless you change the column."
  *   when it sits there), Assigned To and Priority; Jira's (and the Demo's
@@ -48,6 +49,14 @@
  *   "Comment not sent yet" shows under it until the comment is sent or
  *   emptied (D17's Q33). Update never sends a comment, and never loses one. A
  *   refusal (409) or a bad value (422) keeps the drawer open with the message.
+ *   A refusal may come after the fields saved ("Saved Priority, but #107 was
+ *   not moved to Active: …", ticket 30), so it also loads the item's detail
+ *   (workItemKey) and the board (invalidateBoard) again, Update disabled
+ *   until the detail is back: the fields that saved then match it and no
+ *   longer count as changed, the refused one still does ("Update sends only:
+ *   Board column."), and the next Update sends only that. A refusal that
+ *   saved nothing loads the same detail, which changes nothing; a detail that
+ *   cannot be loaded then leaves the form as it was.
  * - **Unsaved changes:** Esc, a click beside it and ✕ ask "Discard unsaved
  *   changes?" ("Your changes to this work item aren’t saved.", Keep editing /
  *   Discard), as FormDrawer asks for every form, and so does Cancel here. A
@@ -78,10 +87,11 @@ import {
 } from "@fluentui/react-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useId, useRef, useState, type KeyboardEvent } from "react";
-import { api, buildUrl, errorMessage } from "../api/client";
+import { api, ApiError, buildUrl, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { invalidateBoard, workItemKey } from "../board/boardKeys";
+import { PRIORITIES, TRACKER_NAMES } from "../board/labels";
 import type { WorkItemRef } from "../board/types";
 import { useBoardTabs, type BoardTab } from "../board/useBoard";
 import { Icon } from "../shell/icons";
@@ -126,20 +136,8 @@ const TEMPLATE_UNASSIGNED = "unassigned";
 /** GET …/open answers 303 to the item's page in its tracker. */
 const OPEN_ROUTE = "/api/work-items/{customer_id}/{item_id}/open";
 
-/** The trackers' names, as "Open in …" reads them (Card.tsx's ⋮ menu reads the same). */
-const TRACKER_NAMES: Readonly<Record<TrackerKind, string>> = {
-  devops: "Azure DevOps",
-  jira: "Jira",
-  demo: "Demo",
-};
-
-/** The priorities' names and dots (the mockup's, as the cards draw them). */
-const PRIORITIES: Readonly<Record<number, { name: string; color: string }>> = {
-  1: { name: "Critical", color: "#f87171" },
-  2: { name: "High", color: "#fb923c" },
-  3: { name: "Medium", color: "#60a5fa" },
-  4: { name: "Low", color: slate[500] },
-};
+/** A refusal: the tracker's, or no connection (some fields may have saved before it). */
+const REFUSED = 409;
 
 /** The description's ground (the mockup's), a step below the drawer's slate-900. */
 const PREVIEW_GROUND = "#0b1222";
@@ -403,13 +401,18 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
         path: { customer_id: item.customerId, item_id: item.id },
         signal,
       }),
-    // What the drawer edits stays what it loaded on opening.
+    // What the drawer edits stays what it loaded on opening, until a refusal asks again.
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  // A refusal asked for the detail again: should that fail, the form keeps the one it shows.
+  const [reloaded, setReloaded] = useState(false);
   // This opening's answer: a detail cached from an earlier opening is stale.
-  const loaded = detail.isFetchedAfterMount && !detail.isError ? detail.data : undefined;
+  const loaded =
+    detail.isFetchedAfterMount && (!detail.isError || reloaded) ? detail.data : undefined;
   const failed = detail.isError && !(detail.error instanceof SignedOutError);
+  // The detail a refusal asked for is on its way: Update waits for it.
+  const reloading = loaded !== undefined && detail.isFetching;
   const tabs = useBoardTabs().data?.tabs;
 
   const [edits, setEdits] = useState<Partial<Values>>({});
@@ -454,7 +457,7 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const leave = () => (unsaved ? setAsking(true) : onClose());
 
   const submit = () => {
-    if (!loaded || !values || !dirty || !connected || busy) return;
+    if (!loaded || !values || !dirty || !connected || busy || reloading) return;
     setError(null);
     save.mutate(bodyOf(changed, values), {
       onSuccess: (answer) => {
@@ -475,9 +478,18 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
           setKept(true);
         }
       },
-      // A signed-out tab says so in its banner.
-      onError: (failure) =>
-        setError(failure instanceof SignedOutError ? null : errorMessage(failure)),
+      onError: (failure) => {
+        // A signed-out tab says so in its banner.
+        setError(failure instanceof SignedOutError ? null : errorMessage(failure));
+        // The fields may have saved before the column was refused ("Saved Priority, but #107
+        // was not moved to …"): the item and the board load again, so what saved no longer
+        // counts as changed and the cards show it. The edits stay: the refused one still differs.
+        if (failure instanceof ApiError && failure.status === REFUSED) {
+          setReloaded(true);
+          void queryClient.invalidateQueries({ queryKey: workItemKey(item), exact: true });
+          void invalidateBoard(queryClient);
+        }
+      },
     });
   };
 
@@ -503,7 +515,7 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
           Cancel
         </Button>
         {connected && (
-          <Button appearance="primary" disabled={!dirty || busy} onClick={submit}>
+          <Button appearance="primary" disabled={!dirty || busy || reloading} onClick={submit}>
             Update
           </Button>
         )}
