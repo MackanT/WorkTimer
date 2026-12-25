@@ -7,6 +7,7 @@ board can own the full DevOps workflow.
 
 import asyncio
 import copy
+import math
 import re as _re
 import time
 import uuid
@@ -192,6 +193,17 @@ _PRIORITY_COLORS = {1: "red-5", 2: "orange-4", 3: "blue-4", 4: "grey-4"}
 _PRIORITY_LABELS = {1: "Critical", 2: "High", 3: "Medium", 4: "Low"}
 
 
+def _priority(value) -> int | None:
+    """A row's priority as a whole number; None for none — None, NaN (the
+    Hierarchy's rows come from the cached frame), "" or anything that is no
+    number — which draws no dot (spec next-ui-build-7 D2)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if math.isfinite(number) else None
+
+
 async def open_work_item_dialog(
     core,
     row: dict,
@@ -212,7 +224,7 @@ async def open_work_item_dialog(
     item_type = str(row.get("type", "User Story"))
     title = str(row.get("title", ""))
     customer = str(row.get("customer_name", ""))
-    priority_val = row.get("priority")
+    priority_val = _priority(row.get("priority"))  # None: no dot
 
     # Customer indicator colour (fills the header badge when set).
     cust_color = None

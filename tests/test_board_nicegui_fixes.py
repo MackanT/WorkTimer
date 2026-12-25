@@ -10,7 +10,13 @@
   an expired token is: Q35), after which it does not retry by itself;
 - the tab group is labelled "Board";
 - a customer that is not connected keeps its task level's columns (its
-  states) without a process to ask.
+  states) without a process to ask;
+- a move the tracker accepted always says so, also when WorkTimer's copy was
+  not written (ticket 29);
+- the Unassigned column takes no drops, and its cards still move out (ticket
+  29, after 27);
+- the update dialog's header draws no priority dot for an item without a
+  priority, NaN included (ticket 29, D2).
 
 On the seeded Postgres app of the page smoke tests (tests/_smoke.py), with a
 tracker engine over cached items; nothing reaches a tracker.
@@ -23,7 +29,7 @@ import pandas as pd
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
-from nicegui import app, events, ui  # noqa: E402
+from nicegui import app, background_tasks, events, ui  # noqa: E402
 from nicegui.testing import User  # noqa: E402
 from nicegui.testing.user_interaction import UserInteraction  # noqa: E402
 
@@ -371,3 +377,227 @@ async def test_while_the_trackers_connect_the_board_says_so(user: User, monkeypa
         core.event_bus.emit("devops_refreshed")  # as the engine's start does
     await user.should_see(NO_BOARD)
     await user.should_not_see(CONNECTING)
+
+
+# ── ticket 29: the move notice, the Unassigned column and the priority dot ──
+
+UNASSIGNED = board_data.UNASSIGNED_COLUMN
+COPY_FOLLOWS = "(WorkTimer's copy follows at the next sync)"
+
+
+def _column(user: User, name: str) -> ui.card:
+    """The board's column headed `name`."""
+    return next(col for col in _of(user, ui.card, lambda e: "board-col" in e.classes)
+                if any(isinstance(d, ui.label) and "text-base" in d.classes and d.text == name
+                       for d in col.descendants()))
+
+
+def _card(user: User, title: str) -> ui.card:
+    """The card of the item `title`."""
+    return next(card for card in _of(user, ui.card, lambda e: "board-card" in e.classes)
+                if any(isinstance(d, ui.label) and d.text == title for d in card.descendants()))
+
+
+def _columns(user: User) -> dict:
+    """{column: [card titles]}, in the board's order."""
+    with user.client:
+        board = {}
+        for col in _of(user, ui.card, lambda e: "board-col" in e.classes):
+            heads = [d.text for d in col.descendants()
+                     if isinstance(d, ui.label) and "text-base" in d.classes]
+            if heads:
+                board[heads[0]] = [d.text for card in col.descendants()
+                                   if isinstance(card, ui.card) and "board-card" in card.classes
+                                   for d in card.descendants()
+                                   if isinstance(d, ui.label) and "text-sm" in d.classes]
+        return board
+
+
+async def _drop(user: User, title: str, column: str) -> None:
+    """Drag the card `title` onto the column `column`, as the browser's
+    dragstart and drop do, and wait for the drop's handler (an async event
+    handler, so a background task named after it) to finish, as the browser's
+    next drag starts after this one's drop."""
+    with user.client:
+        card, target = _card(user, title), _column(user, column)
+    UserInteraction(user, {card}, None).trigger("dragstart")
+    UserInteraction(user, {target}, None).trigger("drop")
+    for _ in range(100):
+        pending = [t for t in background_tasks.running_tasks
+                   if "_make_drop_handler" in t.get_name() and not t.done()]
+        if not pending:
+            return
+        await asyncio.wait(pending, timeout=0.1)
+    raise AssertionError(f"the drop of {title!r} on {column!r} still runs after 10 s")
+
+
+def _accept_moves(engine) -> list:
+    """The tracker accepts every column move, recorded as (customer, id,
+    column), and tells no state."""
+    moves = []
+
+    def move_to_column(customer, work_item_id, column_name):
+        moves.append((customer, work_item_id, column_name))
+        return True, f"Moved to {column_name}", None
+
+    engine.manager.move_to_column = move_to_column
+    return moves
+
+
+def _move_notices(user: User) -> list:
+    """The board's notices about moves: an accepted one's ("#id: …") and a
+    refused one's ("Couldn't move …")."""
+    return [m for m in user.notify.messages if m.startswith(("#", "Couldn't"))]
+
+
+def _drop_listeners(element) -> set:
+    return {listener.type for listener in element._event_listeners.values()} & {
+        "dragover.prevent", "dragenter", "dragleave", "drop"}
+
+
+async def test_a_move_the_tracker_accepted_always_says_so(user: User, monkeypatch):
+    """An accepted move notifies "#id: from → to"; when WorkTimer's copy
+    could not be written it still does, saying the copy follows at the next
+    sync — the redrawn card stays where the copy has it until then, which
+    without the notice looked like a failure. A drop where the card is, and
+    a move to where the item is already, say nothing."""
+    from src import work_items
+    from src.pages import board
+    from src.pages.board import board_page
+
+    core, engine = await _engine(user, {"Acme": ["Platform"]}, [
+        ("Acme", "Platform", 1, "User Story", "First story", None),
+        ("Acme", "Platform", 2, "User Story", "Second story", None),
+    ])
+    engine.columns_cache["Acme"] = {"User Story": ["New", "Active"]}
+    moves = _accept_moves(engine)
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "devops_view")] = "board"
+        await board_page()
+    await user.should_see("Second story")
+    assert _columns(user) == {"New": ["First story", "Second story"], "Active": []}
+
+    await _drop(user, "First story", "New")  # where it is: nothing
+    await _drop(user, "First story", "Active")
+    assert await _until(lambda: user.notify.contains("#1: New → Active")), \
+        list(user.notify.messages)
+    assert moves == [("Acme", 1, "Active")]
+    assert _move_notices(user) == ["#1: New → Active"]
+    assert _columns(user) == {"New": ["Second story"], "Active": ["First story"]}
+
+    real = engine.query_engine.function_db
+
+    async def copy_not_written(method, *args, **kwargs):
+        if method == "update_devops_item_fields":
+            raise RuntimeError("the database went away")
+        return await real(method, *args, **kwargs)
+
+    monkeypatch.setattr(engine.query_engine, "function_db", copy_not_written)
+    await _drop(user, "Second story", "Active")
+    notice = f"#2: New → Active {COPY_FOLLOWS}"
+    assert await _until(lambda: notice in user.notify.messages), list(user.notify.messages)
+    assert moves == [("Acme", 1, "Active"), ("Acme", 2, "Active")]
+    assert _move_notices(user) == ["#1: New → Active", notice]
+    # The tracker has it in Active; the copy, and so the board, at the next sync.
+    assert _columns(user) == {"New": ["Second story"], "Active": ["First story"]}
+
+    # A move to where the item is already is no move: the board stays silent.
+    already = await work_items.move(engine, "Acme", 1, column="Active")
+    assert already.ok and "already" in already.message and not board._moved(already)
+    assert board._moved(work_items.MoveResult(True, notice))
+    assert len(moves) == 2
+
+
+async def test_the_unassigned_column_takes_no_drops_and_its_cards_move_out(user: User):
+    """The column of the cards without one is no column of the tracker's
+    (work_items' NOT_A_COLUMN): it is no drop target, so a drop on it — also
+    of one of its own cards — calls no tracker and warns nothing. Its cards
+    still move out of it."""
+    from src.pages.board import board_page
+
+    core, engine = await _engine(user, {"Acme": ["Platform"]}, [
+        ("Acme", "Platform", 1, "User Story", "First story", None),
+        ("Acme", "Platform", 2, "User Story", "Loose story", None),
+    ])
+    engine.df["board_column"] = ["New", ""]
+    engine.columns_cache["Acme"] = {"User Story": ["New", "Active"]}
+    moves = _accept_moves(engine)
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "devops_view")] = "board"
+        await board_page()
+    await user.should_see("Loose story")
+    assert _columns(user) == {"New": ["First story"], "Active": [], UNASSIGNED: ["Loose story"]}
+    with user.client:
+        assert not _drop_listeners(_column(user, UNASSIGNED))
+        assert _drop_listeners(_column(user, "Active")) == {
+            "dragover.prevent", "dragenter", "dragleave", "drop"}
+
+    await _drop(user, "First story", UNASSIGNED)
+    await _drop(user, "Loose story", UNASSIGNED)  # its own column
+    await _drop(user, "Loose story", "Active")
+    assert await _until(lambda: moves), list(user.notify.messages)
+    assert await _until(lambda: _move_notices(user)), list(user.notify.messages)
+    assert moves == [("Acme", 2, "Active")]
+    assert _move_notices(user) == [f"#2: {UNASSIGNED} → Active"]
+    assert _columns(user) == {"New": ["First story"], "Active": ["Loose story"]}
+
+
+async def test_the_update_dialogs_header_has_a_priority_dot_only_for_a_priority(
+        user: User, monkeypatch):
+    """No priority — None, NaN (as the Hierarchy's rows from the cached frame
+    carry it) or "" — draws no dot in the update dialog's header; a priority
+    draws its colour, as before (spec D2)."""
+    from src.pages.board import board_page
+    from src.ui import work_item_forms
+
+    async def no_form(*args, **kwargs):
+        return None  # the header only: no tracker to load the fields from
+
+    monkeypatch.setattr(work_item_forms, "render_devops_form", no_form)
+    core, engine = await _engine(user, {"Acme": ["Platform"]}, [
+        ("Acme", "Platform", 1, "Epic", "Unprioritised epic", None),
+        ("Acme", "Platform", 2, "User Story", "Critical story", 1),
+    ])
+    engine.df["priority"] = [None, 1]
+    assert pd.isna(engine.df["priority"][0])  # NaN in a float column
+
+    def open_dialog(title: str):
+        """The open update dialog of `title`, or None."""
+        with user.client:
+            dialogs = _of(user, ui.dialog, lambda e: e.value and any(
+                isinstance(d, ui.label) and d.text == title for d in e.descendants()))
+        return dialogs[0] if len(dialogs) == 1 else None
+
+    async def header_dots(title: str) -> list:
+        """The priority dots (each one's colour classes) in the header of the
+        update dialog of `title`, once it is open; it is closed then."""
+        assert await _until(lambda: open_dialog(title) is not None), title
+        dialog = open_dialog(title)
+        with user.client:
+            dots = [[c for c in d.classes if c.startswith("text-")]
+                    for d in dialog.descendants()
+                    if isinstance(d, ui.icon) and d.props.get("name") == "circle"]
+            dialog.close()
+        return dots
+
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "devops_view")] = "board"
+        await board_page()
+    _click(user, "Hierarchy")
+    assert await _until(lambda: "n2(" in _graph(user)), _graph(user)
+
+    _click_node(user, "n1")  # the item's row from the frame: its priority NaN
+    assert await header_dots("Unprioritised epic") == []
+    _click_node(user, "n2")
+    assert await header_dots("Critical story") == [["text-red-5"]]
+
+    for priority, expected in ((None, []), ("", []), (float("nan"), []), (3, [["text-blue-4"]]),
+                               ("2", [["text-orange-4"]])):
+        with user.client:
+            await work_item_forms.open_work_item_dialog(core, {
+                "customer_name": "Acme", "id": 1, "type": "Epic",
+                "title": "Unprioritised epic", "priority": priority})
+        assert await header_dots("Unprioritised epic") == expected, priority
+
+    with user.client:  # as the other tests open the Board
+        app.storage.user[pref_key(core.user_key, "devops_view")] = "board"

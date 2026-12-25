@@ -59,6 +59,15 @@ def _sentence(text: str) -> str:
     return text if text.rstrip("”\"'")[-1:] in (".", "!", "?") else f"{text}."
 
 
+def _moved(result) -> bool:
+    """work_items.move's `result` is a move the tracker accepted: its message
+    "#<id>: <from> → <to>", also when WorkTimer's copy was not written (no
+    fields, the message then saying the copy follows at the next sync) — not
+    one to where the item is already ("#<id> is in <column> already"), which
+    changes nothing."""
+    return result.ok and " → " in result.message
+
+
 async def board_page():
     """DevOps Board — Kanban view of work items from local cache."""
     core = await AppCore.get_or_initialize()
@@ -71,10 +80,6 @@ async def board_page():
         ui.add_head_html(_BOARD_CSS)
 
     # Shared board inline styles from centralized style config
-    DIALOG_CARD_STYLE = helpers.UI_STYLES.get_inline_style("board", "dialog_card") or (
-        "margin: 2rem auto; width: calc(100% - 4rem); max-width: 980px;"
-        "max-height: calc(100vh - 4rem); overflow-y: auto;"
-    )
     COLUMNS_ROW_STYLE = helpers.UI_STYLES.get_inline_style("board", "columns_row") or (
         "padding: 0.5rem; width: 100%;"
     )
@@ -250,7 +255,11 @@ async def board_page():
         through work_items.move: its own tracker first, the local cache only
         once the tracker accepted (move logs either way). A refused move
         changes nothing, so the redrawn board shows the card back where it
-        was, and the warning names the tracker and its message."""
+        was, and the warning names the tracker and its message. An accepted
+        one always says so ("#id: from → to"): also when WorkTimer's copy
+        was not written, where the redrawn card stays put until the next
+        sync and the notice says so, so it is not taken for a failure. One
+        to where the card is already says nothing."""
         item_id = int(card_data.get("id", 0))
         customer = str(card_data.get("customer_name") or "")
         result = await work_items.move(DO, customer, item_id, column=column, category=category)
@@ -262,8 +271,9 @@ async def board_page():
                 position="bottom-right",
                 timeout=6000,
             )
-        elif result.fields:  # moved: "#id: from → to"
-            ui.notify(result.message, type="info", position="bottom-right", timeout=3000)
+        elif _moved(result):
+            ui.notify(result.message, type="info", position="bottom-right",
+                      timeout=3000 if result.fields else 6000)
         render_board.refresh()
         render_done_zone.refresh()
 
@@ -544,17 +554,24 @@ async def board_page():
 
                     ui.separator().classes(helpers.UI_STYLES.get_layout_classes("divider_row"))
 
-                    # Drop zone on the column container
-                    col_el.on("dragover.prevent", lambda e: None)
-                    col_el.on("dragenter", lambda e, c=col_el: c.classes(add="wt-board-col-hover"))
-                    col_el.on("dragleave", lambda e, c=col_el: c.classes(remove="wt-board-col-hover"))
+                    # Drop zone on the column container — every column but
+                    # the Unassigned one, which holds the cards without a
+                    # column and is no column of the tracker's (work_items'
+                    # NOT_A_COLUMN; the new app's takes no drop either). Its
+                    # cards still drag out of it.
+                    if col_name != board_data.UNASSIGNED_COLUMN:
+                        col_el.on("dragover.prevent", lambda e: None)
+                        col_el.on("dragenter",
+                                  lambda e, c=col_el: c.classes(add="wt-board-col-hover"))
+                        col_el.on("dragleave",
+                                  lambda e, c=col_el: c.classes(remove="wt-board-col-hover"))
 
-                    def _make_drop_handler(cn, c):
-                        async def handler(e):
-                            await _handle_drop(cn, c)
-                        return handler
+                        def _make_drop_handler(cn, c):
+                            async def handler(e):
+                                await _handle_drop(cn, c)
+                            return handler
 
-                    col_el.on("drop", _make_drop_handler(col_name, col_el))
+                        col_el.on("drop", _make_drop_handler(col_name, col_el))
 
                     # Cards, with a faint hairline between them for separation.
                     with ui.column().classes("w-full").style("gap: 0.45rem;"):

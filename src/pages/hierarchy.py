@@ -1,11 +1,18 @@
 """
-DevOps Hierarchy page — the Epic → Feature → User Story tree as a Mermaid graph.
+The Board's Hierarchy view — one tab's Epic → Feature → User Story tree as a
+Mermaid graph, behind the Board page's Board / Hierarchy toggle (its own page
+was retired).
 
-Reads the same locally-cached DevOps dataframe the board uses (parent_id gives
-the hierarchy) and renders it top-down. Read-only. Supports zoom/pan (the graph
-renders at natural size in a scrollable viewport) and a Focus selector to drill
-into a single Epic or Feature's subtree. The progress on the upper levels and
-the default focus come from src/work_tree.py, by level, as the new app's tree.
+Reads the same locally-cached work items the board uses (parent_id gives the
+hierarchy), for the board's tab: its customer, in its tracker project, and
+renders them top-down or left-right. A click on an item opens its update
+dialog (src/ui/work_item_forms.py), as a card's does on the board. A working
+item's tasks fold into one count node ("3 tasks ▸") that a click opens, closed
+by a "＋ task" node that opens the add form for a task under it. Supports
+zoom/pan (the graph renders at natural size in a scrollable viewport), Closed
+(closed and removed items) and a Focus selector to drill into a single Epic or
+Feature's subtree. The progress on the upper levels and the default focus come
+from src/work_tree.py, by level, as the new app's tree.
 """
 
 import re
