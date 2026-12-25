@@ -30,6 +30,9 @@
  *   and Preview (shell/Markdown.tsx, as Help draws its docs, raw HTML left
  *   out; loaded when first shown, so react-markdown stays out of the pages
  *   that never preview). It may be empty: "No description." then.
+ * - **Comments** (WorkItemComments.tsx, ticket 18): under the description,
+ *   their thread asked for when the drawer opens, and "Add a comment…" with
+ *   Send, posted at once, apart from Update.
  * - **The footer:** "Update sends only: <fields>." (in the order above) while
  *   something changed, else "No changes yet."; Cancel and Update, Update
  *   disabled while nothing changed. Update PATCHes only those keys, "" for
@@ -41,13 +44,16 @@
  *   (422) keeps it open with the message.
  * - **Unsaved changes:** Esc, a click beside it and ✕ ask "Discard unsaved
  *   changes?" ("Your changes to this work item aren’t saved.", Keep editing /
- *   Discard), as FormDrawer asks for every form, and so does Cancel here.
+ *   Discard), as FormDrawer asks for every form, and so does Cancel here. A
+ *   comment typed but not sent counts as one. Update neither sends it nor
+ *   counts it, and closes the drawer with it unsent.
  * - **Not connected** (the detail's `connected` false: the values are the
  *   last sync's): the fields are read-only under "Not connected to <tracker>:
  *   you can read this item, but saving and comments are refused until it
  *   connects.", the footer says "Saving waits until <tracker> connects.", and
- *   Update is hidden. A tracker that is connected but could not be read gives
- *   the cached values too, with its message above them; those can be saved.
+ *   Update is hidden; the comment box and Send are disabled. A tracker that
+ *   is connected but could not be read gives the cached values too, with its
+ *   message above them; those can be saved.
  */
 import {
   Button,
@@ -84,6 +90,7 @@ import {
   type Confirmation,
   type DiscardWords,
 } from "./FormDrawer";
+import { WorkItemComments } from "./WorkItemComments";
 
 type WorkItemDetail = components["schemas"]["WorkItemDetail"];
 type UpdateWorkItem = components["schemas"]["UpdateWorkItem"];
@@ -387,6 +394,8 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const tabs = useBoardTabs().data?.tabs;
 
   const [edits, setEdits] = useState<Partial<Values>>({});
+  // The comment being typed: its own, posted with Send, never with Update.
+  const [comment, setComment] = useState("");
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = useMutation({
@@ -404,13 +413,15 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const changed =
     initial && values ? keysOf(fieldSet).filter((key) => values[key] !== initial[key]) : [];
   const dirty = changed.length > 0;
+  // What leaving would lose: the fields changed, or a comment typed but not sent.
+  const unsaved = dirty || comment.trim() !== "";
   const connected = loaded?.connected ?? false;
   const tracker = loaded?.tracker ?? "its tracker";
   const locked = !connected || busy;
 
   const edit = (key: UpdateKey, value: string) =>
     setEdits((before) => ({ ...before, [key]: value }));
-  const leave = () => (dirty ? setAsking(true) : onClose());
+  const leave = () => (unsaved ? setAsking(true) : onClose());
 
   const submit = () => {
     if (!loaded || !values || !dirty || !connected || busy) return;
@@ -484,7 +495,7 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
         )
       }
       width={640}
-      dirty={dirty}
+      dirty={unsaved}
       discard={DISCARD_WORDS}
       busy={busy}
       onClose={onClose}
@@ -567,6 +578,14 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
           <SkeletonItem className={styles.skeletonText} />
         </Skeleton>
       )}
+      {/* There from the opening, so its thread loads beside the item; shown once the item has. */}
+      <WorkItemComments
+        item={item}
+        shown={loaded !== undefined}
+        connected={connected}
+        draft={comment}
+        onDraftChange={setComment}
+      />
     </FormDrawer>
   );
 }
