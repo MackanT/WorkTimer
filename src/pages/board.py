@@ -25,9 +25,10 @@ import asyncio
 from nicegui import app, context, ui
 from .. import board_data, work_items
 from ..core.app import AppCore, get_tracker_engine
+from ..services.services import CONNECTING, TrackerSyncService
 from ..user_paths import pref_key
 from .. import helpers
-from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
+from ..ui.elements import segmented_chips, toolbar, toolbar_group
 from ..ui.work_item_forms import open_add_work_item_dialog, open_work_item_dialog
 from ..trackers.base import DEFAULT_TYPE_HIERARCHY
 from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, WORKING_LEVEL, category_of,
@@ -81,8 +82,6 @@ async def board_page():
     DONE_ZONE_STYLE = "flex: 0 0 130px; min-width: 130px; padding: 0.5rem;"
 
     # ── board settings from config ───────────────────────────────────────────────────
-    # Done and removed items leave the columns by board_data's one Done rule
-    # (the state's category), so board_settings.terminal_states is not read.
     _bsettings = core.ui_config.get("board_settings", {})
     _pc_raw = _bsettings.get("priority_colors", {})
     PRIORITY_COLORS = {int(k): v for k, v in _pc_raw.items()} if _pc_raw else {1: "red-5", 2: "orange-4", 3: "blue-4", 4: "grey-4"}
@@ -133,6 +132,16 @@ async def board_page():
     # Per-customer indicator colours (a dot on the tabs and combined cards).
     cust_colors: dict = {tab.customer: tab.color for tab in tabs.values() if tab.color}
 
+    # Without a tab: whether a customer of the user's has a tracker that is
+    # still connecting (TrackerSyncService.state, as Settings' sync card and
+    # the API's sync state read it) — read once, when the page is built.
+    trackers: dict = {"state": None}
+    if not board_names:
+        try:
+            trackers["state"] = await TrackerSyncService(core).state()
+        except Exception as e:
+            core.logger.warning(f"Could not read your trackers: {e}")
+
     # Board and Hierarchy are two lenses on the same work-item data, toggled in
     # the toolbar. The hierarchy is embedded here (its own page was retired); it
     # reads the shared customer selection.
@@ -163,6 +172,13 @@ async def board_page():
         board says "Syncing…" rather than looking empty or unconfigured."""
         eng = _engine()
         return bool(eng is not None and getattr(eng, "syncing", False) and eng.df is None)
+
+    def _connecting() -> bool:
+        """The user's trackers are still connecting: a customer of theirs
+        has one, and no engine of theirs is ready yet (none started, or one
+        still connecting). The board says so rather than that there is no
+        tracker data; once the engine is ready "devops_refreshed" redraws it."""
+        return trackers["state"] == CONNECTING and get_tracker_engine(core.user_key) is None
 
     # ── data (src/board_data.py) ───────────────────────────────────────────────
     def _by_state(wtype: str) -> bool:
@@ -470,8 +486,17 @@ async def board_page():
 
         if not cust:
             with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
-                ui.icon("view_kanban", size="xl").classes(f"text-{muted}")
-                ui.label("No customers with tracker data available.").classes(f"text-{muted} mt-2")
+                if _connecting():
+                    ui.spinner(size="xl").classes(f"text-{muted}")
+                    ui.label("Connecting to your trackers…").classes(f"text-{muted} mt-2")
+                    ui.label(
+                        "Your work items show here once WorkTimer has connected and the "
+                        "first sync is done."
+                    ).classes(f"text-xs text-{muted}")
+                else:
+                    ui.icon("view_kanban", size="xl").classes(f"text-{muted}")
+                    ui.label("No customers with tracker data available.").classes(
+                        f"text-{muted} mt-2")
             return
 
         items = _items()
@@ -523,7 +548,8 @@ async def board_page():
 
     # ── Done drop-zone (persistent, outside the scrollable column area) ────────
     async def _open_done_popup(items):
-        """Read-only popup of the most recently completed items."""
+        """The popup of the most recently completed items; each card opens its
+        update dialog, as on the board."""
         with ui.dialog() as dlg, ui.card().classes("rounded-lg").style(
             "min-width: 320px; max-width: 420px; max-height: 70vh;"
             "overflow-y: auto; padding: 0.75rem;"
@@ -667,7 +693,9 @@ async def board_page():
         view_state["view"] = value
         app.storage.user[pref_key(core.user_key, "devops_view")] = value
         if value == "hierarchy":
-            hier.set_customer(filter_state["customer"])
+            # The tab's customer and its tracker project: the same tab keeps
+            # its tree's focus and open task lists.
+            hier.set_customer(filter_state["customer"], filter_state["project"])
         _apply_combined_ui()
         render_view_toggle.refresh()
         render_view_controls.refresh()
@@ -764,7 +792,7 @@ async def board_page():
             ui.label("Board").classes(helpers.UI_STYLES.get_layout_classes("page_title"))
 
         if len(board_names) > 1:
-            with toolbar_group(core.theme, "Customer", divider_after=True):
+            with toolbar_group(core.theme, "Board", divider_after=True):
                 _combined_checkbox()
                 with (
                     ui.tabs(value=filter_state["board"])
@@ -806,7 +834,7 @@ async def board_page():
 
                 cust_tabs.on_value_change(_on_customer_change)
         elif board_names:
-            with toolbar_group(core.theme, "Customer", divider_after=True):
+            with toolbar_group(core.theme, "Board", divider_after=True):
                 _combined_checkbox()
                 combined_ui["scope"].append(
                     ui.label(board_names[0]).classes("text-white text-sm shrink-0"))

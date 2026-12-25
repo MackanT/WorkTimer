@@ -59,12 +59,15 @@ def test_builds_nodes_edges_and_column_classes():
 
 
 def test_done_column_items_grey_out():
-    # A done-token board column greys the node even while its state is Active.
+    # The one Done rule (spec D2 e): a done-token board column greys the node
+    # only where its state has no known category; an Active one is not done.
     df = _df([
-        {"customer_name": "A", "type": "User Story", "id": 5, "title": "X", "state": "Active", "parent_id": None, "board_column": "Done"},
+        {"customer_name": "A", "type": "User Story", "id": 5, "title": "X", "state": "Waiting", "parent_id": None, "board_column": "Done"},
+        {"customer_name": "A", "type": "User Story", "id": 6, "title": "Y", "state": "Active", "parent_id": None, "board_column": "Done"},
     ])
     code = build_mermaid(df, "A")
     assert "class n5 done;" in code
+    assert "class n6 done;" not in code
     assert "classDef done" in code
 
 
@@ -201,13 +204,16 @@ def test_progress_goes_by_level_not_by_type_name():
 
 
 def test_done_items_get_the_done_class():
+    # Closed (Completed) is done; Resolved is not, by the one Done rule (spec D2 e).
     rows = [
-        {"customer_name": "A", "type": "User Story", "id": 9, "title": "S", "state": "Resolved", "parent_id": None},
+        {"customer_name": "A", "type": "User Story", "id": 9, "title": "S", "state": "Closed", "parent_id": None},
+        {"customer_name": "A", "type": "User Story", "id": 10, "title": "R", "state": "Resolved", "parent_id": None},
     ]
-    code = build_mermaid(_df(rows), "A")
+    code = build_mermaid(_df(rows), "A", include_closed=True)
     assert "classDef done" in code
     assert "class n9 done;" in code
     assert "class n9 story;" not in code
+    assert "class n10 done;" not in code
 
 
 def test_default_focus_small_tree_is_whole():
@@ -289,6 +295,7 @@ def test_closed_and_done_follow_the_state_category():
     code = build_mermaid(df, "A", progress=progress_map(df, BASIC))
 
     assert "n2(" not in code  # Basic's Done is closed: hidden
-    assert "class n3 done;" in code and "class n4 done;" not in code
+    # Resolved is not done (spec D2 e): neither greyed nor counted.
+    assert "class n3 done;" not in code and "class n4 done;" not in code
     # Progress counts the Completed one only: Resolved is not done (spec D2 e).
     assert "1 of 3 done" in code
