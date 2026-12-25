@@ -230,6 +230,118 @@ async def test_nicegui_boards_dropped_card_leaves_the_board(engine, customer, wi
     assert wid in [c.id for c in after.done.recent]
 
 
+def _count_reads(engine, customer, monkeypatch) -> list:
+    """The ids the customer's tracker is read for (get_work_item_description,
+    the one call `load` and a re-read make), the reads still made."""
+    reads = []
+    client = engine.manager.clients[customer]
+
+    def read(wid, _call=client.get_work_item_description):
+        reads.append(wid)
+        return _call(wid)
+    monkeypatch.setattr(client, "get_work_item_description", read)
+    return reads
+
+
+@pytest.mark.parametrize(("wid", "category", "source", "fields"), [
+    # New → Active: its column moves too.
+    (106, IN_PROGRESS, "New", {"state": "Active", "board_column": "Active"}),
+    # New → Closed: the tab's Done column.
+    (106, COMPLETED, "New", {"state": "Closed", "board_column": "Closed"}),
+    # Out of Active's Done half, as Azure's move takes it out.
+    (113, COMPLETED, "Active", {"state": "Closed", "board_column": "Closed",
+                                "board_column_done": 0}),
+])
+async def test_a_combined_move_on_azure_writes_the_column_the_tracker_gives(
+        engine, db, monkeypatch, wid, category, source, fields):
+    """A state set from the combined board moves the card on Azure (the
+    Demo's state is its column): the item is read once, as update reads it,
+    and the copy gets the board column and the Done half the tracker
+    reports, with the state (each where it differs from the copy's)."""
+    reads = _count_reads(engine, SHOP, monkeypatch)
+    state = fields["state"]
+    moved = (state, state, 0)
+
+    result = await work_items.move(engine, SHOP, wid, category=category)
+
+    assert result == MoveResult(True, f"#{wid}: {source} → {state}", fields)
+    assert reads == [wid]  # one read
+    assert _where(_tracker(engine, SHOP, wid)) == moved
+    assert _where(_cached(db, SHOP, wid)) == moved
+    row = board_data.cached_row(engine, SHOP, wid)
+    assert _where(row) == moved and row["state_category"] == category
+    # On its own tab: in the tracker's column, or in the Done zone once done.
+    items = board_data.tab_items(engine, SHOP_TAB, "User Story")
+    card = _on_board(items, wid)
+    if category == COMPLETED:
+        assert card is None and wid in [c.id for c in items.done.recent]
+        assert "Closed" not in [c.name for c in items.columns]
+        assert _tree_row(engine, SHOP, WEBSHOP, wid).done
+    else:
+        assert (card.column, card.done_half) == ("Active", False)
+
+
+@pytest.mark.parametrize(("wid", "category", "source", "state"), [
+    (105, COMPLETED, "New", "Closed"),    # an Agile Task
+    (209, IN_PROGRESS, "To Do", "Doing"),  # a Basic Task
+])
+async def test_a_combined_move_on_the_task_level_is_not_read_again(
+        engine, db, monkeypatch, wid, category, source, state):
+    """The task level has no board column, so its combined move writes the
+    state alone, with no read the tracker would answer for nothing."""
+    reads = _count_reads(engine, SHOP, monkeypatch)
+
+    result = await work_items.move(engine, SHOP, wid, category=category)
+
+    assert result == MoveResult(True, f"#{wid}: {source} → {state}", {"state": state})
+    assert reads == []
+    assert _tracker(engine, SHOP, wid)["state"] == _cached(db, SHOP, wid)["state"] == state
+
+
+async def test_a_combined_move_keeps_the_done_half_the_tracker_reports(
+        engine, db, monkeypatch):
+    """A tracker that puts the card in its column's Done half after a state
+    change (which the Demo never does): the copy holds it there too."""
+    client = engine.manager.clients[SHOP]
+
+    def read(wid, _call=client.get_work_item_description):
+        ok, raw, fmt, live = _call(wid)
+        return ok, raw, fmt, {**live, "board_column_done": 1}
+    monkeypatch.setattr(client, "get_work_item_description", read)
+
+    result = await work_items.move(engine, SHOP, 106, category=IN_PROGRESS)
+
+    assert result.fields == {"state": "Active", "board_column": "Active",
+                             "board_column_done": 1}
+    assert _where(_cached(db, SHOP, 106)) == ("Active", "Active", 1)
+    card = _on_board(board_data.tab_items(engine, SHOP_TAB, "User Story"), 106)
+    assert (card.column, card.done_half) == ("Active", True)
+
+
+@pytest.mark.parametrize("failure", [(False, "timed out", "markdown", {}),
+                                     RuntimeError("timed out")])
+async def test_a_combined_move_whose_column_cannot_be_read_writes_the_state(
+        engine, db, monkeypatch, caplog, failure):
+    def read(wid):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+    monkeypatch.setattr(engine.manager.clients[SHOP], "get_work_item_description", read)
+
+    with caplog.at_level(logging.WARNING, logger=_log.name):
+        result = await work_items.move(engine, SHOP, 106, category=IN_PROGRESS)
+
+    assert result == MoveResult(True, f"#106: New → Active{work_items.FOLLOWS}",
+                                {"state": "Active"})
+    assert "copy" in result.message and "next sync" in result.message
+    assert _where(_tracker(engine, SHOP, 106)) == ("Active", "Active", 0)  # the tracker has it
+    assert _where(_cached(db, SHOP, 106)) == ("Active", "New", 0)  # the column at the next sync
+    row = board_data.cached_row(engine, SHOP, 106)
+    assert (row["state"], row["state_category"]) == ("Active", IN_PROGRESS)
+    assert any("#106" in r.getMessage() and "next sync" in r.getMessage()
+               for r in caplog.records)
+
+
 def _azure(monkeypatch, patched) -> tuple:
     """(an Azure DevOps client whose REST calls are fakes, the calls made):
     the GET finds the Kanban fields, the PATCH answers `patched` (status,
@@ -519,9 +631,11 @@ async def test_a_combined_drop_gives_the_first_state_of_its_own_project(
     assert (row["state"], row["state_category"]) == (state, category)
 
 
-async def test_a_combined_drop_on_the_helpdesk_is_a_transition(engine, db):
+async def test_a_combined_drop_on_the_helpdesk_is_a_transition(engine, db, monkeypatch):
     # In Review allows only In Progress or Done: To do is refused as a move
-    # is, never saved as a field.
+    # is, never saved as a field. The status is the column, so the item is
+    # not read again: its Done flag follows done_statuses (D17's Q28).
+    reads = _count_reads(engine, HELP, monkeypatch)
     result = await work_items.move(engine, HELP, 102, category=PROPOSED)
 
     assert result == MoveResult(
@@ -530,8 +644,10 @@ async def test_a_combined_drop_on_the_helpdesk_is_a_transition(engine, db):
     assert _where(_cached(db, HELP, 102)) == ("In Review", "In Review", 0)
 
     done = await work_items.move(engine, HELP, 102, category=COMPLETED)
-    assert done.fields == {"state": "Done", "board_column": "Done", "board_column_done": 1}
+    assert done == MoveResult(True, "#102: In Review → Done",
+                              {"state": "Done", "board_column": "Done", "board_column_done": 1})
     assert _where(_cached(db, HELP, 102)) == ("Done", "Done", 1)
+    assert reads == []
 
 
 async def test_a_combined_drop_without_such_a_state_is_refused(engine, db, monkeypatch):
@@ -570,7 +686,7 @@ async def test_the_same_id_in_two_customers_moves_only_the_right_one(engine, db)
 async def test_blocking_calls_run_in_a_worker_thread(engine, monkeypatch):
     threads = []
     client = engine.manager.clients[SHOP]
-    for name in ("set_board_column", "update_work_item_fields"):
+    for name in ("set_board_column", "update_work_item_fields", "get_work_item_description"):
         def record(*args, _call=getattr(client, name), **kwargs):
             threads.append(threading.current_thread())
             return _call(*args, **kwargs)
@@ -585,7 +701,8 @@ async def test_blocking_calls_run_in_a_worker_thread(engine, monkeypatch):
     assert (await work_items.move(engine, SHOP, 106, column="Active")).ok
     assert (await work_items.move(engine, SHOP, 205, category=IN_PROGRESS)).ok
 
-    assert len(threads) == 3
+    # The column move; the combined move's state lookup, state and re-read.
+    assert len(threads) == 4
     assert threading.main_thread() not in threads
 
 

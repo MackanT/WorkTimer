@@ -13,7 +13,13 @@ the API's work-item routes answer what it answers.
     column's Done half, so `board_column_done` becomes 0);
   - on the task level, whose columns are its states, the state;
   - on the combined board, `category`'s first state for the item's type in
-    its own project's process (TrackerEngine.first_state).
+    its own project's process (TrackerEngine.first_state). On a tracker
+    whose column is its own (Azure) the new state moves the card too, so an
+    item with a board column (not the task level, which has none) is read
+    once more (one call, as `update` reads it) and its board column and Done
+    half are written with the state, where they differ from the copy's.
+    Where that read fails, the state alone is written, and the message says
+    the column follows at the next sync.
 
   On a tracker whose status is its board column (Jira: no process, the
   capability `distinct_board_column` off) a move is a workflow transition,
@@ -26,8 +32,10 @@ the API's work-item routes answer what it answers.
   the state too (each column maps to one): the copy gets the state the
   tracker answered (move_to_column) with its process's category, and
   `board_column_done` 0; where the tracker tells no state, the state stays
-  till the next sync. The changed date is never written, as the incremental
-  sync starts from the latest one cached (spec D17's Q28, Q32).
+  till the next sync. A state the combined board sets moves the column, as
+  above: the copy gets the column and Done half the tracker reports. The
+  changed date is never written, as the incremental sync starts from the
+  latest one cached (spec D17's Q28, Q32).
 - **Refused:** nothing is written, and the message is the tracker's own: its
   text as it is where it names the tracker already (its row's name or its
   kind's, "Azure DevOps", "Jira"), else "<tracker> says “<its text>”" (a rule
@@ -123,6 +131,10 @@ NOT_A_COLUMN = (f"A card can't be moved to {board_data.UNASSIGNED_COLUMN}: it on
 """A move's refusal of board_data.UNASSIGNED_COLUMN (case aside), before the
 tracker is called: the Board's placeholder for the cards without a column is
 no column of the tracker's (Jira would look for a status by that name)."""
+
+FOLLOWS = " (its board column in WorkTimer's copy follows at the next sync)"
+"""What an accepted combined move's message ends with when the item could not
+be read again (Azure): the state is written, its board column is not."""
 
 # The label the clients put before the tracker's own text (Azure's
 # set_board_column: "Error: <its message>").
@@ -248,8 +260,11 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
     copy only once the tracker accepted. A move to where the item is changes
     nothing. A move to board_data.UNASSIGNED_COLUMN, the Board's column of
     the cards without one, is refused (NOT_A_COLUMN) before the tracker is
-    called, connected or not, and writes nothing. ValueError unless exactly
-    one of `column` and `category` is given."""
+    called, connected or not, and writes nothing. A combined move on a
+    tracker whose column is its own (Azure) reads an item above the task
+    level once more and writes its board column and Done half with the
+    state (FOLLOWS in the message where that read failed). ValueError unless
+    exactly one of `column` and `category` is given."""
     column = _text(column) or None
     category = _text(category) or None
     if (column is None) == (category is None):
@@ -286,7 +301,7 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
                  plan.category if plan.state_changed else _KEEP)
     log.info(f"[BOARD] #{wid} '{_text(row.get('title'))}' ({customer}): "
              f"'{plan.source}' → '{plan.target}'")
-    return MoveResult(True, moved, dict(plan.fields))
+    return MoveResult(True, moved + plan.note, dict(plan.fields))
 
 
 async def load(engine, customer, item_id) -> Detail | None:
@@ -551,6 +566,8 @@ class _Plan:
     state_changed: bool = False
     category: str | None = None
     """The new state's category, when the state changed."""
+    note: str = ""
+    """What the accepted move's message ends with (FOLLOWS, or nothing)."""
 
 
 def _send(engine, customer, row, column, category, name) -> _Plan:
@@ -579,6 +596,15 @@ def _send(engine, customer, row, column, category, name) -> _Plan:
             plan.fields = {"state": target}
             _call(plan, manager.update_work_item_fields, customer, wid,
                   {"System.State": target}, name)
+            # Azure: the new state moved the card too, where it has a board
+            # column (the task level has none, so it is not read again).
+            if plan.ok and wtype not in board_data.moves_state(engine, customer, project):
+                live = _live(engine, customer, wid, name, "moved to a new state",
+                             "its board column")
+                if live is None:
+                    plan.note = FOLLOWS
+                else:
+                    plan.fields.update(_board_fields(row, live))
         return plan
 
     if wtype in board_data.moves_state(engine, customer, project):  # the task level

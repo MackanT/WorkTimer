@@ -510,16 +510,27 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
     from src.pages.board import board_page
 
     core, engine = await _engine_over(user, THREE_PROCESSES, LEVEL_ITEMS)
-    updated = []
+    updated, reads = [], []
 
     def update_work_item_fields(customer, work_item_id, fields, markdown=False):
         updated.append((customer, work_item_id, fields))
         return True, "ok"
 
+    def get_description(customer, work_item_id):
+        """The re-read after a combined move on Azure (src/work_items.py):
+        the card in the column of the state it was given, as Azure maps
+        them."""
+        reads.append((customer, work_item_id))
+        state = next(f["System.State"] for c, i, f in reversed(updated)
+                     if (c, i) == (customer, work_item_id))
+        return True, "", "markdown", {"state": state, "board_column": state,
+                                      "board_column_done": 0}
+
     async def loaded():
         pass  # nothing in the database behind these items
 
     engine.manager.update_work_item_fields, engine.load_df = update_work_item_fields, loaded
+    engine.manager.get_description = get_description
 
     def zone_count() -> list:
         return [b.text for z in _of(user, ui.card, lambda e: "board-col" in e.classes)
@@ -544,7 +555,8 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
         count = len(updated)
         UserInteraction(user, {card}, None).trigger("dragstart")
         UserInteraction(user, {col}, None).trigger("drop")
-        assert await _until(lambda: len(updated) > count), list(user.notify.messages)
+        # The read follows the update: one per drop of a board-level type.
+        assert await _until(lambda: len(reads) > count), list(user.notify.messages)
 
     await drop("Product Backlog Item 13", "To do")
     await drop("Issue 22", "Done")
@@ -552,8 +564,12 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
     assert updated == [("Acme", 13, {"System.State": "New"}),
                        ("Beta", 22, {"System.State": "Done"}),
                        ("Acme", 3, {"System.State": "Active"})]
+    assert reads == [("Acme", 13), ("Beta", 22), ("Acme", 3)]
     moved = {"To do": ["Bug 5", "Product Backlog Item 13"], "In progress": ["User Story 3"]}
     assert _module(engine, "Working items") == moved
+    # Each copy in the column the tracker reported.
+    assert [board_data.cached_row(engine, c, i)["board_column"] for c, i in reads] == [
+        "New", "Done", "Active"]
     assert board_data.combined_items(engine, "Working items").done.count == 2
     with user.client:
         assert _board_columns(user) == moved
