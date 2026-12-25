@@ -1390,6 +1390,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/work-items/{customer_id}/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item
+         * @description The work item for the update drawer: its tracker's live values (the
+         *     cached ones, read-only, when it is not connected, with connected false),
+         *     and what its fields offer.
+         */
+        get: operations["work_item"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Work Item
+         * @description Save the keys present to the item's tracker, only those: the fields
+         *     in one call, then the column as a move. "" unassigns or empties the
+         *     description. 200 with the warning when Jira saved the fields but refused
+         *     the transition; 409 when the tracker refused (nothing saved, or the
+         *     fields saved and the column not, as its message says) or is not
+         *     connected.
+         */
+        patch: operations["update_work_item"];
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item Comments
+         * @description The item's comments, newest first, from its tracker: who wrote each,
+         *     when (in the user's zone) and its text as markdown. 409 when the tracker
+         *     is not connected or could not be read, with why.
+         */
+        get: operations["work_item_comments"];
+        put?: never;
+        /**
+         * Add Work Item Comment
+         * @description Post a comment to the item on its tracker, at once, and answer it as
+         *     the tracker then holds it. 409 with the tracker's message when it
+         *     refused, or "Not connected to <tracker>".
+         */
+        post: operations["add_work_item_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Work Item
+         * @description Move the card: to a tab's column, or on the combined board to a
+         *     category's first state for its type. The tracker first, WorkTimer's copy
+         *     only once it accepted; answers the card as it is now. 409 with the
+         *     tracker's message when it refused, or when it is not connected.
+         */
+        post: operations["move_work_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open Work Item
+         * @description Open in tracker: 303 to the item's page in its customer's tracker, a
+         *     link the page opens in a new tab. 404 when its address can't be built,
+         *     as without a connection.
+         */
+        get: operations["open_work_item"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1450,6 +1554,18 @@ export interface components {
              * @description The data is imported, but writing the zip's notes and settings failed: "The data is imported, but its notes and settings failed: <error>"; null otherwise
              */
             warning?: string | null;
+        };
+        /**
+         * AddComment
+         * @description A comment to post (POST /api/work-items/{customer_id}/{item_id}/
+         *     comments).
+         */
+        AddComment: {
+            /**
+             * Text
+             * @description The comment, at most 10,000 characters; not empty (spaces around it dropped)
+             */
+            text: string;
         };
         /**
          * AddCustomer
@@ -3154,6 +3270,23 @@ export interface components {
             version: string;
         };
         /**
+         * MoveWorkItem
+         * @description A card's move (POST /api/work-items/{customer_id}/{item_id}/move):
+         *     a column on a tab, or a category on the combined board; exactly one.
+         */
+        MoveWorkItem: {
+            /**
+             * Category
+             * @description On the combined board, the column it is dropped in by its state category: the item gets that category's first state for its type
+             */
+            category?: ("Proposed" | "InProgress" | "Completed") | null;
+            /**
+             * Column
+             * @description A tab's column to move it to: its board column, or its state on the task level
+             */
+            column?: string | null;
+        };
+        /**
          * PasteChecked
          * @description What importing the paste would do (POST /api/data/paste/check).
          *     Nothing is written.
@@ -4791,6 +4924,39 @@ export interface components {
             token_expires: string | null;
         };
         /**
+         * UpdateWorkItem
+         * @description An update of one work item (PATCH /api/work-items/{customer_id}/
+         *     {item_id}): only the keys present are sent to the tracker, in one call
+         *     (the column last, as a move). A key left out, or null, leaves its field.
+         */
+        UpdateWorkItem: {
+            /**
+             * Assignee
+             * @description Who to assign it to; "" unassigns it
+             */
+            assignee?: string | null;
+            /**
+             * Column
+             * @description The board column to move it to: one of column_options. It takes it out of a split column's Done half
+             */
+            column?: string | null;
+            /**
+             * Description
+             * @description Its description as markdown; "" empties it
+             */
+            description?: string | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest
+             */
+            priority?: number | null;
+            /**
+             * State
+             * @description The new state (Jira: a status, moved to as a workflow transition)
+             */
+            state?: string | null;
+        };
+        /**
          * UpdatedCustomer
          * @description A customer an update saved, and what its rate change re-priced.
          */
@@ -4826,6 +4992,155 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * WorkItemComment
+         * @description One comment on a work item, as its tracker holds it.
+         */
+        WorkItemComment: {
+            /**
+             * Author
+             * @description Who wrote it, as the tracker names them; null when it names nobody
+             */
+            author: string | null;
+            /**
+             * Created
+             * @description When it was written, in the user's zone; null when the tracker gives no time
+             */
+            created: string | null;
+            /**
+             * Text
+             * @description Its text as markdown (HTML converted, as NiceGUI's dialog shows it): render it without raw HTML
+             */
+            text: string;
+        };
+        /**
+         * WorkItemDetail
+         * @description One work item for the update drawer (GET /api/work-items/{customer_id}/
+         *     {item_id}): the tracker's live values where it answered, else the cached
+         *     ones, and what each field offers.
+         */
+        WorkItemDetail: {
+            /**
+             * Assignee
+             * @description Who it is assigned to, as the tracker takes it back (Azure: the uniqueName, as the contacts list holds them); null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Assignee Options
+             * @description Assigned To's choices besides Unassigned: its customer's assignees and default from the user's contacts list (else the default's), then the current assignee
+             */
+            assignee_options: string[];
+            /**
+             * Column
+             * @description Its board column (Jira: its status); null without one (the task level)
+             */
+            column: string | null;
+            /**
+             * Column Options
+             * @description The board columns it can move to, as the Board shows its tab (then its Done column), its own among them; empty on the task level, whose states are its columns, and where the status is the column (Jira)
+             */
+            column_options: string[];
+            /**
+             * Connected
+             * @description Its customer's tracker is connected. False: the values are the last sync's, the drawer is read-only, and saves and comments are refused
+             */
+            connected: boolean;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Description
+             * @description Its description as markdown; "" for none
+             */
+            description: string;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "In the Done half of <column>". An update that does not change the column keeps it there
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /**
+             * Kind
+             * @description That tracker's type ("Open in Azure DevOps / Jira / Demo"); null when the customer has none any more
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Message
+             * @description Why the values are the last sync's: "Not connected to <tracker>", or the tracker's error when reading it failed; null when they are live
+             */
+            message: string | null;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * State Options
+             * @description The states of its type in its own tracker project (Jira: its statuses), its own among them; not connected: its own alone
+             */
+            state_options: string[];
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Tracker
+             * @description The name of its customer's tracker (its row under Settings › Trackers), which the refusals name; null when the customer has none any more
+             */
+            tracker: string | null;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * WorkItemUpdated
+         * @description What an update saved, and the item as it is now.
+         */
+        WorkItemUpdated: {
+            /** @description The item as its tracker holds it now */
+            item: components["schemas"]["WorkItemDetail"];
+            /**
+             * Message
+             * @description What to show: "#<id> updated: State, Priority" (the fields by their labels), "#<id>: nothing to update", or the warning
+             */
+            message: string;
+            /**
+             * Sent
+             * @description The fields the tracker accepted, in the update's order, the column last; empty when nothing was to be sent
+             */
+            sent: ("state" | "column" | "assignee" | "priority" | "description")[];
+            /**
+             * Warning
+             * @description The tracker saved the fields but not all of it, in its words (Jira's refused transition: "Updated work item N — The workflow allows no move from …"): an orange toast; null otherwise
+             */
+            warning: string | null;
         };
     };
     responses: never;
@@ -8114,6 +8429,376 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemDetail"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWorkItem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemUpdated"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    work_item_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemComment"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_work_item_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddComment"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemComment"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    move_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveWorkItem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardCard"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    open_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The item's page in its tracker */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer or item, or "Could not build the <tracker> address for #<id>" (not connected, or the tracker gave none) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -12,10 +12,12 @@ from pydantic import (
     AfterValidator,
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     NaiveDatetime,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 from ..appearance import Accent
@@ -1992,3 +1994,160 @@ class BoardTree(BaseModel):
 
 
 BoardTreeTasks.model_rebuild()
+
+
+# ── One work item (/api/work-items/{customer_id}/{item_id}; next-ui-build-7 D8) ─
+# From src/work_items.py's answers, the plain module NiceGUI's update dialog
+# and Board moves go through too.
+
+MAX_WORK_ITEM_ID = 2**63 - 1
+"""The largest work-item id a path takes (a bigint)."""
+
+MAX_FIELD_CHARS = 255
+"""The longest state, board column or assignee an update takes."""
+
+MAX_DESCRIPTION_CHARS = 1_000_000
+"""The longest description an update takes."""
+
+MAX_COMMENT_CHARS = 10_000
+"""The longest comment a post takes."""
+
+UpdateKey = Literal["state", "column", "assignee", "priority", "description"]
+"""A field an update sends (work_items.UPDATE_KEYS)."""
+
+MoveCategory = Literal["Proposed", "InProgress", "Completed"]
+"""A combined board's column, by its state category (process.PROPOSED,
+IN_PROGRESS, COMPLETED): To do, In progress, and the Done zone."""
+
+
+class WorkItemDetail(BaseModel):
+    """One work item for the update drawer (GET /api/work-items/{customer_id}/
+    {item_id}): the tracker's live values where it answered, else the cached
+    ones, and what each field offers."""
+
+    customer_id: int = Field(description="Its customer's key")
+    customer: str = Field(description="Its customer's name")
+    project: str | None = Field(
+        description="Its tracker project; null for an item cached without one (Jira's)")
+    id: int = Field(description="Its work-item id in its customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title (Jira's: the key first, \"HELP-118 …\")")
+    parent: BoardParent | None = Field(
+        description="Its parent among its customer's cached items; null without one")
+    state: str = Field(description="Its state (Jira: its status)")
+    column: str | None = Field(
+        description="Its board column (Jira: its status); null without one (the task level)")
+    done_half: bool = Field(
+        description="It sits in its split column's Done half: \"In the Done half of "
+                    "<column>\". An update that does not change the column keeps it there")
+    assignee: str | None = Field(
+        description="Who it is assigned to, as the tracker takes it back (Azure: the "
+                    "uniqueName, as the contacts list holds them); null for nobody")
+    priority: int | None = Field(description="Its priority, 1 the highest; null without one")
+    description: str = Field(description="Its description as markdown; \"\" for none")
+    tracker: str | None = Field(
+        description="The name of its customer's tracker (its row under Settings › Trackers), "
+                    "which the refusals name; null when the customer has none any more")
+    kind: TrackerType | None = Field(
+        description="That tracker's type (\"Open in Azure DevOps / Jira / Demo\"); null when "
+                    "the customer has none any more")
+    connected: bool = Field(
+        description="Its customer's tracker is connected. False: the values are the last "
+                    "sync's, the drawer is read-only, and saves and comments are refused")
+    message: str | None = Field(
+        description="Why the values are the last sync's: \"Not connected to <tracker>\", or "
+                    "the tracker's error when reading it failed; null when they are live")
+    state_options: list[str] = Field(
+        description="The states of its type in its own tracker project (Jira: its statuses), "
+                    "its own among them; not connected: its own alone")
+    column_options: list[str] = Field(
+        description="The board columns it can move to, as the Board shows its tab (then its "
+                    "Done column), its own among them; empty on the task level, whose states "
+                    "are its columns, and where the status is the column (Jira)")
+    assignee_options: list[str] = Field(
+        description="Assigned To's choices besides Unassigned: its customer's assignees and "
+                    "default from the user's contacts list (else the default's), then the "
+                    "current assignee")
+
+
+class UpdateWorkItem(BaseModel):
+    """An update of one work item (PATCH /api/work-items/{customer_id}/
+    {item_id}): only the keys present are sent to the tracker, in one call
+    (the column last, as a move). A key left out, or null, leaves its field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="The new state (Jira: a status, moved to as a workflow transition)")
+    column: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="The board column to move it to: one of column_options. It takes it "
+                    "out of a split column's Done half")
+    assignee: str | None = Field(
+        None, max_length=MAX_FIELD_CHARS,
+        description="Who to assign it to; \"\" unassigns it")
+    priority: int | None = Field(None, ge=1, le=4, description="Its priority, 1 the highest")
+    description: str | None = Field(
+        None, max_length=MAX_DESCRIPTION_CHARS,
+        description="Its description as markdown; \"\" empties it")
+
+
+class WorkItemUpdated(BaseModel):
+    """What an update saved, and the item as it is now."""
+
+    sent: list[UpdateKey] = Field(
+        description="The fields the tracker accepted, in the update's order, the column "
+                    "last; empty when nothing was to be sent")
+    warning: str | None = Field(
+        description="The tracker saved the fields but not all of it, in its words (Jira's "
+                    "refused transition: \"Updated work item N — The workflow allows no move "
+                    "from …\"): an orange toast; null otherwise")
+    message: str = Field(
+        description="What to show: \"#<id> updated: State, Priority\" (the fields by their "
+                    "labels), \"#<id>: nothing to update\", or the warning")
+    item: WorkItemDetail = Field(description="The item as its tracker holds it now")
+
+
+class MoveWorkItem(BaseModel):
+    """A card's move (POST /api/work-items/{customer_id}/{item_id}/move):
+    a column on a tab, or a category on the combined board; exactly one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="A tab's column to move it to: its board column, or its state on the "
+                    "task level")
+    category: MoveCategory | None = Field(
+        None, description="On the combined board, the column it is dropped in by its state "
+                          "category: the item gets that category's first state for its type")
+
+    @model_validator(mode="after")
+    def _one_target(self):
+        if (self.column is None) == (self.category is None):
+            raise ValueError("Give a column or a category, not both")
+        return self
+
+
+class WorkItemComment(BaseModel):
+    """One comment on a work item, as its tracker holds it."""
+
+    author: str | None = Field(
+        description="Who wrote it, as the tracker names them; null when it names nobody")
+    created: AwareDatetime | None = Field(
+        description="When it was written, in the user's zone; null when the tracker gives no "
+                    "time")
+    text: str = Field(
+        description="Its text as markdown (HTML converted, as NiceGUI's dialog shows it): "
+                    "render it without raw HTML")
+
+
+class AddComment(BaseModel):
+    """A comment to post (POST /api/work-items/{customer_id}/{item_id}/
+    comments)."""
+
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                           max_length=MAX_COMMENT_CHARS)] = Field(
+        description="The comment, at most 10,000 characters; not empty (spaces around it "
+                    "dropped)")

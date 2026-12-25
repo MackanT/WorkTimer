@@ -93,6 +93,23 @@
         "title": "AccountImported",
         "type": "object"
       },
+      "AddComment": {
+        "description": "A comment to post (POST /api/work-items/{customer_id}/{item_id}/\ncomments).",
+        "properties": {
+          "text": {
+            "description": "The comment, at most 10,000 characters; not empty (spaces around it dropped)",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "AddComment",
+        "type": "object"
+      },
       "AddCustomer": {
         "description": "Add a customer (POST /api/customers): a new one is in SEK.",
         "properties": {
@@ -2891,6 +2908,45 @@
         "title": "Me",
         "type": "object"
       },
+      "MoveWorkItem": {
+        "additionalProperties": false,
+        "description": "A card's move (POST /api/work-items/{customer_id}/{item_id}/move):\na column on a tab, or a category on the combined board; exactly one.",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Proposed",
+                  "InProgress",
+                  "Completed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On the combined board, the column it is dropped in by its state category: the item gets that category's first state for its type",
+            "title": "Category"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A tab's column to move it to: its board column, or its state on the task level",
+            "title": "Column"
+          }
+        },
+        "title": "MoveWorkItem",
+        "type": "object"
+      },
       "PasteChecked": {
         "description": "What importing the paste would do (POST /api/data/paste/check).\nNothing is written.",
         "properties": {
@@ -5675,6 +5731,82 @@
         "title": "UpdateTracker",
         "type": "object"
       },
+      "UpdateWorkItem": {
+        "additionalProperties": false,
+        "description": "An update of one work item (PATCH /api/work-items/{customer_id}/\n{item_id}): only the keys present are sent to the tracker, in one call\n(the column last, as a move). A key left out, or null, leaves its field.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who to assign it to; \"\" unassigns it",
+            "title": "Assignee"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The board column to move it to: one of column_options. It takes it out of a split column's Done half",
+            "title": "Column"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its description as markdown; \"\" empties it",
+            "title": "Description"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its priority, 1 the highest",
+            "title": "Priority"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new state (Jira: a status, moved to as a workflow transition)",
+            "title": "State"
+          }
+        },
+        "title": "UpdateWorkItem",
+        "type": "object"
+      },
       "UpdatedCustomer": {
         "description": "A customer an update saved, and what its rate change re-priced.",
         "properties": {
@@ -5744,6 +5876,295 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WorkItemComment": {
+        "description": "One comment on a work item, as its tracker holds it.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who wrote it, as the tracker names them; null when it names nobody",
+            "title": "Author"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it was written, in the user's zone; null when the tracker gives no time",
+            "title": "Created"
+          },
+          "text": {
+            "description": "Its text as markdown (HTML converted, as NiceGUI's dialog shows it): render it without raw HTML",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "created",
+          "text"
+        ],
+        "title": "WorkItemComment",
+        "type": "object"
+      },
+      "WorkItemDetail": {
+        "description": "One work item for the update drawer (GET /api/work-items/{customer_id}/\n{item_id}): the tracker's live values where it answered, else the cached\nones, and what each field offers.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is assigned to, as the tracker takes it back (Azure: the uniqueName, as the contacts list holds them); null for nobody",
+            "title": "Assignee"
+          },
+          "assignee_options": {
+            "description": "Assigned To's choices besides Unassigned: its customer's assignees and default from the user's contacts list (else the default's), then the current assignee",
+            "items": {
+              "type": "string"
+            },
+            "title": "Assignee Options",
+            "type": "array"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its board column (Jira: its status); null without one (the task level)",
+            "title": "Column"
+          },
+          "column_options": {
+            "description": "The board columns it can move to, as the Board shows its tab (then its Done column), its own among them; empty on the task level, whose states are its columns, and where the status is the column (Jira)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Column Options",
+            "type": "array"
+          },
+          "connected": {
+            "description": "Its customer's tracker is connected. False: the values are the last sync's, the drawer is read-only, and saves and comments are refused",
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "customer": {
+            "description": "Its customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "Its customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "description": {
+            "description": "Its description as markdown; \"\" for none",
+            "title": "Description",
+            "type": "string"
+          },
+          "done_half": {
+            "description": "It sits in its split column's Done half: \"In the Done half of <column>\". An update that does not change the column keeps it there",
+            "title": "Done Half",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Its work-item id in its customer's tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "devops",
+                  "jira",
+                  "demo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That tracker's type (\"Open in Azure DevOps / Jira / Demo\"); null when the customer has none any more",
+            "title": "Kind"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the values are the last sync's: \"Not connected to <tracker>\", or the tracker's error when reading it failed; null when they are live",
+            "title": "Message"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardParent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its parent among its customer's cached items; null without one"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its priority, 1 the highest; null without one",
+            "title": "Priority"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its tracker project; null for an item cached without one (Jira's)",
+            "title": "Project"
+          },
+          "state": {
+            "description": "Its state (Jira: its status)",
+            "title": "State",
+            "type": "string"
+          },
+          "state_options": {
+            "description": "The states of its type in its own tracker project (Jira: its statuses), its own among them; not connected: its own alone",
+            "items": {
+              "type": "string"
+            },
+            "title": "State Options",
+            "type": "array"
+          },
+          "title": {
+            "description": "Its title (Jira's: the key first, \"HELP-118 …\")",
+            "title": "Title",
+            "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of its customer's tracker (its row under Settings › Trackers), which the refusals name; null when the customer has none any more",
+            "title": "Tracker"
+          },
+          "type": {
+            "description": "Its work-item type",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "project",
+          "id",
+          "type",
+          "title",
+          "parent",
+          "state",
+          "column",
+          "done_half",
+          "assignee",
+          "priority",
+          "description",
+          "tracker",
+          "kind",
+          "connected",
+          "message",
+          "state_options",
+          "column_options",
+          "assignee_options"
+        ],
+        "title": "WorkItemDetail",
+        "type": "object"
+      },
+      "WorkItemUpdated": {
+        "description": "What an update saved, and the item as it is now.",
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/WorkItemDetail",
+            "description": "The item as its tracker holds it now"
+          },
+          "message": {
+            "description": "What to show: \"#<id> updated: State, Priority\" (the fields by their labels), \"#<id>: nothing to update\", or the warning",
+            "title": "Message",
+            "type": "string"
+          },
+          "sent": {
+            "description": "The fields the tracker accepted, in the update's order, the column last; empty when nothing was to be sent",
+            "items": {
+              "enum": [
+                "state",
+                "column",
+                "assignee",
+                "priority",
+                "description"
+              ],
+              "type": "string"
+            },
+            "title": "Sent",
+            "type": "array"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker saved the fields but not all of it, in its words (Jira's refused transition: \"Updated work item N — The workflow allows no move from …\"): an orange toast; null otherwise",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "sent",
+          "warning",
+          "message",
+          "item"
+        ],
+        "title": "WorkItemUpdated",
         "type": "object"
       }
     }
@@ -10042,6 +10463,548 @@
         "summary": "Update",
         "tags": [
           "shell"
+        ]
+      }
+    },
+    "/api/work-items/{customer_id}/{item_id}": {
+      "get": {
+        "description": "The work item for the update drawer: its tracker's live values (the\ncached ones, read-only, when it is not connected, with connected false),\nand what its fields offer.",
+        "operationId": "work_item",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Work Item",
+        "tags": [
+          "work items"
+        ]
+      },
+      "patch": {
+        "description": "Save the keys present to the item's tracker, only those: the fields\nin one call, then the column as a move. \"\" unassigns or empties the\ndescription. 200 with the warning when Jira saved the fields but refused\nthe transition; 409 when the tracker refused (nothing saved, or the\nfields saved and the column not, as its message says) or is not\nconnected.",
+        "operationId": "update_work_item",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemUpdated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "description": "A value that can't be sent: {\"detail\": \"…\"}, or FastAPI's list for a body that fails validation"
+          }
+        },
+        "summary": "Update Work Item",
+        "tags": [
+          "work items"
+        ]
+      }
+    },
+    "/api/work-items/{customer_id}/{item_id}/comments": {
+      "get": {
+        "description": "The item's comments, newest first, from its tracker: who wrote each,\nwhen (in the user's zone) and its text as markdown. 409 when the tracker\nis not connected or could not be read, with why.",
+        "operationId": "work_item_comments",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkItemComment"
+                  },
+                  "title": "Response Work Item Comments",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Work Item Comments",
+        "tags": [
+          "work items"
+        ]
+      },
+      "post": {
+        "description": "Post a comment to the item on its tracker, at once, and answer it as\nthe tracker then holds it. 409 with the tracker's message when it\nrefused, or \"Not connected to <tracker>\".",
+        "operationId": "add_work_item_comment",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemComment"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "description": "A value that can't be sent: {\"detail\": \"…\"}, or FastAPI's list for a body that fails validation"
+          }
+        },
+        "summary": "Add Work Item Comment",
+        "tags": [
+          "work items"
+        ]
+      }
+    },
+    "/api/work-items/{customer_id}/{item_id}/move": {
+      "post": {
+        "description": "Move the card: to a tab's column, or on the combined board to a\ncategory's first state for its type. The tracker first, WorkTimer's copy\nonly once it accepted; answers the card as it is now. 409 with the\ntracker's message when it refused, or when it is not connected.",
+        "operationId": "move_work_item",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveWorkItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardCard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "description": "A value that can't be sent: {\"detail\": \"…\"}, or FastAPI's list for a body that fails validation"
+          }
+        },
+        "summary": "Move Work Item",
+        "tags": [
+          "work items"
+        ]
+      }
+    },
+    "/api/work-items/{customer_id}/{item_id}/open": {
+      "get": {
+        "description": "Open in tracker: 303 to the item's page in its customer's tracker, a\nlink the page opens in a new tab. 404 when its address can't be built,\nas without a connection.",
+        "operationId": "open_work_item",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "The item's page in its tracker"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer or item, or \"Could not build the <tracker> address for #<id>\" (not connected, or the tracker gave none)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), or the tracker refused or failed, in its words"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Open Work Item",
+        "tags": [
+          "work items"
         ]
       }
     }

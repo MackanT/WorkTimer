@@ -65,6 +65,27 @@ the API's work-item routes answer what it answers.
     is not cached here: the data layer keeps the sync's search text of it,
     which the next sync brings.
   - Not connected: "Not connected to <tracker>", and nothing is sent.
+- **What an update form offers** (`options`, the API's detail; spec D8):
+  - the states of the item's type in its own project (Jira: its statuses),
+    the current one among them; not connected, the current one alone (the
+    form is read-only then);
+  - the board columns its type's cards move between, as the Board shows its
+    tab (board_data.tab_items: its columns in board order, then its Done
+    column), the current one among them; none on the task level, whose
+    states are its columns, and none where the status is the column (Jira);
+  - the assignees (`assignee_options`): the customer's from the user's
+    contacts list, devops_contacts.yml, read from disk on every call (never a
+    tab's copy, which only that tab's reload refreshes) as NiceGUI's forms
+    read it (the customer's own list, else the default's; the customer's
+    default assignee), then the current assignee.
+- **Comments** (`comments`, `add_comment`): the thread as the tracker holds
+  it, newest first, each with its author, its time (aware; UTC where the
+  tracker gives no offset) and its text as markdown, converted as the update
+  dialog converts it (HTML, Azure's, through convert_html_to_markdown, which
+  drops scripts and styles; other text as it is). Posting one answers the
+  comment as the tracker then holds it: its newest. A refusal answers the
+  tracker's message, as a move's does, and with no connection "Not connected
+  to <tracker>", nothing sent.
 - Blocking calls (the tracker, a state lookup, the data layer) run in worker
   threads; the engine's frame is replaced, not changed in place, so a reader
   in another thread sees the old frame or the new one.
@@ -74,10 +95,13 @@ import asyncio
 import html
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 import pandas as pd
+import yaml
 
-from . import board_data
+from . import board_data, clock
+from .config import ConfigDevOpsContacts
 from .markdown_utils import convert_html_to_markdown
 from .trackers.process import COMBINED_COLUMNS, COMPLETED, guess_category
 from .work_tree import no_process
@@ -319,6 +343,173 @@ async def update(engine, customer, item_id, changes) -> UpdateResult:
         fields.update(moved.fields)
     return UpdateResult(True, (warning or f"#{wid} updated: {_labels(sent)}") + note,
                         sent, warning, fields)
+
+
+# ── what an update form offers ──────────────────────────────────────────────
+
+CONTACTS_FILE = "devops_contacts.yml"
+"""The user's contacts list (ConfigLoader.USER_FILES): each customer's
+contacts, assignees and default assignee, and the default's."""
+
+
+@dataclass(frozen=True)
+class Options:
+    """The choices of an item's update form (`options`)."""
+
+    states: tuple
+    """Its type's states, the current one among them."""
+    columns: tuple
+    """The board columns it can move to, the current one among them; () where
+    it has none to choose (the task level, Jira)."""
+    assignees: tuple
+    """The assignees: the contacts list's, then the current one."""
+
+
+def assignee_options(loader, customer, current=None) -> tuple:
+    """The assignees an update form offers for the customer: its own list in
+    the user's contacts list (devops_contacts.yml), else the default's, then
+    its default assignee, then `current` (who it is assigned to now), each
+    once. Read from disk on every call, so a save in Settings shows at once,
+    whichever tab made it; a missing or unreadable file offers `current`
+    alone."""
+    contacts = _contacts(loader)
+    entry = contacts["customers"].get(customer)
+    listed = entry["assignees"] if entry is not None else contacts["default"]["assignees"]
+    default = entry["default_assignee"] if entry is not None else None
+    return tuple(_unique([*listed, default, current]))
+
+
+def options(engine, loader, detail: Detail) -> Options:
+    """What the update form of `detail` (load's) offers: its type's states,
+    its board columns and the assignees. May make one blocking call (Jira's
+    statuses, on a cache miss): run it in a worker thread."""
+    customer, project, wtype = detail.customer, detail.project, detail.type
+    if detail.connected and engine is not None and engine.connected(customer):
+        states = engine.state_options(customer, project, wtype)
+    else:  # read-only: the copy's state alone
+        states = []
+    return Options(
+        states=tuple(_unique([*states, detail.state])),
+        columns=board_columns(engine, customer, project, wtype, detail.column),
+        assignees=assignee_options(loader, customer, detail.assignee))
+
+
+def board_columns(engine, customer, project, wtype, current=None) -> tuple:
+    """The board columns `wtype`'s cards move between in the customer's
+    tracker `project`: its tab's columns as the Board shows them (in board
+    order, then its Done column), then `current` where they lack it. () on
+    the task level, whose states are its columns, and on a tracker whose
+    status is its column (Jira, connected or not)."""
+    if engine is None or wtype in board_data.moves_state(engine, customer, project):
+        return ()
+    if _status_is_column(engine, customer):
+        return ()
+    names = []
+    key = _tab_key(engine, customer, project)
+    try:
+        board = board_data.tab_items(engine, key, wtype) if key is not None else None
+    except LookupError:  # the tab went meanwhile (a sync replaced the items)
+        board = None
+    if board is not None:
+        names = [c.name for c in board.columns if c.name != board_data.UNASSIGNED_COLUMN]
+        names.append(board.done.column)
+    return tuple(_unique([*names, current]))
+
+
+# ── comments ────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Comment:
+    """One comment on a work item, as its tracker holds it."""
+
+    author: str | None
+    """Who wrote it, as the tracker names them; None when it names nobody."""
+    created: datetime | None
+    """When, aware (UTC where the tracker gives no offset); None when the
+    tracker gives no time it can be read as."""
+    text: str
+    """Markdown: HTML (Azure's) converted as the update dialog converts it."""
+
+
+@dataclass(frozen=True)
+class Thread:
+    """A work item's comments (`comments`)."""
+
+    ok: bool
+    comments: tuple = ()
+    """Comment, newest first."""
+    message: str | None = None
+    """Why there are none to show: "Not connected to <tracker>", or the
+    tracker's error, naming it."""
+    connected: bool = True
+
+
+@dataclass(frozen=True)
+class Posted:
+    """What posting a comment did (`add_comment`)."""
+
+    ok: bool
+    message: str
+    """Posted: "Comment added". Refused: the tracker's message, naming the
+    tracker, or "Not connected to <tracker>"."""
+    comment: Comment | None = None
+    """The comment posted, as the tracker then holds it (its newest one); the
+    text as sent, from now, by nobody named, when it can't be read back."""
+    connected: bool = True
+    """False when it was refused because the tracker is not connected."""
+
+
+COMMENT_ADDED = "Comment added"
+
+
+async def comments(engine, customer, item_id) -> Thread | None:
+    """The comments on the customer's item `item_id`, newest first, from its
+    tracker. None when the customer's cache does not hold the item. Not
+    connected, or the tracker's call failed: not ok, with the reason."""
+    row = board_data.cached_row(engine, customer, item_id)
+    if row is None:
+        return None
+    name = tracker_label(engine, customer)
+    if not engine.connected(customer):
+        return Thread(False, message=f"Not connected to {name}", connected=False)
+    thread = await asyncio.to_thread(_thread, engine, customer, int(row["id"]), name)
+    if not thread.ok:
+        _log(engine).warning(f"[BOARD] Could not read the comments on #{int(row['id'])} "
+                             f"({customer}): {thread.message}")
+    return thread
+
+
+async def add_comment(engine, customer, item_id, text) -> Posted:
+    """Post the comment `text` (spaces around it dropped) to the customer's
+    item `item_id`, on its tracker, and answer it as the tracker then holds
+    it. ValueError for an empty one."""
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("A comment can't be empty")
+    name = tracker_label(engine, customer)
+    if engine is None or not engine.connected(customer):
+        return Posted(False, f"Not connected to {name}", connected=False)
+    row = board_data.cached_row(engine, customer, item_id)
+    if row is None:
+        return Posted(False, f"#{item_id} is not among {customer}'s items from {name}")
+    wid, log = int(row["id"]), _log(engine)
+    try:
+        ok, answer = await asyncio.to_thread(engine.manager.save_comment, customer, text, wid)
+    except Exception as exc:
+        ok, answer, ours = False, f"Could not reach {name}: {exc}", True
+    else:
+        ours = False
+    if not ok:
+        message = _refusal(engine, customer, name, answer, ours, "the comment")
+        log.warning(f"[BOARD] Couldn't comment on #{wid} ({customer}): {message}")
+        return Posted(False, message)
+    log.info(f"[BOARD] Commented on #{wid} ({customer}) in {name}")
+    thread = await asyncio.to_thread(_thread, engine, customer, wid, name)
+    if thread.ok and thread.comments:
+        return Posted(True, COMMENT_ADDED, thread.comments[0])
+    return Posted(True, COMMENT_ADDED, Comment(None, clock.now_utc().replace(microsecond=0),
+                                                _comment_text(text)))
 
 
 # ── internals ───────────────────────────────────────────────────────────────
@@ -685,6 +876,93 @@ def _markdown(raw) -> str:
         raw = _text(raw)
     text = convert_html_to_markdown(raw) if "<" in raw and ">" in raw else html.unescape(raw)
     return text.replace("\r\n", "\n")
+
+
+# ── the options' and the comments' internals ────────────────────────────────
+
+
+def _contacts(loader) -> dict:
+    """The user's contacts list as NiceGUI's forms read it (the loader's
+    ConfigDevOpsContacts, dumped), straight from their file; empty when it
+    is missing, not YAML or not a valid list."""
+    try:
+        raw = yaml.safe_load(loader.user_path(CONTACTS_FILE).read_text(encoding="utf-8"))
+        return ConfigDevOpsContacts(**(raw if isinstance(raw, dict) else {})).model_dump()
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, TypeError, ValueError):
+        return ConfigDevOpsContacts().model_dump()
+
+
+def _status_is_column(engine, customer) -> bool:
+    """The customer's tracker has no board column of its own: its status is
+    the column (Jira, the Demo's Helpdesk), connected or not."""
+    if no_process(engine, customer):
+        return True
+    return engine.connected(customer) and not engine.capabilities(customer).distinct_board_column
+
+
+def _tab_key(engine, customer, project) -> str | None:
+    """The key of the Board tab the customer's items in `project` show on: the
+    customer's, or that project's where it has several (an item cached
+    without one: the main project's, listed first)."""
+    tabs = [(key, p) for key, c, p in engine.boards() if c == customer]
+    for key, tab_project in tabs:
+        if tab_project is None or tab_project == project:
+            return key
+    return tabs[0][0] if tabs and not project else None
+
+
+def _thread(engine, customer, wid, name) -> Thread:
+    """The comments on the customer's item `wid`, from its tracker's one call.
+    Runs in a worker thread."""
+    try:
+        ok, data = engine.manager.get_comments(customer, wid)
+    except Exception as exc:
+        return Thread(False, message=f"Could not reach {name}: {exc}")
+    if not ok:
+        return Thread(False, message=_refusal(engine, customer, name, data, False, "the read"))
+    found = [_comment(c) for c in (data or ()) if isinstance(c, dict)]
+    dated = sorted((c for c in found if c.created is not None), key=lambda c: c.created,
+                   reverse=True)  # stable: same times keep the tracker's order
+    return Thread(True, tuple(dated + [c for c in found if c.created is None]))
+
+
+def _comment(raw: dict) -> Comment:
+    """One comment as a tracker gives it ({author, date, text})."""
+    return Comment(_text(raw.get("author")) or None, _moment(raw.get("date")),
+                   _comment_text(raw.get("text")))
+
+
+def _comment_text(raw) -> str:
+    """A comment's text as markdown, as the update dialog has always shown
+    it: HTML (Azure's) converted, other text as it is."""
+    text = raw if isinstance(raw, str) else _text(raw)
+    if "<" in text:
+        text = convert_html_to_markdown(text)
+    return text.replace("\r\n", "\n").strip()
+
+
+def _moment(value) -> datetime | None:
+    """A tracker's time (ISO 8601: Azure's, Jira's "+0100", the Demo's "Z"),
+    aware: UTC where it gives no offset. None for none or one that is no
+    time."""
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(_text(value))
+        except ValueError:
+            return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+
+
+def _unique(values) -> list:
+    """Each value once, in order, as text; empty ones left out."""
+    result = []
+    for value in values:
+        text = _text(value)
+        if text and text not in result:
+            result.append(text)
+    return result
 
 
 def _labels(keys) -> str:

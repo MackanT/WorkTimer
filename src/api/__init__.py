@@ -40,7 +40,7 @@ def api_router() -> APIRouter:
     from . import (routes_board, routes_bonus, routes_customers, routes_data, routes_entries,
                    routes_exports, routes_help, routes_log, routes_me, routes_order,
                    routes_projects, routes_reports, routes_settings, routes_shell, routes_time,
-                   routes_timers, routes_tracker)
+                   routes_timers, routes_tracker, routes_work_items)
     from .models import ApiError
 
     router = APIRouter(
@@ -65,6 +65,7 @@ def api_router() -> APIRouter:
     router.include_router(routes_help.router)
     router.include_router(routes_data.router)
     router.include_router(routes_board.router)
+    router.include_router(routes_work_items.router)
     return router
 
 
