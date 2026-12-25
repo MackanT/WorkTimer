@@ -496,6 +496,38 @@ describe("the form host and the token warning, on a page that is not the Time Tr
     expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
   });
 
+  it("keeps a notification readable while a form is open: the drawer hides only the page", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+    const drawer = await openTrackers(user);
+    // In jsdom Tabster takes the drawer in as the open modal only once the focus
+    // moves inside it (a browser does at once: src/test/overlays.ts). Then it
+    // hides the page from screen readers, within 250 ms.
+    act(() => within(drawer).getAllByRole("button", { hidden: true })[0].focus());
+    await waitFor(() => expect(screen.queryByRole("main")).toBeNull());
+
+    act(() => notify("Comment added", "success"));
+    await screen.findByRole("listitem", { name: "Comment added" });
+    // Tabster's next pass hides a plain element added beside it: once it has, the pass has run.
+    const beside = document.body.appendChild(document.createElement("div"));
+    try {
+      await waitFor(() => expect(beside).toHaveAttribute("aria-hidden", "true"));
+
+      const toast = screen.getByRole("listitem", { name: "Comment added" });
+      // The toast's top-level element is not hidden, and the Toaster's live regions are in it.
+      let top: HTMLElement = toast;
+      while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
+      expect(top.parentElement).toBe(document.body);
+      expect(top).not.toHaveAttribute("aria-hidden");
+      const live = Array.from(top.querySelectorAll("[aria-live]"));
+      expect(live.length).toBeGreaterThan(0);
+      for (const region of live) expect(region.closest('[aria-hidden="true"]')).toBeNull();
+      expect(screen.queryByRole("main")).toBeNull();
+    } finally {
+      beside.remove();
+    }
+  });
+
   it("closes the open form when the tab is signed out, and shows no warning then", async () => {
     const user = userEvent.setup();
     renderTestRoute();

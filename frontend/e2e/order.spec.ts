@@ -236,6 +236,15 @@ test("a row drags within its card, with the keyboard and the mouse", async ({ pa
   await grip.focus();
   await page.keyboard.press("Space");
   await expect(grip).toHaveAttribute("aria-pressed", "true");
+  // The first ↓ only once the drag takes keys. @dnd-kit's KeyboardSensor adds
+  // its keydown listener in a setTimeout after Space (KeyboardSensor.attach()
+  // in node_modules/@dnd-kit/core), and Chrome can run a key before a timer that
+  // waits, so under load a ↓ pressed at once was lost. The row over its own
+  // place shows the rows measured; a timer set in the page now runs after the
+  // sensor's (timers of one delay run in the order they were set), so then the
+  // sensor listens, and the ↓ is pressed once.
+  await expect(said).toHaveText(`${granvik[0]} is at position 1 of 3.`);
+  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve)));
   await page.keyboard.press("ArrowDown");
   await expect(said).toHaveText(`${granvik[0]} is at position 2 of 3.`);
   await page.keyboard.press("Space");

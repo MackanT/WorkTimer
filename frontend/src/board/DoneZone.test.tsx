@@ -1,4 +1,4 @@
-import { FluentProvider } from "@fluentui/react-components";
+import { FluentProvider, Toaster } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -95,10 +95,16 @@ function renderZone(more: Partial<DoneZoneProps> = {}, me: Me = ME) {
         new Response(JSON.stringify(me), { headers: { "content-type": "application/json" } }),
     ),
   );
+  // The shell's Toaster, as on every page of the app. Fluent's focus manager
+  // (Tabster) lives while one of its users is on the page, and the Toaster is
+  // one. Without it the popup's dialog was its only user: closing the dialog
+  // disposed it, and the aria-hidden it had put on the rest of the page (once
+  // the dialog had been open for 250 ms, as on a busy test worker) stayed.
   render(
     <QueryClientProvider client={client}>
       <FluentProvider theme={theme}>
         <DoneZone {...props} />
+        <Toaster />
       </FluentProvider>
     </QueryClientProvider>,
   );
@@ -107,6 +113,16 @@ function renderZone(more: Partial<DoneZoneProps> = {}, me: Me = ME) {
 
 function zone() {
   return screen.getByRole("region", { name: "Done" });
+}
+
+/**
+ * The Done zone once the page is back for a screen reader after the popup
+ * closed. Why it waits: while a Fluent dialog is open, Tabster marks the rest
+ * of the page aria-hidden, and gives it back only after the dialog has gone
+ * (its next update, up to 250 ms later). A role query at once found no zone.
+ */
+function zoneAgain() {
+  return screen.findByRole("region", { name: "Done" });
 }
 
 describe("the Done zone", () => {
@@ -164,7 +180,7 @@ describe("Recently completed", () => {
     );
     await waitFor(() => expect(anyOverlay()).toBeNull());
 
-    await user.click(within(zone()).getByRole("button"));
+    await user.click(within(await zoneAgain()).getByRole("button"));
     await findOverlay(RECENTLY_COMPLETED);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(anyOverlay()).toBeNull());

@@ -131,6 +131,24 @@ function pickedUp(page: Page, id: number, column: string) {
   );
 }
 
+/**
+ * Waits until a keyboard drag of `id`, picked up in `column`, takes its next
+ * key: the card is over its own column, and the keyboard sensor listens.
+ *
+ * Why it waits: @dnd-kit's KeyboardSensor adds its keydown listener in a
+ * `setTimeout` after Space picked the card up (KeyboardSensor.attach() in
+ * node_modules/@dnd-kit/core), and its ← / → find the next column only once the
+ * columns are measured, which the "is over" announcement shows. Chrome can run a
+ * key before a timer that waits, so under load the first ← was lost and the
+ * drag never moved. A timer set in the page now runs after the sensor's
+ * (timers of one delay run in the order they were set), so once it has run the
+ * sensor listens, and each key is pressed once: never twice into a move.
+ */
+async function keyboardDragListens(page: Page, id: number, column: string) {
+  await expect(announced(page, `#${id} is over the ${column} column.`)).toBeAttached();
+  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve)));
+}
+
 /** The card's ⋮ menu's Move to… `name`. */
 async function moveTo(page: Page, item: Locator, id: number, name: string) {
   await item.getByRole("button", { name: `More for #${id}` }).click();
@@ -230,6 +248,8 @@ test("the Helpdesk's In Review story to To Do with the keyboard: refused, naming
   await review.focus();
   await page.keyboard.press("Space");
   await expect(pickedUp(page, 102, "In Review")).toBeAttached();
+  // The first ← only once the sensor listens (keyboardDragListens says why).
+  await keyboardDragListens(page, 102, "In Review");
   await page.keyboard.press("ArrowLeft");
   await expect(announced(page, "#102 is over the In Progress column.")).toBeAttached();
   await page.keyboard.press("ArrowLeft");
