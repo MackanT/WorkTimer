@@ -354,6 +354,9 @@ class AzureDevOpsClient:
         self._repos_cache: dict = {}
         # Each covered project's process (levels, boards, states), at connect().
         self._processes: dict = {}
+        # (project, board) → its split columns' names, recorded with the
+        # columns (get_board_columns_via_team_autodetect).
+        self._split_columns: dict = {}
 
     def connect(self):
         # Create a connection to the Azure DevOps organization
@@ -1139,11 +1142,21 @@ class AzureDevOpsClient:
                     continue
                 board_detail = work_client.get_board(team_context, stories_board.id)
                 columns = [c.name for c in board_detail.columns]
+                self._split_columns[project, board_type] = {
+                    c.name for c in board_detail.columns if getattr(c, "is_split", False)}
                 return (True, columns)
 
             return (False, f"No board '{board_type}' found in any team")
         except Exception as e:
             self.log.error(f"Fallback board column fetch failed: {e}")
             return (False, f"Error: {e}")
+
+    def split_columns(self, board_type: str, project: str = None) -> set:
+        """The split columns (Azure's isSplit: a Doing and a Done half) of
+        the board `board_type` in `project`, one of this customer's (default:
+        the main one), as the last read of its columns found them — none
+        before its columns are read. No network call."""
+        known = getattr(self, "_split_columns", {})
+        return set(known.get((self._target_project(project), board_type), ()))
 
     # TrackerManager should not itself implement update logic; calls go to AzureDevOpsClient

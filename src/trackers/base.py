@@ -170,6 +170,12 @@ class TrackerProvider(ABC):
         to read: the class-level type_hierarchy() etc. then apply."""
         return None
 
+    def split_columns(self, board_type, project=None) -> set[str]:
+        """The columns of the board `board_type` (in `project`, where a
+        customer has several) that are split into a Doing and a Done half,
+        an item's `board_column_done` telling which. Default: none (Jira)."""
+        return set()
+
     def state_options(self) -> list:
         """State names for this tracker's work items, offered by the State
         dropdowns. Instance-level (may need a live call, e.g. Jira statuses);
