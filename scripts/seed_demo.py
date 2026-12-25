@@ -4,15 +4,16 @@ end-to-end tests (spec next-ui-build-1 B9; decision 6: made-up data only).
     uv run scripts/seed_demo.py [--database-url URL] [--data-dir DIR] [--fresh]
 
 What it writes, through the data layer (src/pg_database.py) as user 1, the
-single-user install's user, dated around today on that user's calendar: seven
+single-user install's user, dated around today on that user's calendar: eight
 customers (Acme Analytics in EUR; Demo Webshop on the Demo tracker, with both
-of its projects, Data Platform as its more tracker projects; Norrby Media and
-Kvarnby Tryck disabled), each with a colour but Tallbacka Bygg, 2-4 projects
-each (Acme Analytics' Training and Granvik Logistik's Fleet pilot disabled),
-their hourly rates (Granvik Logistik in three periods, Solberga Energi in
-two), a bonus that went up two months ago, and about three months of time
-entries on weekdays, some with a comment and the Demo customer's with work
-items. Besides those, whatever the day: three entries this week on
+of its projects, Data Platform as its more tracker projects; Demo Helpdesk on
+the Demo tracker's Helpdesk; Norrby Media and Kvarnby Tryck disabled), each
+with a colour but Tallbacka Bygg, 2-4 projects each but Demo Helpdesk's one
+(Acme Analytics' Training and Granvik Logistik's Fleet pilot disabled), their
+hourly rates (Granvik Logistik in three periods, Solberga Energi in two), a
+bonus that went up two months ago, and about three months of time entries on
+weekdays, but none for Demo Helpdesk, some with a comment and Demo Webshop's
+with work items. Besides those, whatever the day: three entries this week on
 WEEK_PROJECT, and one on it that crosses midnight (spec next-ui-build-2 C12:
 what its forms show). No timer runs. A few notes go into user 1's notes folder
 under --data-dir.
@@ -30,6 +31,15 @@ the site is a host under ".invalid" (RFC 2606). The Demo tracker gets no
 expiry. The second
 disabled customer (Kvarnby Tryck) and the disabled project on a second enabled
 customer (Granvik Logistik's Fleet pilot) are the ones named above.
+
+Added for build 7 (spec next-ui-build-7 D1: the Board's cases): Demo Helpdesk,
+a made-up customer on the Demo tracker with `tracker_project` Helpdesk, which
+makes its connection the Jira-like Demo (src/trackers/demo.py,
+DemoJiraProvider). Its item ids repeat Demo Webshop's, and the combined Board
+has two customers. It has one project, Support portal, linked to its story
+106, and no time entries; its colour is the next free one: Violet, the first
+of the customer form's colours (frontend/src/forms/CustomerForm.tsx) that no
+other customer here has.
 
 --database-url names the database as the server's admin role, as
 DATABASE_URL_ADMIN does (default: the dev stack's wt_e2e). The database is
@@ -71,7 +81,7 @@ from src import clock  # noqa: E402
 from src.migrator import MigrationError, ensure_database, migrate  # noqa: E402
 from src.pg_connection import LOCAL_USER, PgConfig, Pools  # noqa: E402
 from src.pg_database import PgDatabase  # noqa: E402
-from src.trackers.demo import DATA_PLATFORM, WEBSHOP  # noqa: E402
+from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP  # noqa: E402
 from src.user_paths import user_dir  # noqa: E402
 
 E2E_DATABASE = "wt_e2e"
@@ -122,7 +132,10 @@ class DemoCustomer:
     """(project, its default work item or None)."""
     share: int
     """How much of the logged time goes to it, relative to the others."""
-    on_demo_tracker: bool = False
+    tracker_project: str | None = None
+    """Its main project on the Demo tracker. None: on no tracker."""
+    extra_tracker_projects: tuple[str, ...] = ()
+    """The Demo tracker's other projects it links."""
     color: str | None = None
     """Its colour, #rrggbb: its card's dot. None: no dot."""
     disabled_projects: tuple[str, ...] = ()
@@ -143,7 +156,13 @@ CUSTOMERS = (
     # story 103 in Webshop, issue 202 in Data Platform.
     DemoCustomer("Demo Webshop", "SEK", ((182, 1100),),
                  (("Checkout", 103), ("Sales reports", 202), ("Misc", None)), 4,
-                 on_demo_tracker=True, color="#a3e635"),
+                 tracker_project=WEBSHOP, extra_tracker_projects=(DATA_PLATFORM,),
+                 color="#a3e635"),
+    # The Jira-like Demo: its project's default item is the Helpdesk's story
+    # 106 (Demo Webshop has a 106 of its own); share 0, so no time entries.
+    # Violet: the next free colour.
+    DemoCustomer("Demo Helpdesk", "SEK", ((182, 1000),), (("Support portal", 106),), 0,
+                 tracker_project=HELPDESK, color="#a78bfa"),
     DemoCustomer("Solberga Energi", "SEK", ((182, 900), (75, 980)),
                  (("Meter data", None), ("Dashboards", None), ("Meetings", None),
                   ("Admin", None)), 3, color="#22c55e"),
@@ -314,15 +333,15 @@ def _customers(db: PgDatabase, today: date) -> dict:
     _trackers(db, today)
     for customer in CUSTOMERS:
         (first_back, first_rate), *raises = customer.rates
-        tracker = {"tracker_name": DEMO_TRACKER, "tracker_project": WEBSHOP} \
-            if customer.on_demo_tracker else {}
+        tracker = {"tracker_name": DEMO_TRACKER, "tracker_project": customer.tracker_project} \
+            if customer.tracker_project else {}
         db.insert_customer(customer.name, _day(today, first_back), first_rate,
                            currency=customer.currency, color=customer.color, **tracker)
         for days_back, rate in raises:  # a wage change from that day on
             db.insert_customer(customer.name, _day(today, days_back), rate)
-        if customer.on_demo_tracker:  # both of the Demo tracker's projects
+        if customer.extra_tracker_projects:  # the Demo tracker's other projects
             db.update_customer(customer.name, customer.name,
-                               extra_tracker_projects=[DATA_PLATFORM])
+                               extra_tracker_projects=list(customer.extra_tracker_projects))
         for project, work_item in customer.projects:
             db.insert_project(customer.name, project, git_id=work_item)
         for project in customer.disabled_projects:

@@ -1,10 +1,12 @@
 """scripts/seed_demo.py (spec next-ui-build-1 B9): made-up data for local work
 and the end-to-end tests, written through the data layer as user 1 into an
 empty database, which it creates and migrates; what build 2's forms need of
-it (spec next-ui-build-2 C12) and what build 3's add (spec next-ui-build-3
+it (spec next-ui-build-2 C12), what build 3's add (spec next-ui-build-3
 C12: two trackers on no customer with expiring tokens, a second disabled
-customer, a disabled project on a second enabled customer); and its refusal
-of any database that has time entries, users who signed in or customers.
+customer, a disabled project on a second enabled customer) and build 7's
+(spec next-ui-build-7 D1: Demo Helpdesk on the Jira-like Demo); and its
+refusal of any database that has time entries, users who signed in or
+customers.
 
 On throwaway databases of the dev Postgres, as the admin role the script
 takes; what it wrote is read back as the app reads it (PgDatabase on
@@ -84,11 +86,12 @@ def test_the_seed_fills_an_empty_database(seeded, pg_db):
         "Acme Analytics": "EUR"}
     projects = layer.get_data_input_list()
     per_customer = projects.groupby("customer_name")["project_id"].count()
-    assert per_customer.between(2, 4).all() and len(per_customer) == 7
-    assert len(projects) == result.projects == 20
-    assert result.customers == 7
+    assert len(per_customer) == 8 and per_customer["Demo Helpdesk"] == 1
+    assert per_customer.drop("Demo Helpdesk").between(2, 4).all()
+    assert len(projects) == result.projects == 21
+    assert result.customers == 8
     # A wage history (three raises) and a bonus that went up.
-    assert _count(pg_db, "customer_wages") == 10
+    assert _count(pg_db, "customer_wages") == 11
     assert _count(pg_db, "bonuses") == 2
 
 
@@ -110,6 +113,11 @@ def test_about_three_months_of_entries_and_no_timer_running(seeded, pg_db):
     assert users == [1]
 
 
+def _connections(layer) -> dict[str, dict]:
+    """The tracker connections the app makes, by customer."""
+    return {c["customer_name"]: c for c in layer.get_tracker_connections().to_dict("records")}
+
+
 def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp_path):
     """Data Platform is its more tracker projects: the Demo tracker has no
     third project."""
@@ -121,13 +129,47 @@ def test_the_demo_customer_is_on_the_demo_tracker_with_both_projects(seeded, tmp
     assert tracker["token_expires"] is None  # never warned about
     # Placeholders the app needs to list the connection; the token readable
     # with the data folder's key, as the app decrypts it.
-    [connection] = layer.get_tracker_connections().to_dict("records")
-    assert connection["customer_name"] == "Demo Webshop"
+    connection = _connections(layer)["Demo Webshop"]
     assert (connection["tracker_project"], list(connection["extra_tracker_projects"])) == (
         "Webshop", ["Data Platform"])
     assert connection["org_url"]
     assert decrypt_pat(connection["pat_token"], str(tmp_path / "data" / "postgres"),
                        layer.log_engine) == seed_demo.DEMO_TOKEN
+
+
+# ── What build 7 adds (spec next-ui-build-7 D1) ─────────────────────────────
+
+
+def test_demo_helpdesk_is_on_the_demo_trackers_helpdesk(seeded, monkeypatch, null_logger):
+    """Its tracker_project makes its connection the Jira-like Demo, with no
+    more tracker projects."""
+    from src.trackers.demo import DemoJiraProvider
+    from src.trackers.registry import create_provider_for_row
+
+    _, layer = seeded
+
+    connections = _connections(layer)
+    assert sorted(connections) == ["Demo Helpdesk", "Demo Webshop"]
+    helpdesk = connections["Demo Helpdesk"]
+    assert (helpdesk["tracker_project"], list(helpdesk["extra_tracker_projects"] or [])) == (
+        "Helpdesk", [])
+    monkeypatch.setenv("WORKTIMER_DEMO", "1")
+    assert type(create_provider_for_row(helpdesk, null_logger)) is DemoJiraProvider
+
+
+def test_demo_helpdesk_has_one_project_linked_to_a_helpdesk_item_and_no_entries(
+        seeded, pg_db):
+    _, layer = seeded
+
+    projects = layer.get_data_input_list()
+    [project] = projects[projects.customer_name == "Demo Helpdesk"].to_dict("records")
+    assert project["project_name"] == "Support portal"
+    assert _rows(pg_db, """
+        select p.bk_work_item, count(te.key_time_entry) from projects p
+        join customers c on c.key_customer = p.fk_customer
+        left join time_entries te on te.fk_project = p.key_project
+        where c.customer_name = 'Demo Helpdesk' group by p.bk_work_item""") == [(106, 0)]
+    assert "Demo Helpdesk" in [c.customer_name for c in layer.get_time_tracker_customers()]
 
 
 # ── What build 2's forms show (spec next-ui-build-2 C12) ────────────────────
@@ -166,9 +208,13 @@ def test_every_customer_but_one_has_a_colour(seeded, pg_db):
     _, layer = seeded
 
     colours = dict(_rows(pg_db, "select customer_name, color from customers"))
-    assert len(colours) == 7
+    assert len(colours) == 8
     assert [name for name, colour in colours.items() if colour is None] == ["Tallbacka Bygg"]
     assert all(re.fullmatch(r"#[0-9a-f]{6}", c) for c in colours.values() if c is not None)
+    # Each its own: Demo Helpdesk has the next free one, Violet.
+    given = [c for c in colours.values() if c is not None]
+    assert len(set(given)) == len(given) == 7
+    assert colours["Demo Helpdesk"] == "#a78bfa"
     # The one without is on the Time Tracker, so a card without a dot shows.
     shown = {c.customer_name: c.color for c in layer.get_time_tracker_customers()}
     assert shown["Tallbacka Bygg"] is None
@@ -281,8 +327,9 @@ def test_two_trackers_on_no_customer_with_placeholder_tokens(seeded, pg_db):
         select t.tracker_name, count(c.key_customer) from trackers t
         left join customers c on c.fk_tracker = t.key_tracker
         group by t.tracker_name order by t.tracker_name""") == [
-        ("Company DevOps", 0), ("Company Jira", 0), ("Demo tracker", 1)]
-    assert list(layer.get_tracker_connections()["customer_name"]) == ["Demo Webshop"]
+        ("Company DevOps", 0), ("Company Jira", 0), ("Demo tracker", 2)]
+    assert sorted(layer.get_tracker_connections()["customer_name"]) == [
+        "Demo Helpdesk", "Demo Webshop"]
 
 
 def test_the_spare_trackers_addresses_are_ones_no_one_can_register(seeded):

@@ -174,7 +174,7 @@ test.describe("at a phone's width", () => {
 
     // One column: every card as wide as the others, each below the one before.
     const cards = page.getByRole("region");
-    await expect(cards).toHaveCount(5);
+    await expect(cards).toHaveCount(6); // the seed's enabled customers, Demo Helpdesk included
     const boxes = await Promise.all((await cards.all()).map((card) => card.boundingBox()));
     for (const [i, box] of boxes.entries()) {
       expect(box?.x).toBe(boxes[0]?.x);

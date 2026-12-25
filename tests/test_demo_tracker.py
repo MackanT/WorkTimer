@@ -8,7 +8,7 @@ import pytest
 
 from src.trackers import process as proc
 from src.trackers.base import WORK_ITEM_COLUMNS
-from src.trackers.demo import DATA_PLATFORM, WEBSHOP, DemoProvider
+from src.trackers.demo import DATA_PLATFORM, DONE_HALF, WEBSHOP, DemoProvider
 from src.trackers.registry import available_providers, create_provider_for_row, get_provider_class
 from src.tracker_manager import TrackerManager
 
@@ -68,7 +68,9 @@ def test_about_thirty_made_up_items_over_two_projects(provider):
     assert set(df["project"]) == {WEBSHOP, DATA_PLATFORM}
     assert set(df["customer_name"]) == {"Demo Customer"}
     assert df["title"].str.len().gt(0).all() and df["changed_date"].str.len().gt(0).all()
-    assert (df["board_column_done"] == 0).all()
+    # Two stories sit in Active's Done half (spec next-ui-build-7 D1; test_demo_helpdesk.py).
+    assert sorted(df.loc[df["board_column_done"] == 1, "id"]) == sorted(DONE_HALF)
+    assert set(df["board_column_done"]) == {0, 1}
 
 
 def test_every_parent_is_on_the_level_above_in_the_same_project(provider):
