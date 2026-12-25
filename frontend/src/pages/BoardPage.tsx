@@ -1,16 +1,24 @@
 /**
  * The Board at /next/board and its Hierarchy at /next/board/hierarchy (spec
- * next-ui-build-7 D9; decision 56's Q5; the mockup's title row, Main.dc.html
- * 90–118): one page, whose view follows the address. The rail's one Board
- * entry opens it.
+ * next-ui-build-7 D9; decision 56's Q5, Q11, Q12, Q18, Q19; the mockup,
+ * Main.dc.html 90–153): one page, whose view follows the address. The rail's
+ * one Board entry opens it.
  *
- * - The title row: the board icon, "Board", and the Board / Hierarchy toggle
- *   (a group named "View"), which goes to the other view's address and marks
- *   the one shown (aria-pressed). Ticket 13 adds the sync line, the tabs and
- *   the filters.
- * - The view: the columns (Columns.tsx) or the tree (HierarchyView.tsx), both
- *   with the filters and `onOpen` (types.ts). Until ticket 13 the filters
- *   are START_FILTERS, and until ticket 17 `onOpen` opens nothing.
+ * - The title row: the board icon, "Board", the Board / Hierarchy toggle (a
+ *   group named "View", each button with the mockup's icon), which goes to
+ *   the other view's address and marks the one shown (aria-pressed), and at
+ *   its end the sync line with Sync now (BoardToolbar.tsx's SyncLine).
+ * - Under it, once the tabs are known (useBoard.ts): the toolbar, or instead
+ *   "Connecting to your trackers…", the first sync's "Syncing…", or that
+ *   there is no board.
+ * - The view: the columns (Columns.tsx) or the tree (HierarchyView.tsx),
+ *   always there, both with the filters (types.ts; their tab is null while
+ *   there is none to show) and `onOpen`, which opens nothing until ticket 17.
+ *
+ * The view shown is remembered per user (prefs.ts): /next/board, arrived at
+ * from elsewhere (the rail, a link, a reload), goes on to the Hierarchy when
+ * that was the view last shown. Moving between the views in the page, Back
+ * included, stays where the address says.
  *
  * The routes are App.tsx's: /next/board and /next/board/hierarchy, both this
  * page, so moving between them keeps its state; anything else under
@@ -19,14 +27,24 @@
 import {
   createFocusOutlineStyle,
   makeStyles,
+  MessageBar,
+  MessageBarBody,
   mergeClasses,
+  Spinner,
   tokens,
 } from "@fluentui/react-components";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { useMatch, useNavigate } from "react-router";
+import { api, errorMessage } from "../api/client";
+import { SignedOutError } from "../api/session";
+import { BoardNotice, BoardToolbar, SyncLine, type BoardNoticeKind } from "../board/BoardToolbar";
 import { Columns } from "../board/Columns";
 import { HierarchyView } from "../board/HierarchyView";
-import { START_FILTERS, type BoardView, type BoardViewProps } from "../board/types";
-import { Icon } from "../shell/icons";
+import { readPrefs, rememberPref } from "../board/prefs";
+import type { BoardView, BoardViewProps } from "../board/types";
+import { useBoard, type Board } from "../board/useBoard";
+import { Icon, type IconName } from "../shell/icons";
 import { slate } from "../theme";
 
 /** The page's title. */
@@ -38,21 +56,21 @@ const VIEW_PATHS: Readonly<Record<BoardView, string>> = {
   hierarchy: "/board/hierarchy",
 };
 
-/** The toggle's buttons, in the mockup's order. */
-const VIEWS: readonly { view: BoardView; label: string }[] = [
-  { view: "board", label: "Board" },
-  { view: "hierarchy", label: "Hierarchy" },
+/** The toggle's buttons, in the mockup's order, with its icons. */
+const VIEWS: readonly { view: BoardView; label: string; icon: IconName }[] = [
+  { view: "board", label: "Board", icon: "board" },
+  { view: "hierarchy", label: "Hierarchy", icon: "tree" },
 ];
 
 const useStyles = makeStyles({
   page: {
     display: "flex",
     flexDirection: "column",
-    gap: tokens.spacingVerticalL,
+    gap: "14px",
     minWidth: 0,
   },
-  // The mockup's title row: the icon, the heading and the toggle, wrapping
-  // on a narrow window.
+  // The mockup's title row: the icon, the heading, the toggle and, at its
+  // end, the sync line, wrapping on a narrow window.
   title: {
     display: "flex",
     alignItems: "center",
@@ -66,6 +84,7 @@ const useStyles = makeStyles({
     fontWeight: tokens.fontWeightSemibold,
   },
   icon: { color: tokens.colorBrandForeground1 },
+  spacer: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
   // The toggle: two buttons in one outlined box, the view shown light on
   // dark text (the mockup's).
   views: {
@@ -76,6 +95,9 @@ const useStyles = makeStyles({
   },
   view: {
     height: "30px",
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
     padding: "0 12px",
     border: "none",
     backgroundColor: "transparent",
@@ -97,6 +119,7 @@ const useStyles = makeStyles({
     cursor: "default",
     ":hover": { backgroundColor: slate[100], color: slate[900] },
   },
+  loading: { justifyContent: "flex-start" },
 });
 
 /** Opens nothing yet: ticket 17 opens the item's update drawer. */
@@ -105,7 +128,9 @@ function openNothing() {}
 export function BoardPage() {
   const styles = useStyles();
   const view: BoardView = useMatch(VIEW_PATHS.hierarchy) ? "hierarchy" : "board";
-  const props: BoardViewProps = { filters: START_FILTERS, onOpen: openNothing };
+  useRememberedView(view);
+  const board = useBoard(view);
+  const props: BoardViewProps = { filters: board.filters, onOpen: openNothing };
 
   return (
     <div className={styles.page}>
@@ -113,9 +138,79 @@ export function BoardPage() {
         <Icon name="board" size={24} className={styles.icon} />
         <h1 className={styles.heading}>{TITLE}</h1>
         <ViewToggle shown={view} />
+        <div className={styles.spacer} />
+        <SyncLine status={board.status} sync={board.sync} />
       </div>
+      <Toolbar view={view} board={board} />
       {view === "board" ? <Columns {...props} /> : <HierarchyView {...props} />}
     </div>
+  );
+}
+
+/**
+ * Remembers the view shown, per user; on arriving at /next/board, goes on to
+ * the Hierarchy when that was the view last shown. Only on arriving: once the
+ * page is open the address decides, so the toggle and Back stay where they go.
+ */
+function useRememberedView(view: BoardView) {
+  const navigate = useNavigate();
+  const me = useQuery({
+    queryKey: ["me"],
+    queryFn: ({ signal }) => api.get("/api/me", { signal }),
+  });
+  const userKey = me.data?.user_key;
+  const arriving = useRef(true);
+  useEffect(() => {
+    if (userKey === undefined) return;
+    if (arriving.current) {
+      arriving.current = false;
+      if (view === "board" && readPrefs(userKey).view === "hierarchy") {
+        navigate(VIEW_PATHS.hierarchy, { replace: true });
+        return;
+      }
+    }
+    rememberPref(userKey, "view", view);
+  }, [userKey, view, navigate]);
+}
+
+/** The toolbar once there is a board, or why there is none yet. */
+function Toolbar({ view, board }: { view: BoardView; board: Board }) {
+  const styles = useStyles();
+  const { tabs, tab } = board;
+  const data = tabs.data;
+  if (data === undefined && tabs.error instanceof SignedOutError) return null; // its banner says so
+  if (data === undefined && tabs.isError) return <LoadError error={tabs.error} />;
+  if (data === undefined || board.loading) {
+    return <Spinner size="tiny" label="Loading…" className={styles.loading} />;
+  }
+  const notice: BoardNoticeKind | null =
+    data.state === "connecting" ? "connecting" : data.syncing ? "syncing" : null;
+  if (notice !== null) return <BoardNotice kind={notice} />;
+  if (tab === null) return <BoardNotice kind="none" />;
+  return (
+    <BoardToolbar
+      view={view}
+      tabs={data.tabs}
+      levels={data.combined_levels}
+      tab={tab}
+      filters={board.filters}
+      search={board.search}
+      inclDone={board.inclDone}
+      onTab={board.chooseTab}
+      onType={board.chooseType}
+      onLevel={board.chooseLevel}
+      onSearch={board.setSearch}
+      onInclDone={board.setInclDone}
+      onCombined={board.setCombined}
+    />
+  );
+}
+
+function LoadError({ error }: { error: unknown }) {
+  return (
+    <MessageBar intent="error">
+      <MessageBarBody>{errorMessage(error)}</MessageBarBody>
+    </MessageBar>
   );
 }
 
@@ -125,7 +220,7 @@ function ViewToggle({ shown }: { shown: BoardView }) {
   const navigate = useNavigate();
   return (
     <div role="group" aria-label="View" className={styles.views}>
-      {VIEWS.map(({ view, label }) => {
+      {VIEWS.map(({ view, label, icon }) => {
         const pressed = view === shown;
         return (
           <button
@@ -137,6 +232,7 @@ function ViewToggle({ shown }: { shown: BoardView }) {
               if (!pressed) navigate(VIEW_PATHS[view]);
             }}
           >
+            <Icon name={icon} size={16} />
             {label}
           </button>
         );
