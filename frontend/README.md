@@ -78,14 +78,21 @@ filters the toolbar (`BoardToolbar.tsx`) sets and both views read (`types.ts`), 
 Sync now. The search and Incl. done run on the server, so the views send them (`GET
 /api/board/items`, `GET /api/board/tree`). The tab, Combined, the level, Incl. done and the view
 are remembered per browser and user, under `localStorage` `worktimer.board.<name>.<user_key>`
-(`prefs.ts`); a remembered tab that is gone falls back to the first.
+(`prefs.ts`); a remembered tab that is gone falls back to the first. `labels.ts` holds the
+priorities' names and dots and the trackers' names, which the cards and the update drawer share
+(a component file exports no objects, and the drawer, loaded with the entry, does not bring the
+cards along).
 
 - **The sync check:** the page asks `GET /api/tracker/sync` (Settings › Trackers' query key)
   every 30 s, and every 5 s while a sync runs or the trackers connect or could not connect. It
   loads the board again when `last_sync`, `last_full_sync` or the state changed, whichever app
   synced, and when the browser tab is shown again. Until the trackers are ready it says
   "Connecting to your trackers…", the first sync's "Syncing…", that there is no board, or "Could
-  not connect to your trackers. …" with Try again.
+  not connect to your trackers. …" with Try again (`useTryAgain`): `POST /api/tracker/connect`
+  ends the server's 60 s pause after the start that did not connect and starts the trackers at
+  once, and its answer, the status (`connecting`), becomes the sync check's, with the checks in
+  flight cancelled; from there the page follows it to the board, or to the message again.
+  Settings › Trackers' Try again does the same.
 - **The query keys** are `boardKeys.ts`'s: the board's data (tabs, items, trees) under
   `BOARD_KEY`, which a sync, a move or an Update loads again (`invalidateBoard`), and an item's
   detail and comments under `WORK_ITEM_KEY`, outside it, so a refetch never reloads a drawer being
@@ -93,7 +100,16 @@ are remembered per browser and user, under `localStorage` `worktimer.board.<name
 - **A move** (`useMove.ts`: drag and drop with @dnd-kit, a long-press on touch, the keyboard, or
   the ⋮ menu's Move to…) shows at once and is sent to `POST
   /api/work-items/{customer_id}/{item_id}/move`; a refusal puts the card back with the tracker's
-  message.
+  message. The answer is a `MovedCard`, the card as WorkTimer's copy has it, whose `note`, when
+  the tracker moved it but the copy did not take the whole move (not written, or the state
+  without its board column), is a warning toast in place of the moved one. The Unassigned column
+  (`UNASSIGNED_COLUMN` in `useMove.ts`, board_data's), which holds the cards without a column,
+  takes no drops and is not in Move to…; its cards still move out of it.
+- **The Done zone's** Recently completed (`DoneZone.tsx`) ends each row with when its item
+  changed, the card's `changed` (WorkTimer's copy's changed date, in the user's zone): "Today,
+  16:20", "Yesterday, 16:20", else the day, "21 Dec 2026"; nothing when it is null. The day
+  and time are read from the text, never as a `Date` in the browser's zone, and today is the day
+  in the user's zone (`/api/me`).
 - A card's title, a child, a Done-popup row and a tree row open the item's update drawer
   (`forms/WorkItemForm.tsx`, under The forms). Items are named by customer + id everywhere: ids
   repeat across customers.
@@ -230,7 +246,13 @@ from the Board, with `WorkItemComments`).
   a body that scrolls and a footer with the form's buttons. A question the form asks takes the
   footer's place, under a line in the accent, so nothing stacks; closing with changes asks
   "Discard your changes?" there (the update drawer, in its own words: "Discard unsaved
-  changes?").
+  changes?"). Notifications stay readable while it is open: a modal's focus manager, Tabster,
+  marks every other child of the body `aria-hidden`, so the shell's Toaster renders into a
+  body-level element of its own marked `data-tabster-never-hide` (Fluent's never-hidden
+  attribute), above the drawers (z-index), and its toasts and live region are read out. A
+  component test that opens a Fluent dialog or drawer renders a `<Toaster />` beside it, as the
+  shell does (`DoneZone.test.tsx`): Tabster lives while one of its users is on the page, and with
+  the dialog as the only one, closing it left the rest of the page `aria-hidden`.
 - **The host**, `FormHost.tsx`, holds the one open form and the item it is for. The shell holds it
   around every page, so any page, and the shell's token warning, opens forms there. A page reaches
   it through `FormOpener`, a render prop, `<FormOpener>{(openForm) => …}</FormOpener>` (the lint
@@ -260,13 +282,17 @@ from the Board, with `WorkItemComments`).
   none is chosen), else last month, all ticked. It writes nothing, so it has no request id; a
   refusal or failure shows the API's message in the drawer, and nothing downloads.
 - **The update drawer**, `WorkItemForm.tsx`: a work item from `GET
-  /api/work-items/{customer_id}/{item_id}`, loaded anew at each opening and never while it is
-  open; its fields by tracker (Azure's State, Board column, Assigned To with Unassigned and
-  Priority; Jira's Status in place of State and Board column; the task level's State); the
-  description's Write and Preview (`shell/Markdown.tsx`); and the comments
+  /api/work-items/{customer_id}/{item_id}`, loaded anew at each opening, and while it is open only
+  after Update was refused (409); its fields by tracker (Azure's State, Board column, Assigned To
+  with Unassigned and Priority; Jira's Status in place of State and Board column; the task level's
+  State); the description's Write and Preview (`shell/Markdown.tsx`); and the comments
   (`WorkItemComments.tsx`), posted at once with Send, apart from Update. Update PATCHes only the
   fields changed, `""` for Unassigned or an emptied description. A comment typed but not sent
-  counts as an unsaved change, and an Update leaves the drawer open with it. With the tracker not
+  counts as an unsaved change, and an Update leaves the drawer open with it. A refusal may come
+  after some fields saved ("Saved Priority, but #107 was not moved to Active: …"), so the drawer
+  keeps the message and loads the item and the board again, Update disabled meanwhile: what saved
+  then matches the detail and no longer counts as changed, the refused field still does ("Update
+  sends only: Board column."), and the next Update sends only that. With the tracker not
   connected it opens read-only.
 - **Enable again:** Add customer lists the disabled customers under the form, and Add project
   the customer's disabled projects, each with Enable; the customer menu has "Enable a project
@@ -340,10 +366,10 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `order.spec.ts` | Edit order: a card and a project moved and saved past a reload, Sort by use (60 days), Cancel, dragging with the keyboard and the mouse, the arrows at phone width with nothing to drag |
 | `board.spec.ts` | The rail's Board opening `/next/board` in place, the Board / Hierarchy toggle changing the address and back, NiceGUI's *Board (new)* loading it, at phone width the menu's Board and the title row inside the screen |
 | `board-toolbar.spec.ts` | The three tabs with their customers' dots and each tab's own type chips; Combined with the level chips, hiding the tabs; a search with Incl. done beside it only then; Sync now reading "Syncing…" until it ends, then notified and the board loaded again; a reload keeping the tab and Combined; at phone width the tabs scrolling sideways inside the screen |
-| `board-columns.spec.ts` | Webshop's User Stories with Active split and its two Done-half stories marked "✓ Done", a card's parent, assignee, children and Open in Demo; the Helpdesk's statuses as its columns; the combined board's #101 under each customer; the Done zone's Recently completed, newest first; at phone width one column at a time, chosen by its chip |
+| `board-columns.spec.ts` | Webshop's User Stories with Active split and its two Done-half stories marked "✓ Done", a card's parent, assignee, children and Open in Demo; the Helpdesk's statuses as its columns; the combined board's #101 under each customer; the Done zone's Recently completed, newest first, each row ending with when its item changed; at phone width one column at a time, chosen by its chip |
 | `board-moves.spec.ts` | A Webshop card dragged to another column and moved back with Move to…; the refused User Story (#107) staying, with the tracker's message; the Helpdesk's In Review story to To Do with the keyboard, refused with the statuses it allows; a drop on the Done zone; at phone width a long-press drag onto a column's chip and Move to… back |
 | `board-hierarchy.spec.ts` | Webshop's tree: rows under their parents in their columns' colours with the legend, an Epic closing and opening; N of M done; a story's tasks folding and unfolding; Focus on a Feature, and a tab change starting Focus anew; Closed adding the done and removed items; Helpdesk's tree with its Sub-tasks as rows; at phone width the tree inside the screen |
-| `board-update.spec.ts` | The update drawer: a Done-half story keeping its Done half when only its priority changes; an assignee cleared with Unassigned; a description emptied, previewed and written again; Esc with changes asking before Discard; Open in Demo's link to demo.invalid; the Helpdesk's Jira fields; a tree row opening its item; at phone width the drawer on the whole screen |
+| `board-update.spec.ts` | The update drawer: a Done-half story keeping its Done half when only its priority changes; an assignee cleared with Unassigned; a description emptied, previewed and written again; the refused story (#107), whose priority saves while its column is refused, leaving only Board column to send; Esc with changes asking before Discard; Open in Demo's link to demo.invalid; the Helpdesk's Jira fields; a tree row opening its item; at phone width the drawer on the whole screen |
 | `board-comments.spec.ts` | The drawer's comments: one posted at once, drawn as Markdown with its author and time, listed again when the drawer opens anew; a comment typed alone ("Comment not sent yet", Update disabled, Cancel asking); an Update with a comment typed saving the field and keeping the drawer open with it; at phone width the section inside the screen, and a typed comment asking before the drawer closes |
 | `reports.spec.ts` | Reports from the rail, in place, on this month, in a chunk of its own; the customers chosen kept past a reload; ‹ › stepping the period, to the current one and no further; Custom's two dates, never past today; the breakdown sorted by its headers; CSV downloading the table as sorted, under the report's name; a 390 px phone: the tiles two by two, nothing wider than the screen |
 | `reports-charts.spec.ts` | ECharts loaded with Reports, never with the Time Tracker; Hours over time and Cumulative vs target for this month (a column per day with time) and a custom 100 days (a column per week), a column's tooltip with each customer's hours; the three bar charts in the customers' colours, a click on a customer's bar showing only that customer; at phone width the charts inside the screen, the bar charts one under the other |
@@ -366,6 +392,12 @@ whose Done half no move gives back; `board-update.spec.ts` puts each saved item 
 other spec reads, and changes Data Platform's #205's priority, put back in a `finally`. No spec
 shows "Could not connect to your trackers": the Demo tracker always connects (`BoardPage.test.tsx`
 covers it).
+
+A keyboard drag (`board-moves.spec.ts`' `keyboardDragListens`, `order.spec.ts`'s row drag) presses
+its first arrow only once the drag takes keys: @dnd-kit's KeyboardSensor adds its keydown
+listener in a `setTimeout` after Space, so under load an arrow pressed at once was lost. The spec
+waits for the announcement of the item over its own place, then for one timer of its own, which
+runs after the sensor's; each key is pressed once, never twice into a move.
 
 The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:
 eight customers, two disabled (Norrby Media and Kvarnby Tryck), and a disabled project on two

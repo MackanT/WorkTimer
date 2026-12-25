@@ -94,9 +94,13 @@ export default defineConfig({
             // with the Reports page alone; /next/time never asks for them.
             { name: "zrender", test: /[\\/]node_modules[\\/]zrender[\\/]/ },
             { name: "echarts", test: /[\\/]node_modules[\\/]echarts[\\/]/ },
-            // react-markdown and remark-gfm, with what they use, only Settings ›
-            // Help imports (spec next-ui-build-5 D10, D14): in vendor, which the
-            // entry loads, every page would fetch them; here they load with Help.
+            // react-markdown and remark-gfm, with what they use, only
+            // shell/Markdown.tsx imports (spec next-ui-build-5 D10, D14;
+            // next-ui-build-7 D13). Settings › Help draws its docs with it, and
+            // the Board's update drawer its Preview and its comments, loading
+            // it lazily. In vendor, which the entry loads, every page would
+            // fetch them; here they load with Help, or with the drawer's first
+            // Preview or comment.
             { name: "markdown", test: MARKDOWN_PACKAGES },
             { name: "fluent", test: /[\\/]node_modules[\\/]@fluentui[\\/]/ },
             { name: "vendor", test: /[\\/]node_modules[\\/]/ },

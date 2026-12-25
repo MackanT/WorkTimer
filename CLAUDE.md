@@ -71,7 +71,8 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   own slot between 02:00 and 04:00. At most `SYNC_SLOTS` syncs (`TRACKER_SYNC_CONCURRENCY`,
   default 2) run at once across all users. A start that times out or fails pauses that user's
   starts for 60 s (`tracker_paused`), the API's and their tabs' alike, besides each tab's own 60 s
-  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause.
+  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause,
+  as the new app's Try again does (`POST /api/tracker/connect`, below).
 - **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
   `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
   Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, appearance.yml, …)
@@ -223,7 +224,16 @@ with a bare `datetime.now()` fails there.
   connected to <tracker>"; a tracker's refusal is a 409 with its message. NiceGUI's Board says
   "Could not connect to your trackers…" within that pause, and also while its tab's last start
   ended NO_CUSTOMERS (`AppCore.tracker_start_found_no_customers`, src/core/app.py), after which
-  that tab does not retry by itself.
+  that tab does not retry by itself. Try again, on the new Board and in Settings › Trackers, is
+  `POST /api/tracker/connect` (src/api/routes_tracker.py): in `not_connected` it ends the pause
+  and starts the trackers at once (`core.app.restart_tracker_engine_in_background`), answering
+  the status then (`connecting`); in any other state it does what `GET /api/tracker/sync` does,
+  so a ready engine is never restarted. A card (`BoardCard`) carries `changed`, its cached
+  `changed_date` as ISO text in the user's zone (null without one), which "Recently completed"
+  ends its rows with. The move answers a `MovedCard`: the card, plus a `note` (the move's
+  message) when the tracker moved it but the copy did not take the whole move
+  (`MoveResult.copy_follows`). A move is told by `MoveResult.moved`, never by its message's
+  words.
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale

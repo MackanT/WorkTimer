@@ -68,10 +68,16 @@ _SEARCH_FIELDS = (
 def _adf_text(node, limit: int = 2000) -> str:
     """ADF (Atlassian Document Format) → markdown-ish text — the read-side
     counterpart of _text_to_adf, so a Jira description survives a WorkTimer
-    edit round trip (headings, lists, quotes, code, bold/italic/links,
-    attachment images). Feeds the search cache, the description editor and
-    comment display. Still lossy for constructs outside that set (tables,
-    panels, file-type media) — those flatten to their text."""
+    edit round trip: paragraphs, headings, bullet and numbered lists, task
+    lists (`- [ ]` / `- [x]`), quotes, code blocks, rules, tables (markdown
+    table lines, a `| --- |` line under a first row of tableHeader cells,
+    each cell's text on one line), bold/italic/inline code/links and external
+    images (the attachment URLs). Feeds the search cache, the description
+    editor and comment display. Lossy only outside that set: panels,
+    mentions, emoji and other nodes flatten to their text, a nested list
+    keeps its indent here but flattens when written back, and file-type
+    media (images uploaded in Jira itself, which carry no URL) are left
+    out."""
 
     def _inline(n) -> str:
         t = n.get("type")
@@ -322,11 +328,15 @@ def _md_paragraph(lines: list) -> dict:
 
 def _text_to_adf(text) -> dict:
     """Markdown → ADF (Jira Cloud's only write format). Covers what the
-    app's editor toolbar produces — headings, bullet/numbered lists, quotes,
-    fenced code blocks, rules, bold/italic/inline code/links — plus
-    standalone image lines, which become EXTERNAL media (e.g. the
-    authenticated issue-attachment URLs upload_attachment returns). Unknown
-    constructs survive as literal text; nothing is dropped."""
+    app's editor toolbar produces — paragraphs with line breaks, headings,
+    bullet/numbered lists (a nested one flattens to one level), task lists
+    (`- [ ]` / `- [x]` lines → a taskList of TODO / DONE items), quotes,
+    fenced code blocks, rules, tables (`| a | b |` lines; a second row of
+    `| --- |` cells makes the first a header row, its alignment dropped),
+    bold/italic/inline code/links — plus standalone image lines, which
+    become EXTERNAL media (e.g. the authenticated issue-attachment URLs
+    upload_attachment returns). Unknown constructs survive as literal text;
+    no text is dropped."""
     lines = str(text or "").splitlines()
     content: list = []
     para: list = []
