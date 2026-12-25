@@ -2,7 +2,10 @@
 DevOps Board Page — Kanban view from local cache.
 
 v2 — Live mode:
-  Drag-and-drop writes to the local DB and calls the Azure DevOps API.
+  A drag-and-drop move, to a column or the Done zone, goes to the card's own
+  tracker first and reaches the local cache only once the tracker accepted
+  it (src/work_items.py, spec next-ui-build-7 D5): a refused one stays where
+  it was, with the tracker's message.
   Card click opens the full update form in a dialog.
   The + button opens the full add form in a dialog.
 
@@ -20,7 +23,7 @@ page only draws it.
 
 import asyncio
 from nicegui import app, context, ui
-from .. import board_data
+from .. import board_data, work_items
 from ..core.app import AppCore, get_tracker_engine
 from ..user_paths import pref_key
 from .. import helpers
@@ -41,6 +44,13 @@ _BOARD_CSS = """<style>
 .wt-board-col-hover { outline: 2px dashed rgba(100, 160, 255, 0.65) !important; outline-offset: -3px; }
 .board-col { transition: outline 0.1s ease; }
 </style>"""
+
+
+def _sentence(text: str) -> str:
+    """`text` ending as a sentence does: a full stop added unless it ends in
+    one (or in ! or ?), also inside a closing quote."""
+    text = text.strip()
+    return text if text.rstrip("”\"'")[-1:] in (".", "!", "?") else f"{text}."
 
 
 async def board_page():
@@ -200,59 +210,30 @@ async def board_page():
         if show_notify and notify_msg:
             ui.notify(notify_msg, type="positive", position="bottom-right")
 
-    # ── move logic (shared by drag-drop and click-to-edit) ────────────────────
-    async def _do_move(item_id: int, title: str, customer: str, source_col: str, target_col: str,
-                       by_state: bool = False, category: str | None = None):
-        """Persist a column change — a state change on the task level and on
-        the combined board (`category`: the new state's): local DB write →
-        ADO API call → df reload."""
-        if DO is None:
-            return
-
-        local = ({"state": target_col} if by_state
-                 else {"board_column": target_col, "board_column_done": 0})
-        await DO.query_engine.function_db(
-            "update_devops_item_fields",
-            work_item_id=item_id,
-            fields=local,
-            customer_name=customer,
-        )
-
-        if DO.manager:
-            try:
-                if by_state:
-                    ok, api_msg = await asyncio.to_thread(
-                        DO.manager.update_work_item_fields, customer, item_id,
-                        {"System.State": target_col})
-                else:
-                    ok, api_msg = await asyncio.to_thread(
-                        DO.manager.set_board_column, customer, item_id, target_col
-                    )
-            except Exception as exc:
-                ok, api_msg = False, str(exc)
-
-            if ok:
-                core.logger.info(
-                    f"[BOARD] #{item_id} '{title}' ({customer}): '{source_col}' → '{target_col}'"
-                )
-            else:
-                core.logger.warning(f"[BOARD] ADO sync failed for #{item_id}: {api_msg}")
-                ui.notify(
-                    f"ADO sync failed: {api_msg}",
-                    type="warning",
-                    position="bottom-right",
-                    timeout=6000,
-                )
-
-        # Optimistic in-memory update, then reload from DB.
-        # Scoped by customer — work item IDs are only unique per organization.
-        if DO.df is not None:
-            row_mask = (DO.df["id"] == item_id) & (DO.df["customer_name"] == customer)
-            for field, value in local.items():
-                DO.df.loc[row_mask, field] = value
-            if category is not None and "state_category" in DO.df.columns:
-                DO.df.loc[row_mask, "state_category"] = category
-        await _reload_board_data(show_notify=False)
+    # ── moves (src/work_items.py: the tracker first) ───────────────────────────
+    async def _move(card_data: dict, source_col: str, column: str | None = None,
+                    category: str | None = None):
+        """Move a dragged card — to a board column (its state on the task
+        level), or on the combined board to `category`'s first state —
+        through work_items.move: its own tracker first, the local cache only
+        once the tracker accepted (move logs either way). A refused move
+        changes nothing, so the redrawn board shows the card back where it
+        was, and the warning names the tracker and its message."""
+        item_id = int(card_data.get("id", 0))
+        customer = str(card_data.get("customer_name") or "")
+        result = await work_items.move(DO, customer, item_id, column=column, category=category)
+        if not result.ok:
+            ui.notify(
+                f"Couldn't move #{item_id}. {_sentence(result.message)} "
+                f"It stays in {source_col or board_data.UNASSIGNED_COLUMN}.",
+                type="warning",
+                position="bottom-right",
+                timeout=6000,
+            )
+        elif result.fields:  # moved: "#id: from → to"
+            ui.notify(result.message, type="info", position="bottom-right", timeout=3000)
+        render_board.refresh()
+        render_done_zone.refresh()
 
     # ── drag handlers ──────────────────────────────────────────────────────────
     def _handle_dragstart(item):
@@ -276,53 +257,21 @@ async def board_page():
 
         if source_col == target_col:
             return
-
-        item_id = int(card_data.get("id", 0))
-        title = str(card_data.get("title") or "")
-        customer = str(card_data.get("customer_name") or "")
-
-        ui.notify(
-            f"#{item_id}: {source_col} → {target_col}",
-            type="info",
-            position="bottom-right",
-            timeout=3000,
-        )
-        await _do_move(item_id, title, customer, source_col, target_col, by_state)
-        render_board.refresh()
+        await _move(card_data, source_col, column=target_col)
 
     async def _handle_combined_drop(target_col: str):
         """A drop on the combined board: the first state of the column's
         category for the card's type in its own project's process
-        (TrackerEngine.first_state), moved as any state drop."""
+        (work_items.move, through TrackerEngine.first_state)."""
         card_data = drag_state.get("card")
         drag_state["card"] = None
         category = COMBINED_TARGETS.get(target_col)
-        if not card_data or DO is None or category is None:
+        if not card_data or category is None:
             return
         source_col = str(card_data.get("state") or "")
         if combined_column(source_col, category_of(source_col, card_data.get("state_category"))) == target_col:
             return
-        item_id = int(card_data.get("id", 0))
-        customer = str(card_data.get("customer_name") or "")
-        project = card_data.get("project")
-        project = project if isinstance(project, str) and project else None
-        wtype = str(card_data.get("type") or "")
-        target_state = await asyncio.to_thread(DO.first_state, customer, project, wtype, category)
-        if not target_state:
-            ui.notify(f"#{item_id}: its process has no {target_col} state for a {wtype}",
-                      type="warning", position="bottom-right")
-            return
-        if target_state == source_col:
-            return
-        ui.notify(
-            f"#{item_id}: {source_col} → {target_state}",
-            type="info",
-            position="bottom-right",
-            timeout=3000,
-        )
-        await _do_move(item_id, str(card_data.get("title") or ""), customer, source_col,
-                       target_state, by_state=True, category=category)
-        render_board.refresh()
+        await _move(card_data, source_col, category=category)
 
     # ── click-to-edit dialog (full update form) ──────────────────────────────────
     async def _on_card_click(row: dict):
