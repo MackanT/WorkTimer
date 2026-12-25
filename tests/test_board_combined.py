@@ -6,6 +6,10 @@ state of that category in its own project's process. Its chips are levels
 (D37): Epics, Features… by name across processes, "Working items" (each
 project's working level) and "Tasks"; each card names its type.
 
+The board's data comes from src/board_data.py (spec next-ui-build-7 D2):
+what the board holds is asserted through it (`_module`), and the page is
+checked to draw the same.
+
 On the seeded Postgres app of the page smoke tests (tests/_smoke.py: Acme is
 #e11d48, Beta #0ea5e9), with a tracker engine over cached items — Acme's
 project on Agile, Beta's on Basic (and Acme's second project on Scrum).
@@ -20,6 +24,7 @@ from nicegui import app, ui  # noqa: E402
 from nicegui.testing import User  # noqa: E402
 from nicegui.testing.user_interaction import UserInteraction  # noqa: E402
 
+from src import board_data  # noqa: E402
 from src.core import app as core_app  # noqa: E402
 from src.pages import root  # noqa: E402
 from src.trackers import process as proc  # noqa: E402
@@ -121,6 +126,13 @@ def _board_columns(user: User) -> dict:
     return columns
 
 
+def _module(engine, level, q: str = "", done: bool = False) -> dict:
+    """{column: [the titles of its cards]} of the combined board on `level`,
+    as board_data answers it."""
+    items = board_data.combined_items(engine, level, q, done)
+    return {c.name: [card.title for card in c.cards] for c in items.columns}
+
+
 def _cards(user: User) -> dict:
     """{card title: the card}."""
     return {_title(c): c for c in _of(user, ui.card, lambda e: "board-card" in e.classes)}
@@ -156,9 +168,10 @@ async def test_items_of_two_processes_group_into_to_do_and_in_progress(user: Use
     UserInteraction(user, {task_chip}, None).click()
     await user.should_see("Task 4")
 
+    tasks = {"To do": ["Task 1", "Task 4"], "In progress": ["Task 2", "Task 5", "Task 7"]}
+    assert _module(engine, "Tasks") == tasks
     with user.client:
-        assert _board_columns(user) == {"To do": ["Task 1", "Task 4"],
-                                        "In progress": ["Task 2", "Task 5", "Task 7"]}
+        assert _board_columns(user) == tasks
         heads = {title: [d.text for d in card.descendants() if isinstance(d, ui.label)
                          and d.text in ("Acme", "Beta")]
                  for title, card in _cards(user).items()}
@@ -232,8 +245,10 @@ async def test_a_drop_gives_the_first_state_of_the_category_in_its_own_process(u
     assert states["state"].to_dict() == {1: "Active", 4: "Doing", 2: "New", 5: "Done"}
     assert states["state_category"].to_dict() == {
         1: proc.IN_PROGRESS, 4: proc.IN_PROGRESS, 2: proc.PROPOSED, 5: proc.COMPLETED}
+    after = {"To do": ["Task 2"], "In progress": ["Task 1", "Task 4"]}
+    assert _module(engine, "Tasks") == after
     with user.client:
-        assert _board_columns(user) == {"To do": ["Task 2"], "In progress": ["Task 1", "Task 4"]}
+        assert _board_columns(user) == after
 
 
 async def test_the_combined_checkbox_is_remembered_per_user(user: User):
@@ -259,6 +274,8 @@ async def test_the_combined_checkbox_is_remembered_per_user(user: User):
         assert pref_key(core.user_key + 1, "board_combined") not in app.storage.user
     await user.should_see("User Story 2")
     assert not tabs.visible
+    assert _module(engine, "Working items") == {"To do": ["User Story 1"],
+                                                "In progress": ["User Story 2"]}
     with user.client:
         assert set(_board_columns(user)) == {"To do", "In progress"}
 
@@ -300,16 +317,22 @@ async def test_the_chips_are_levels_across_processes(user: User):
             "Epics": False, "Features": False, "Working items": True, "Tasks": False}
         assert not _of(user, ui.button, lambda e: e.text in ("User Story", "Issue", "Task"))
     await user.should_see("Issue 22")
+    working = {"To do": ["User Story 3", "Bug 5"],
+               "In progress": ["Product Backlog Item 13", "Issue 22"]}
+    assert _module(engine, "Working items") == working
     with user.client:
-        assert _board_columns(user) == {
-            "To do": ["User Story 3", "Bug 5"],
-            "In progress": ["Product Backlog Item 13", "Issue 22"]}
+        assert _board_columns(user) == working
         heads = {title: [d.text for d in card.descendants() if isinstance(d, ui.label)][:2]
                  for title, card in _cards(user).items()}
-    assert heads == {"User Story 3": ["Acme · Platform", "User Story"],
-                     "Bug 5": ["Acme · Platform", "Bug"],
-                     "Product Backlog Item 13": ["Acme · Product", "Product Backlog Item"],
-                     "Issue 22": ["Beta", "Issue"]}
+    expected_heads = {"User Story 3": ["Acme · Platform", "User Story"],
+                      "Bug 5": ["Acme · Platform", "Bug"],
+                      "Product Backlog Item 13": ["Acme · Product", "Product Backlog Item"],
+                      "Issue 22": ["Beta", "Issue"]}
+    assert heads == expected_heads
+    # Each card's board label and type, as board_data gives them.
+    assert {card.title: [card.board, card.type]
+            for column in board_data.combined_items(engine, "Working items").columns
+            for card in column.cards} == expected_heads
 
     async def chip(name, shows):
         with user.client:
@@ -318,7 +341,9 @@ async def test_the_chips_are_levels_across_processes(user: User):
         await user.should_see(shows)
         with user.client:
             assert _chips(user, LEVELS)[name]
-            return _board_columns(user)
+            shown = _board_columns(user)
+        assert shown == _module(engine, name)  # the page draws the module's board
+        return shown
 
     assert await chip("Epics", "Epic 21") == {
         "To do": ["Epic 1", "Epic 11", "Epic 21"], "In progress": []}
@@ -364,6 +389,7 @@ async def test_a_type_no_level_lists_is_a_working_item(user: User):
         clients={"Delta": delta})
     assert engine.process("Delta", "DEL") is None
     assert engine.combined_levels() == LEVELS
+    assert board_data.combined_levels(engine) == LEVELS
     levels = dict(zip(engine.df["id"], engine.item_levels(engine.df)))
     assert [levels[i] for i in (31, 32, 33, 34)] == [
         "Epics", "Working items", "Working items", "Tasks"]
@@ -396,10 +422,12 @@ async def test_a_disconnected_customer_keeps_its_own_levels(user: User):
         [tasks] = _of(user, ui.button, lambda e: e.text == "Tasks")
     UserInteraction(user, {tasks}, None).click()
     await user.should_see("Task 23")
+    module = _module(engine, "Tasks")
+    assert sorted(module["To do"]) == ["Task 23"]
+    assert sorted(module["In progress"]) == ["Sub-task 34", "Task 2"]
     with user.client:
         columns = _board_columns(user)
-    assert sorted(columns["To do"]) == ["Task 23"]
-    assert sorted(columns["In progress"]) == ["Sub-task 34", "Task 2"]
+    assert columns == module
 
 
 async def test_the_chips_are_headed_level_on_the_combined_board_type_on_a_tab(user: User):
@@ -450,8 +478,9 @@ async def test_the_chosen_level_is_remembered(user: User):
             await board_page()  # the Board opened again
         assert _chips(user, LEVELS) == {
             "Epics": True, "Features": False, "Working items": False, "Tasks": False}
-        assert _board_columns(user) == {
-            "To do": ["Epic 1", "Epic 11", "Epic 21"], "In progress": []}
+        epics = {"To do": ["Epic 1", "Epic 11", "Epic 21"], "In progress": []}
+        assert _module(engine, "Epics") == epics
+        assert _board_columns(user) == epics
 
         [box] = _of(user, ui.checkbox, lambda e: e.text == "Combined")
         box.value = False
@@ -497,6 +526,8 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
                 if any(isinstance(d, ui.label) and d.text == "Done" for d in z.descendants())
                 for b in z.descendants() if isinstance(b, ui.badge)]
 
+    zone = board_data.combined_items(engine, "Working items").done
+    assert (zone.column, zone.count, [c.title for c in zone.recent]) == ("Done", 1, ["Issue 24"])
     with user.client:
         app.storage.user[pref_key(core.user_key, "board_combined")] = True
         await board_page()
@@ -521,9 +552,11 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
     assert updated == [("Acme", 13, {"System.State": "New"}),
                        ("Beta", 22, {"System.State": "Done"}),
                        ("Acme", 3, {"System.State": "Active"})]
+    moved = {"To do": ["Bug 5", "Product Backlog Item 13"], "In progress": ["User Story 3"]}
+    assert _module(engine, "Working items") == moved
+    assert board_data.combined_items(engine, "Working items").done.count == 2
     with user.client:
-        assert _board_columns(user) == {
-            "To do": ["Bug 5", "Product Backlog Item 13"], "In progress": ["User Story 3"]}
+        assert _board_columns(user) == moved
         assert zone_count() == ["2"]  # Issues 22 and 24
 
         [search] = _of(user, ui.input, lambda e: e.props.get("placeholder", "").startswith("title"))
@@ -531,6 +564,46 @@ async def test_drops_the_done_zone_and_incl_done_on_a_level(user: User):
         search.value = "Issue"
         incl.value = True
     await user.should_see("Issue 24")
+    found = {"To do": [], "In progress": [], "Done": ["Issue 22", "Issue 24"]}
+    assert _module(engine, "Working items", q="Issue", done=True) == found
+    assert _module(engine, "Working items", done=True) == moved  # only with a search
     with user.client:
-        assert _board_columns(user) == {"To do": [], "In progress": [],
-                                        "Done": ["Issue 22", "Issue 24"]}
+        assert _board_columns(user) == found
+
+
+async def test_each_card_shows_its_own_customers_parent(user: User):
+    """Acme and Beta both have an item 1 with an item 2 under it (ids repeat
+    across trackers): each card's parent line, and the search through the
+    parent, go by customer + id — before, every card took the first item 1."""
+    from src.pages.board import board_page
+
+    core, engine = await _engine(user, [
+        ("Acme", 1, "Epic", "New"), ("Acme", 2, "User Story", "New"),
+        ("Beta", 1, "Epic", "To Do"), ("Beta", 2, "Issue", "To Do")])
+    engine.df["parent_id"] = [None, 1, None, 1]
+    engine.df.loc[engine.df["type"] == "Epic", "title"] = ["Acme's epic", "Beta's epic"]
+
+    def parents() -> dict:
+        return {title: [d.text for d in card.descendants()
+                        if isinstance(d, ui.label) and d.text.startswith("Epic: ")]
+                for title, card in _cards(user).items()}
+
+    working = board_data.combined_items(engine, "Working items")
+    assert {(c.customer, c.title): c.parent for col in working.columns for c in col.cards} == {
+        ("Acme", "User Story 2"): board_data.Parent(1, "Epic", "Acme's epic"),
+        ("Beta", "Issue 2"): board_data.Parent(1, "Epic", "Beta's epic")}
+    assert _module(engine, "Working items", q="beta's epic") == {
+        "To do": ["Issue 2"], "In progress": []}
+
+    with user.client:
+        app.storage.user[pref_key(core.user_key, "board_combined")] = True
+        await board_page()
+    await user.should_see("Issue 2")
+    with user.client:
+        assert parents() == {"User Story 2": ["Epic: 1 – Acme's epic"],
+                             "Issue 2": ["Epic: 1 – Beta's epic"]}
+        [search] = _of(user, ui.input, lambda e: e.props.get("placeholder", "").startswith("title"))
+        search.value = "Beta's epic"
+    await user.should_not_see("User Story 2")
+    with user.client:
+        assert _board_columns(user) == {"To do": ["Issue 2"], "In progress": []}
