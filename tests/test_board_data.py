@@ -154,7 +154,8 @@ def test_a_tabs_columns_in_board_order_with_the_split_one(engine, monkeypatch):
 
     items = board_data.tab_items(engine, WEBSHOP_TAB, "User Story", customers=CUSTOMERS)
 
-    assert _titles(items) == {"New": [106, 109, 113], "Active": [103], "Resolved": [107]}
+    # 109 and 113 sit in Active's Done half in the Demo (ticket 01).
+    assert _titles(items) == {"New": [106], "Active": [103, 109, 113], "Resolved": [107]}
     assert [(c.name, c.split) for c in items.columns] == [
         ("New", False), ("Active", True), ("Resolved", False)]
     story = _card(items, 103)
@@ -330,9 +331,9 @@ def test_the_search_follows_each_customers_own_ancestors(engine):
 
     # Its parent's "#id" and title, and the grandparent's, on a tab too.
     tab = board_data.tab_items(engine, WEBSHOP_TAB, "User Story", q="#108")
-    assert _titles(tab) == {"New": [109], "Active": [], "Resolved": []}
+    assert _titles(tab) == {"New": [], "Active": [109], "Resolved": []}
     assert _titles(board_data.tab_items(engine, WEBSHOP_TAB, "User Story", q="#101")) == {
-        "New": [106, 109], "Active": [103], "Resolved": [107]}
+        "New": [106], "Active": [103, 109], "Resolved": [107]}
 
 
 def test_a_cards_open_children_and_the_next_level(engine):
@@ -373,10 +374,10 @@ def test_incl_done_counts_only_with_a_search(engine):
     A removed item shows neither way."""
     found = board_data.tab_items(engine, WEBSHOP_TAB, "User Story", q="Payment", done=True)
     # 103 by its title; 109 and 110 by their parent 108, "Payment options".
-    assert _titles(found) == {"New": [109], "Active": [103], "Resolved": [], "Closed": [110]}
+    assert _titles(found) == {"New": [], "Active": [103, 109], "Resolved": [], "Closed": [110]}
 
     assert _titles(board_data.tab_items(engine, WEBSHOP_TAB, "User Story", q="payment")) == {
-        "New": [109], "Active": [103], "Resolved": []}
+        "New": [], "Active": [103, 109], "Resolved": []}
     assert "Closed" not in _titles(board_data.tab_items(engine, WEBSHOP_TAB, "User Story",
                                                         done=True))
     removed = board_data.tab_items(engine, WEBSHOP_TAB, "User Story", q="matched", done=True)
@@ -396,9 +397,9 @@ def test_the_combined_board_on_a_level(engine):
         ("To do", False), ("In progress", False)]
     cards = {c.name: [(card.customer, card.id) for card in c.cards] for c in items.columns}
     assert cards == {
-        "To do": [(SHOP, 106), (SHOP, 109), (SHOP, 113), (SHOP, 205), (SHOP, 208),
-                  (HELP, 106)],
-        "In progress": [(SHOP, 103), (SHOP, 202), (SHOP, 210), (HELP, 102)]}
+        "To do": [(SHOP, 106), (SHOP, 205), (SHOP, 208), (HELP, 106)],
+        "In progress": [(SHOP, 103), (SHOP, 109), (SHOP, 113), (SHOP, 202), (SHOP, 210),
+                        (HELP, 102)]}
     assert (items.done.column, items.done.count) == ("Done", 5)
     assert {(c.customer, c.id) for c in items.done.recent} == {
         (SHOP, 110), (SHOP, 117), (SHOP, 206), (SHOP, 212), (HELP, 105)}
