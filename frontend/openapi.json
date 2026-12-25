@@ -2963,6 +2963,173 @@
         "title": "MoveWorkItem",
         "type": "object"
       },
+      "MovedCard": {
+        "description": "A moved card (POST /api/work-items/{customer_id}/{item_id}/move): the\ncard as WorkTimer's copy has it now, and a note when the copy did not\ntake the whole move.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is assigned to; null for nobody",
+            "title": "Assignee"
+          },
+          "board": {
+            "description": "Its board's label, as its tab reads: the customer, or \"Customer · Project\" (the combined board's card line)",
+            "title": "Board",
+            "type": "string"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed, as WorkTimer's copy has it, in the user's zone: \"Recently completed\" ends each row with it. Always sent; null when the copy has none",
+            "title": "Changed"
+          },
+          "child_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardChildLevel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level below its type in its own tracker project; null on the lowest"
+          },
+          "children": {
+            "description": "Its open children among its customer's cached items, by id",
+            "items": {
+              "$ref": "#/components/schemas/BoardChild"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its board column; null without one (the task level, whose columns are the states)",
+            "title": "Column"
+          },
+          "customer": {
+            "description": "Its customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "Its customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "done_half": {
+            "description": "It sits in its split column's Done half: \"✓ Done\" on the card",
+            "title": "Done Half",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Its work-item id in its customer's tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tracker moved it, but WorkTimer's copy did not take the whole move (not written, or the state without its board column), so this card still shows some of where it was: the move's message, \"#<id>: <from> → <to> (… follows at the next sync)\", for a warning toast in place of the moved one. Always sent; null when the copy took the whole move",
+            "title": "Note"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardParent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its parent among its customer's cached items; null without one"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its priority, 1 the highest; null without one (no dot)",
+            "title": "Priority"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its tracker project; null for an item cached without one (Jira's)",
+            "title": "Project"
+          },
+          "state": {
+            "description": "Its state (Jira: its status)",
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "description": "Its title (Jira's: the key first, \"HELP-118 …\")",
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "description": "Its work-item type",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "project",
+          "board",
+          "id",
+          "type",
+          "title",
+          "state",
+          "column",
+          "done_half",
+          "priority",
+          "assignee",
+          "parent",
+          "children",
+          "child_level"
+        ],
+        "title": "MovedCard",
+        "type": "object"
+      },
       "PasteChecked": {
         "description": "What importing the paste would do (POST /api/data/paste/check).\nNothing is written.",
         "properties": {
@@ -4889,7 +5056,7 @@
             "type": "boolean"
           },
           "state": {
-            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced",
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced",
             "enum": [
               "none",
               "connecting",
@@ -4957,7 +5124,7 @@
             "type": "boolean"
           },
           "state": {
-            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced",
+            "description": "none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced",
             "enum": [
               "none",
               "connecting",
@@ -10884,7 +11051,7 @@
     },
     "/api/work-items/{customer_id}/{item_id}/move": {
       "post": {
-        "description": "Move the card: to a tab's column, or on the combined board to a\ncategory's first state for its type. The tracker first, WorkTimer's copy\nonly once it accepted; answers the card as it is now. 409 with the\ntracker's message when it refused, or when it is not connected.",
+        "description": "Move the card: to a tab's column, or on the combined board to a\ncategory's first state for its type. The tracker first, WorkTimer's copy\nonly once it accepted; answers the card as the copy has it now, with a\nnote (the move's message) when the copy did not take the whole move. 409\nwith the tracker's message when it refused, or when it is not\nconnected.",
         "operationId": "move_work_item",
         "parameters": [
           {
@@ -10929,7 +11096,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BoardCard"
+                  "$ref": "#/components/schemas/MovedCard"
                 }
               }
             },

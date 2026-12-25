@@ -504,7 +504,9 @@ async def test_a_move_the_tracker_accepted_always_says_so(user: User, monkeypatc
     # A move to where the item is already is no move: the board stays silent.
     already = await work_items.move(engine, "Acme", 1, column="Active")
     assert already.ok and "already" in already.message and not board._moved(already)
-    assert board._moved(work_items.MoveResult(True, notice))
+    # Told by the result's `moved`, never by the words of its message.
+    assert board._moved(work_items.MoveResult(True, "Moved", moved=True))
+    assert not board._moved(work_items.MoveResult(True, notice))
     assert len(moves) == 2
 
 

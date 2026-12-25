@@ -332,6 +332,36 @@ describe("a move", () => {
     await waitFor(() => expect(reloads).toBe(1));
   });
 
+  it("whose copy did not take it whole: the note in an orange toast, not the moved one", async () => {
+    const note = "#106: New → Active (WorkTimer's copy follows at the next sync)";
+    // The copy's card: still in New, as the tracker moved it but the copy was not written.
+    mockServer(() => json({ ...NEW_106, note }));
+    const { move, shown } = renderMove(WEBSHOP_STORIES, STORIES);
+
+    act(() => move(NEW_106, "New", ACTIVE));
+
+    await waitFor(() =>
+      expect(notifications).toEqual([{ text: note, intent: "warning", sticky: false }]),
+    );
+    // The card as the answer has it, without the note; the board then loads again.
+    expect(shown().columns[1].cards[3]).toEqual(NEW_106);
+    expect(shown().columns[1].cards[3]).not.toHaveProperty("note");
+    await waitFor(() => expect(reloads).toBe(1));
+  });
+
+  it("whose answer's note is null: the moved toast", async () => {
+    mockServer(() => json({ ...NEW_106, state: "Active", column: "Active", note: null }));
+    const { move } = renderMove(WEBSHOP_STORIES, STORIES);
+
+    act(() => move(NEW_106, "New", ACTIVE));
+
+    await waitFor(() =>
+      expect(notifications).toEqual([
+        { text: "#106: New → Active", intent: "success", sticky: false },
+      ]),
+    );
+  });
+
   it("takes a card out of its Done half at once", async () => {
     mockServer(() => json({ ...DONE_HALF_109, done_half: false, column: "Resolved" }));
     const { move, shown } = renderMove(WEBSHOP_STORIES, STORIES);

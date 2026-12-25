@@ -16,7 +16,11 @@ under /api/work-items/{customer_id}/{item_id}.
   with it) and the item as it is now.
 - POST …/move moves the card through work_items.move, {column} on a tab or
   {category} on the combined board, and answers the moved card as GET
-  /api/board/items has it.
+  /api/board/items has it (MovedCard), from WorkTimer's copy. When the
+  tracker moved it but the copy did not take the whole move (not written, or
+  the state without its board column: work_items.MoveResult.copy_follows),
+  its `note` is the move's message, which says the rest follows at the next
+  sync; else null.
 - GET …/comments answers the thread newest first, the times in the user's
   zone and the texts as markdown; POST …/comments posts {text} and answers
   the comment as the tracker then holds it.
@@ -53,8 +57,8 @@ from .models import (
     MAX_WORK_ITEM_ID,
     AddComment,
     ApiError,
-    BoardCard,
     BoardParent,
+    MovedCard,
     MoveWorkItem,
     UpdateWorkItem,
     WorkItemComment,
@@ -136,14 +140,16 @@ async def update_work_item(user: CurrentUser, customer_id: CustomerId, item_id: 
                                    item=await _detail(user, found, detail)))
 
 
-@router.post("/move", response_model=BoardCard,
+@router.post("/move", response_model=MovedCard,
              responses={**_NOT_FOUND, **_REFUSED, **_BAD_VALUE})
 async def move_work_item(user: CurrentUser, customer_id: CustomerId, item_id: ItemId,
                          body: MoveWorkItem) -> JSONResponse:
     """Move the card: to a tab's column, or on the combined board to a
     category's first state for its type. The tracker first, WorkTimer's copy
-    only once it accepted; answers the card as it is now. 409 with the
-    tracker's message when it refused, or when it is not connected."""
+    only once it accepted; answers the card as the copy has it now, with a
+    note (the move's message) when the copy did not take the whole move. 409
+    with the tracker's message when it refused, or when it is not
+    connected."""
     found = await _find(user, customer_id, item_id)
     if isinstance(found, JSONResponse):
         return found
@@ -157,7 +163,8 @@ async def move_work_item(user: CurrentUser, customer_id: CustomerId, item_id: It
     card = board_data.card(found.engine, found.customer, item_id, await _own_customers(user))
     if card is None:
         return _not_found(NO_SUCH_ITEM)
-    return _answer(board_card(card, await user.timezone()))
+    note = moved.message if moved.copy_follows else None
+    return _answer(MovedCard(**dict(board_card(card, await user.timezone())), note=note))
 
 
 @router.get("/comments", response_model=list[WorkItemComment],

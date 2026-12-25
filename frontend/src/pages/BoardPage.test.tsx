@@ -92,7 +92,8 @@ let requests: string[] = [];
 /**
  * The app at `path`, as user 3 (no update badge), the Board's tabs and sync
  * status as given (else ready); any other API path 404s. A sync started
- * answers running.
+ * answers running, and Try again's POST /api/tracker/connect the status
+ * connecting (the trackers started again).
  */
 function renderAt(path: string, { board = READY, status = STATUS }: Answers = {}) {
   requests = [];
@@ -116,6 +117,9 @@ function renderAt(path: string, { board = READY, status = STATUS }: Answers = {}
       if (url === "/api/board") return typeof board === "function" ? board() : json(board);
       if (url === "/api/tracker/sync" && method === "POST") {
         return json({ ...status, running: true, result_id: 1 }, 202);
+      }
+      if (url === "/api/tracker/connect" && method === "POST") {
+        return json({ ...status, state: "connecting" });
       }
       const answer = answers[url];
       return answer === undefined ? json({ detail: "Not found" }, 404) : json(answer);
@@ -367,7 +371,7 @@ describe("the page's states", () => {
     expect(filtersOf("Board").tab).toBeNull();
   });
 
-  it("not connected: Try again asks for the state at once, and goes on to Connecting…", async () => {
+  it("not connected: Try again starts the trackers at once, and goes on to Connecting…", async () => {
     const user = userEvent.setup();
     let state: BoardTabs["state"] = "not_connected";
     renderAt("/next/board", {
@@ -376,16 +380,21 @@ describe("the page's states", () => {
     });
     const again = await screen.findByRole("button", { name: "Try again" });
     const asked = (request: string) => requests.filter((each) => each === request).length;
-    const before = { board: asked("GET /api/board"), sync: asked("GET /api/tracker/sync") };
+    const before = asked("GET /api/board");
+    expect(asked("POST /api/tracker/connect")).toBe(0);
 
-    state = "connecting"; // the server's pause is over: the next ask starts a connect
+    state = "connecting"; // the server's pause ended: its trackers start again
     await user.click(again);
 
-    // Both at once, well before the next check (5 s while not connected).
-    await waitFor(() => expect(asked("GET /api/board")).toBeGreaterThan(before.board));
-    expect(asked("GET /api/tracker/sync")).toBe(before.sync + 1);
+    // POST /api/tracker/connect at once, its answer (connecting) the status:
+    // the tabs load again, well before the next check (5 s while not connected).
+    await waitFor(() => expect(asked("POST /api/tracker/connect")).toBe(1));
+    await waitFor(() => expect(asked("GET /api/board")).toBeGreaterThan(before));
     expect(await screen.findByText("Connecting to your trackers…")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    // Its answer, not the 404 a missing route gave: no error toast.
+    expect(screen.queryByText("Not found")).not.toBeInTheDocument();
+    expect(asked("POST /api/tracker/connect")).toBe(1);
   });
 
   it("not connected: the Hierarchy says so too", async () => {

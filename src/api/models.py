@@ -332,7 +332,9 @@ class SyncStatus(BaseModel):
         description="none: no customer of the user's uses a tracker; connecting: the "
                     "trackers are connecting (asking starts them); not_connected: their last "
                     "start did not connect, and for a minute after it none starts (asking "
-                    "after that starts them again); ready: they can be synced")
+                    "after that starts them again), unless POST /api/tracker/connect (Try "
+                    "again) ends that minute and starts them at once; ready: they can be "
+                    "synced")
     running: bool = Field(
         description="A sync is under way, whoever started it: the first one after "
                     "connecting, the hourly and nightly ones, or Sync now. Poll every 2 s "
@@ -1884,6 +1886,20 @@ class BoardCard(BaseModel):
         None, description="When it last changed, as WorkTimer's copy has it, in the user's "
                           "zone: \"Recently completed\" ends each row with it. Always sent; "
                           "null when the copy has none")
+
+
+class MovedCard(BoardCard):
+    """A moved card (POST /api/work-items/{customer_id}/{item_id}/move): the
+    card as WorkTimer's copy has it now, and a note when the copy did not
+    take the whole move."""
+
+    note: str | None = Field(
+        None, description="The tracker moved it, but WorkTimer's copy did not take the whole "
+                          "move (not written, or the state without its board column), so this "
+                          "card still shows some of where it was: the move's message, \"#<id>: "
+                          "<from> → <to> (… follows at the next sync)\", for a warning toast in "
+                          "place of the moved one. Always sent; null when the copy took the "
+                          "whole move")
 
 
 class BoardColumn(BaseModel):

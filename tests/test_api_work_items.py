@@ -591,6 +591,49 @@ def test_a_move_answers_the_moved_card(client, db):
     task = _move(client, ids[SHOP], 105, {"column": "Active"})  # the task level: its state
     assert (task.status_code, task.json()["state"], task.json()["column"]) == (
         200, "Active", None)
+    # The copy took the whole move: no note.
+    assert response.json()["note"] is None and task.json()["note"] is None
+
+
+@pytest.mark.postgres
+def test_a_move_the_copy_did_not_take_whole_answers_its_message_as_a_note(
+        client, db, monkeypatch):
+    """The tracker moved the card but WorkTimer's copy did not take all of
+    the move: the card is answered as the copy has it, with the move's
+    message as its note (the page's warning toast), which says the rest
+    follows at the next sync (ticket 35)."""
+    engine = _ready(client)
+    ids = _ids(db)
+    provider = engine.manager.clients[SHOP]
+
+    # On the combined board, the column could not be read again: the copy
+    # has the new state, its old column.
+    read = provider.get_work_item_description
+    monkeypatch.setattr(provider, "get_work_item_description",
+                        lambda wid: (False, "timed out", "markdown", {}))
+    combined = _move(client, ids[SHOP], 106, {"category": IN_PROGRESS})
+    assert combined.status_code == 200, combined.text
+    card = combined.json()
+    assert card["note"] == f"#106: New → Active{work_items.FOLLOWS}"
+    assert (card["id"], card["state"], card["column"]) == (106, "Active", "New")
+    assert _where(_item(engine, SHOP, 106)) == ("Active", "Active", 0)  # the tracker's
+    monkeypatch.setattr(provider, "get_work_item_description", read)
+
+    # The copy could not be written at all: the card as it was.
+    real = engine.query_engine.function_db
+
+    async def copy_not_written(method, *args, **kwargs):
+        if method == "update_devops_item_fields":
+            raise RuntimeError("the database went away")
+        return await real(method, *args, **kwargs)
+    monkeypatch.setattr(engine.query_engine, "function_db", copy_not_written)
+    unwritten = _move(client, ids[SHOP], 103, {"column": "Resolved"})
+    assert unwritten.status_code == 200, unwritten.text
+    card = unwritten.json()
+    assert card["note"] == "#103: Active → Resolved (WorkTimer's copy follows at the next sync)"
+    assert (card["id"], card["state"], card["column"]) == (103, "Active", "Active")
+    assert _where(_item(engine, SHOP, 103)) == ("Resolved", "Resolved", 0)  # the tracker's
+    assert _where(_cached(db, SHOP, 103)) == ("Active", "Active", 0)
 
 
 @pytest.mark.postgres

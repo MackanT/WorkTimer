@@ -13,9 +13,12 @@
  *   is no board, or, when the trackers' last start did not connect
  *   (`not_connected`, spec D17's Q31), "Could not connect to your trackers.
  *   Check their tokens under Settings › Trackers." with Try again, which
- *   asks for the state again at once. The page asks every 5 s meanwhile, as
- *   while they connect, so it connects by itself once the server's pause is
- *   over. The views show nothing then (no tab).
+ *   starts them again at once: POST /api/tracker/connect ends the server's
+ *   pause after that start and answers the state then, `connecting`
+ *   (useBoard.ts's useTryAgain; D17's Q35), and the page follows it to the
+ *   board, or to the message again. The page also asks every 5 s meanwhile,
+ *   as while they connect, so it connects by itself once the server's pause
+ *   is over. The views show nothing then (no tab).
  * - The view: the columns (Columns.tsx) or the tree (HierarchyView.tsx),
  *   always there, both with the filters (types.ts; their tab is null while
  *   there is none to show) and `onOpen`: a card's title, a child, a Done-popup

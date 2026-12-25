@@ -16,7 +16,11 @@
  *   board shows it. To the Done column, the Done zone counts it and lists it
  *   first among the recently completed.
  * - **Accepted:** it stays, as the answer has it now, with a toast "#<id>:
- *   <from> → <to>".
+ *   <from> → <to>". When the tracker moved it but WorkTimer's copy did not
+ *   take the whole move (not written, or the state without its board column),
+ *   the answer, the copy's card, still shows some of where it was, and its
+ *   `note`, the move's message ("#<id>: <from> → <to> (… follows at the next
+ *   sync)"), is an orange toast in place of that one.
  * - **Refused** (409): it goes back where it was, with an orange toast
  *   "Couldn’t move #<id>. <the tracker's message> It stays in <column>.", or
  *   without a connection ("Not connected to <tracker>") "Not connected to
@@ -41,6 +45,7 @@ import { invalidateBoard, itemsKey } from "./boardKeys";
 import type { BoardFilters } from "./types";
 
 type BoardCard = components["schemas"]["BoardCard"];
+type MovedCard = components["schemas"]["MovedCard"];
 type BoardItems = components["schemas"]["BoardItems"];
 export type MoveBody = components["schemas"]["MoveWorkItem"];
 export type Category = NonNullable<MoveBody["category"]>;
@@ -222,12 +227,14 @@ export function useMove(filters: BoardFilters): MoveCard {
       }
       return { from: before, index };
     },
-    onSuccess: (answer, { card, from, to, key }) => {
+    onSuccess: ({ note, ...answer }: MovedCard, { card, from, to, key }) => {
       queryClient.setQueryData<BoardItems>(
         key,
         (items) => items && withCardAnswered(items, answer),
       );
-      notify(movedText(card.id, from, to.column), "success");
+      // Moved, but the copy follows at the next sync: the note says so.
+      if (note) notify(note, "warning");
+      else notify(movedText(card.id, from, to.column), "success");
     },
     onError: (error, { card, from, to, key }, before) => {
       if (before !== undefined) {

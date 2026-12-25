@@ -187,6 +187,15 @@ class MoveResult:
     empty when nothing was written."""
     connected: bool = True
     """False when it was refused because the tracker is not connected."""
+    moved: bool = False
+    """The tracker accepted a move that changed something, whether or not
+    WorkTimer's copy was then written; False for one to where the item is
+    already, a refusal, no connection and the Unassigned column. Tell a move
+    by this, never by its message's words."""
+    copy_follows: bool = False
+    """Moved, but WorkTimer's copy did not take all of it: it was not written,
+    or it got the state without the board column (FOLLOWS). The message says
+    so; the rest comes with the next sync."""
 
 
 @dataclass(frozen=True)
@@ -263,8 +272,11 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
     called, connected or not, and writes nothing. A combined move on a
     tracker whose column is its own (Azure) reads an item above the task
     level once more and writes its board column and Done half with the
-    state (FOLLOWS in the message where that read failed). ValueError unless
-    exactly one of `column` and `category` is given."""
+    state (FOLLOWS in the message where that read failed). The result's
+    `moved` says the tracker accepted a move that changed something, and
+    `copy_follows` that WorkTimer's copy lacks some of it until the next
+    sync. ValueError unless exactly one of `column` and `category` is
+    given."""
     column = _text(column) or None
     category = _text(category) or None
     if (column is None) == (category is None):
@@ -296,12 +308,14 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
     except Exception as exc:
         log.warning(f"[BOARD] Moved #{wid} ({customer}) in {name}, but WorkTimer's copy was "
                     f"not written: {exc}")
-        return MoveResult(True, f"{moved} (WorkTimer's copy follows at the next sync)")
+        return MoveResult(True, f"{moved} (WorkTimer's copy follows at the next sync)",
+                          moved=True, copy_follows=True)
     _write_frame(engine, customer, wid, plan.fields,
                  plan.category if plan.state_changed else _KEEP)
     log.info(f"[BOARD] #{wid} '{_text(row.get('title'))}' ({customer}): "
              f"'{plan.source}' → '{plan.target}'")
-    return MoveResult(True, moved + plan.note, dict(plan.fields))
+    return MoveResult(True, moved + plan.note, dict(plan.fields), moved=True,
+                      copy_follows=bool(plan.note))
 
 
 async def load(engine, customer, item_id) -> Detail | None:

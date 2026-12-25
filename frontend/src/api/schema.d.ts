@@ -1491,8 +1491,10 @@ export interface paths {
          * Move Work Item
          * @description Move the card: to a tab's column, or on the combined board to a
          *     category's first state for its type. The tracker first, WorkTimer's copy
-         *     only once it accepted; answers the card as it is now. 409 with the
-         *     tracker's message when it refused, or when it is not connected.
+         *     only once it accepted; answers the card as the copy has it now, with a
+         *     note (the move's message) when the copy did not take the whole move. 409
+         *     with the tracker's message when it refused, or when it is not
+         *     connected.
          */
         post: operations["move_work_item"];
         delete?: never;
@@ -3321,6 +3323,93 @@ export interface components {
             column?: string | null;
         };
         /**
+         * MovedCard
+         * @description A moved card (POST /api/work-items/{customer_id}/{item_id}/move): the
+         *     card as WorkTimer's copy has it now, and a note when the copy did not
+         *     take the whole move.
+         */
+        MovedCard: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Board
+             * @description Its board's label, as its tab reads: the customer, or "Customer · Project" (the combined board's card line)
+             */
+            board: string;
+            /**
+             * Changed
+             * @description When it last changed, as WorkTimer's copy has it, in the user's zone: "Recently completed" ends each row with it. Always sent; null when the copy has none
+             */
+            changed?: string | null;
+            /** @description The level below its type in its own tracker project; null on the lowest */
+            child_level: components["schemas"]["BoardChildLevel"] | null;
+            /**
+             * Children
+             * @description Its open children among its customer's cached items, by id
+             */
+            children: components["schemas"]["BoardChild"][];
+            /**
+             * Column
+             * @description Its board column; null without one (the task level, whose columns are the states)
+             */
+            column: string | null;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "✓ Done" on the card
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /**
+             * Note
+             * @description The tracker moved it, but WorkTimer's copy did not take the whole move (not written, or the state without its board column), so this card still shows some of where it was: the move's message, "#<id>: <from> → <to> (… follows at the next sync)", for a warning toast in place of the moved one. Always sent; null when the copy took the whole move
+             */
+            note?: string | null;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one (no dot)
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
          * PasteChecked
          * @description What importing the paste would do (POST /api/data/paste/check).
          *     Nothing is written.
@@ -4497,7 +4586,7 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced
              * @enum {string}
              */
             state: "none" | "connecting" | "not_connected" | "ready";
@@ -4527,7 +4616,7 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced
              * @enum {string}
              */
             state: "none" | "connecting" | "not_connected" | "ready";
@@ -8768,7 +8857,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BoardCard"];
+                    "application/json": components["schemas"]["MovedCard"];
                 };
             };
             /** @description Not signed in */

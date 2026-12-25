@@ -60,12 +60,12 @@ def _sentence(text: str) -> str:
 
 
 def _moved(result) -> bool:
-    """work_items.move's `result` is a move the tracker accepted: its message
-    "#<id>: <from> → <to>", also when WorkTimer's copy was not written (no
-    fields, the message then saying the copy follows at the next sync) — not
-    one to where the item is already ("#<id> is in <column> already"), which
-    changes nothing."""
-    return result.ok and " → " in result.message
+    """work_items.move's `result` is a move the tracker accepted (its
+    `moved`), whose message says "#<id>: <from> → <to>": also when
+    WorkTimer's copy was not written (no fields, the message then saying the
+    copy follows at the next sync) — not one to where the item is already
+    ("#<id> is in <column> already"), which changes nothing."""
+    return result.moved
 
 
 async def board_page():

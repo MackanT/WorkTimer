@@ -125,7 +125,7 @@ async def test_a_webshop_move_reaches_the_tracker_then_the_cache(engine, db):
 
     assert result == MoveResult(True, "#106: New → Active",
                                 {"state": "Active", "board_column": "Active",
-                                 "board_column_done": 0})
+                                 "board_column_done": 0}, moved=True)
     assert _tracker(engine, SHOP, 106)["board_column"] == "Active"
     # The cache, matched by customer + id, and the engine's frame, which the
     # board reads: the column, and the state the tracker says the column gave
@@ -161,7 +161,7 @@ async def test_a_move_on_the_task_level_changes_the_state(engine, db):
     # Task 105 has no board: its columns are its states.
     result = await work_items.move(engine, SHOP, 105, column="Active")
 
-    assert result == MoveResult(True, "#105: New → Active", {"state": "Active"})
+    assert result == MoveResult(True, "#105: New → Active", {"state": "Active"}, moved=True)
     assert _tracker(engine, SHOP, 105)["state"] == "Active"
     assert _cached(db, SHOP, 105)["state"] == "Active"
     row = board_data.cached_row(engine, SHOP, 105)
@@ -175,7 +175,7 @@ async def test_a_helpdesk_move_is_a_transition_that_moves_the_status(engine, db)
 
     assert result == MoveResult(True, "#102: In Review → Done",
                                 {"state": "Done", "board_column": "Done",
-                                 "board_column_done": 1})
+                                 "board_column_done": 1}, moved=True)
     assert _where(_tracker(engine, HELP, 102)) == ("Done", "Done", 1)
     assert _where(_cached(db, HELP, 102)) == ("Done", "Done", 1)
     assert board_data.cached_row(engine, HELP, 102)["state_category"] == COMPLETED
@@ -198,7 +198,7 @@ async def test_a_drop_on_the_done_zone_lands_in_the_done_zone(engine, db):
 
     assert result == MoveResult(True, "#103: Active → Closed",
                                 {"state": "Closed", "board_column": "Closed",
-                                 "board_column_done": 0})
+                                 "board_column_done": 0}, moved=True)
     assert _where(_cached(db, SHOP, 103)) == ("Closed", "Closed", 0)
     row = board_data.cached_row(engine, SHOP, 103)
     assert (row["state"], row["state_category"]) == ("Closed", COMPLETED)
@@ -264,7 +264,7 @@ async def test_a_combined_move_on_azure_writes_the_column_the_tracker_gives(
 
     result = await work_items.move(engine, SHOP, wid, category=category)
 
-    assert result == MoveResult(True, f"#{wid}: {source} → {state}", fields)
+    assert result == MoveResult(True, f"#{wid}: {source} → {state}", fields, moved=True)
     assert reads == [wid]  # one read
     assert _where(_tracker(engine, SHOP, wid)) == moved
     assert _where(_cached(db, SHOP, wid)) == moved
@@ -293,7 +293,8 @@ async def test_a_combined_move_on_the_task_level_is_not_read_again(
 
     result = await work_items.move(engine, SHOP, wid, category=category)
 
-    assert result == MoveResult(True, f"#{wid}: {source} → {state}", {"state": state})
+    assert result == MoveResult(True, f"#{wid}: {source} → {state}", {"state": state},
+                                moved=True)
     assert reads == []
     assert _tracker(engine, SHOP, wid)["state"] == _cached(db, SHOP, wid)["state"] == state
 
@@ -331,8 +332,9 @@ async def test_a_combined_move_whose_column_cannot_be_read_writes_the_state(
     with caplog.at_level(logging.WARNING, logger=_log.name):
         result = await work_items.move(engine, SHOP, 106, category=IN_PROGRESS)
 
+    # Moved, its copy with the state but not the column: the rest follows.
     assert result == MoveResult(True, f"#106: New → Active{work_items.FOLLOWS}",
-                                {"state": "Active"})
+                                {"state": "Active"}, moved=True, copy_follows=True)
     assert "copy" in result.message and "next sync" in result.message
     assert _where(_tracker(engine, SHOP, 106)) == ("Active", "Active", 0)  # the tracker has it
     assert _where(_cached(db, SHOP, 106)) == ("Active", "New", 0)  # the column at the next sync
@@ -645,7 +647,8 @@ async def test_a_combined_drop_on_the_helpdesk_is_a_transition(engine, db, monke
 
     done = await work_items.move(engine, HELP, 102, category=COMPLETED)
     assert done == MoveResult(True, "#102: In Review → Done",
-                              {"state": "Done", "board_column": "Done", "board_column_done": 1})
+                              {"state": "Done", "board_column": "Done", "board_column_done": 1},
+                              moved=True)
     assert _where(_cached(db, HELP, 102)) == ("Done", "Done", 1)
     assert reads == []
 
@@ -738,8 +741,47 @@ async def test_a_cache_that_cannot_be_written_follows_at_the_next_sync(engine, m
     result = await work_items.move(engine, SHOP, 106, column="Active")
 
     assert result.ok and result.fields == {} and "next sync" in result.message
+    # The tracker moved it, so it is a move, its copy following at the next sync.
+    assert result.moved and result.copy_follows
     assert _tracker(engine, SHOP, 106)["board_column"] == "Active"  # the tracker has it
     assert engine.df is frame
+
+
+async def test_moved_says_whether_the_tracker_moved_it(engine, monkeypatch):
+    """MoveResult.moved is True exactly when the tracker accepted a move that
+    changed something, whether or not WorkTimer's copy was then written:
+    NiceGUI's notice and the API's note go by it, never by the message's
+    words (ticket 35)."""
+    accepted = await work_items.move(engine, SHOP, 106, column="Active")
+    assert (accepted.ok, accepted.moved, accepted.copy_follows) == (True, True, False)
+
+    # Where it is already: ok, as nothing is wrong, but no move.
+    already = await work_items.move(engine, SHOP, 106, column="Active")
+    assert (already.ok, already.moved, already.copy_follows) == (True, False, False)
+
+    refused = await work_items.move(engine, SHOP, REFUSED_ID, column="Active")
+    assert (refused.ok, refused.moved) == (False, False)
+
+    unassigned = await work_items.move(engine, SHOP, 103, column=board_data.UNASSIGNED_COLUMN)
+    assert unassigned == MoveResult(False, work_items.NOT_A_COLUMN)
+    assert not unassigned.moved
+
+    # The tracker accepted, the copy was not written: still a move.
+    real = engine.query_engine.function_db
+
+    async def copy_not_written(method, *args, **kwargs):
+        if method == "update_devops_item_fields":
+            raise RuntimeError("the database went away")
+        return await real(method, *args, **kwargs)
+    monkeypatch.setattr(engine.query_engine, "function_db", copy_not_written)
+    unwritten = await work_items.move(engine, SHOP, 103, column="Resolved")
+    assert (unwritten.ok, unwritten.moved, unwritten.copy_follows, unwritten.fields) == (
+        True, True, True, {})
+    assert _tracker(engine, SHOP, 103)["board_column"] == "Resolved"
+
+    engine.manager.clients.pop(HELP)  # its connection failed
+    offline = await work_items.move(engine, HELP, 102, column="Done")
+    assert (offline.ok, offline.moved, offline.connected) == (False, False, False)
 
 
 def test_the_demo_cases_this_file_relies_on():
