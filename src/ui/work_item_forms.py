@@ -16,7 +16,7 @@ from fastapi import UploadFile, File, Request, Response
 
 from .. import helpers
 from ..ui.dynamic_widgets import WIDGET_CLASSES
-from ..ui.work_item_handlers import WorkItemHandlers
+from ..ui.work_item_handlers import LoadedItem, WorkItemHandlers
 from ..http_safety import file_response
 
 
@@ -1054,6 +1054,9 @@ async def render_devops_form(
     widgets: dict = {}
     dynamic_widgets: list = []
     parent_map: dict = {}
+    # Update: what the form loaded and what the user changed since; Update
+    # sends only those changes (work_items.update, spec next-ui-build-7 D6).
+    loaded_item = LoadedItem() if operation == "update" else None
 
     async def on_submit():
         required_fields = [
@@ -1077,19 +1080,30 @@ async def render_devops_form(
                 core.tracker_engine, core.logger,
                 config_folder=core.config_loader.user_folder,
             )
+            warning, saved = None, True
             if operation == "add":
                 wid_title = widgets.get("work_item_title")
                 success, message = await item_handlers.add_work_item(widgets)
                 success_msg = f"Work item created: {wid_title.value if wid_title else ''}"
             else:
-                success, message = await item_handlers.update_work_item(widgets)
-                success_msg = "Work item updated"
+                # Only what the user changed; "Work item updated" only when
+                # all of it saved, the tracker's warning (Jira's refused
+                # transition) or the failure text otherwise.
+                result = await item_handlers.update_work_item(widgets, loaded_item)
+                success, message, warning = result.ok, result.message, result.warning
+                saved = bool(result.sent)
+                success_msg = "Work item updated" if saved else "Nothing to update"
 
             if success:
-                ui.notify(success_msg, type="positive")
-                core.logger.info(message)
-                await core.tracker_engine.refresh_tracker_data(incremental=True)
-                core.event_bus.emit("ui_refresh_requested")
+                if warning:
+                    ui.notify(warning, type="warning", timeout=6000)
+                    core.logger.warning(message)
+                else:
+                    ui.notify(success_msg, type="positive" if saved else "info")
+                    core.logger.info(message)
+                if saved:
+                    await core.tracker_engine.refresh_tracker_data(incremental=True)
+                    core.event_bus.emit("ui_refresh_requested")
                 if on_success:
                     await on_success()
             else:
@@ -1267,7 +1281,7 @@ async def render_devops_form(
         if operation == "add":
             load_fn = item_handlers_setup.setup_add_tab_handlers(widgets)
         else:
-            load_fn = item_handlers_setup.setup_update_tab_handlers(widgets)
+            load_fn = item_handlers_setup.setup_update_tab_handlers(widgets, loaded_item)
 
         # Comments panel (update only) — the work item's discussion thread.
         # Shown in the board dialog and the hierarchy dialog alike.

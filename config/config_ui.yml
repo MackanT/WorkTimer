@@ -341,11 +341,14 @@ board_devops_forms:
         options: []
         with_input: false
         optional: true
+      # Update sends only the fields the user changed (src/work_items.py):
+      # the description may be left empty, which empties it in the tracker,
+      # and Assigned To's clear button unassigns.
       - name: description_editor
         label: Description
         type: editor_with_preview
         language: markdown
-        optional: False
+        optional: True
         render_function: render_and_sanitize_markdown
     rows:
       - [customer_name, work_item]
@@ -952,10 +955,8 @@ log_page:
 
 ## Board Page Settings ##
 board_settings:
-  # Work item states treated as "done" and hidden from the board
-  terminal_states:
-    - Closed
-    - Removed
+  # Done and removed items leave the board by the one Done rule (the state's
+  # category, src/board_data.py), not by a list of state names here.
   # How many most-recent items to show in the Done column when it's toggled on
   done_column_limit: 10
   # Priority number → Quasar color class

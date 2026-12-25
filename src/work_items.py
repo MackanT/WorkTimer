@@ -1,8 +1,10 @@
-"""Work-item writes both apps share (spec next-ui-build-7 D5): a card's move.
+"""Work-item reads and writes both apps share (spec next-ui-build-7 D5, D6):
+a card's move, and loading and saving one item.
 
 A plain module over a user's TrackerEngine, with no UI and no FastAPI:
-NiceGUI's Board (src/pages/board.py) moves its cards through it, and the
-API's move route answers what it answers.
+NiceGUI's Board (src/pages/board.py) moves its cards through it, NiceGUI's
+update dialog (src/ui/work_item_handlers.py) loads and saves through it, and
+the API's work-item routes answer what it answers.
 
 - **The tracker first.** `move` calls the customer's own tracker and writes
   WorkTimer's copy (the cached row, matched by customer + id, and the
@@ -32,19 +34,53 @@ API's move route answers what it answers.
   called. The tracker is the customer's tracker row's name
   (TrackerEngine.tracker_name), else its connection's kind, else "the
   tracker".
+- **Loading one item** (`load`, D6): its type, title, project and parent
+  from the cached row (matched by customer + id), and from the tracker's one
+  call (get_description) the description as markdown (Azure's HTML
+  converted, Jira's ADF text as its client flattens it) and the live state,
+  assignee, priority, board column and Done half. The live values that
+  differ from the copy are written through to it, as a sync would write
+  them, but never the changed date (see above). Not connected, or the call
+  failed: the cached values, with `connected` False or the reason in
+  `message`.
+- **Saving one item** (`update`, D6) sends only the keys it is given (state,
+  column, assignee, priority, description): never a board column it was not
+  asked to move, so an item in a split column's Done half stays there, and a
+  description only when it is one of them. None leaves a field, and "" clears
+  the assignee or the description (the trackers' convention, ticket 06).
+  - The fields first, in one call (Azure's single PATCH: all or nothing). A
+    refusal saves nothing and caches nothing, and answers the tracker's
+    message as a move's refusal does.
+  - Then the column, through `move`, so its refusal and its cache write are a
+    move's. A column the tracker refuses after the fields saved is a failure
+    that says so, with the fields cached.
+  - A save the tracker accepted with a warning (Jira's refused transition:
+    "Updated work item N — The workflow allows no move from …", as jira.py
+    words it) succeeds with that warning. The tracker is read once more then,
+    so the copy holds what it kept, not what was asked.
+  - The copy gets what the tracker accepted: the state (with its category in
+    the frame), the assignee and the priority. On a tracker whose status is
+    its column (Jira) a new status is the column too, as a move writes it.
+    `board_column_done` changes only when the column moved. The description
+    is not cached here: the data layer keeps the sync's search text of it,
+    which the next sync brings.
+  - Not connected: "Not connected to <tracker>", and nothing is sent.
 - Blocking calls (the tracker, a state lookup, the data layer) run in worker
   threads; the engine's frame is replaced, not changed in place, so a reader
   in another thread sees the old frame or the new one.
 """
 
 import asyncio
+import html
 import logging
 from dataclasses import dataclass, field
 
 import pandas as pd
 
 from . import board_data
+from .markdown_utils import convert_html_to_markdown
 from .trackers.process import COMBINED_COLUMNS, COMPLETED, guess_category
+from .work_tree import no_process
 
 # The tracker's name where the engine knows none.
 UNKNOWN_TRACKER = "the tracker"
@@ -56,6 +92,34 @@ _LABELS = ("Error: ",)
 # A combined target's column name, for the refusal of a type without one.
 _COLUMN_OF = {**{category: name for name, category in COMBINED_COLUMNS.items()},
               COMPLETED: board_data.DONE_COLUMN}
+
+UPDATE_KEYS = ("state", "column", "assignee", "priority", "description")
+"""What `update` takes, in the order it names them."""
+
+LABELS = {"state": "State", "column": "Board column", "assignee": "Assigned To",
+          "priority": "Priority", "description": "Description"}
+"""How a message names each key, as the forms label them."""
+
+# The keys sent as fields (the board column goes through `move`), by the
+# Azure names every tracker's update takes.
+_TRACKER_FIELDS = {"state": "System.State", "assignee": "System.AssignedTo",
+                   "priority": "Microsoft.VSTS.Common.Priority",
+                   "description": "System.Description"}
+
+# The keys "" clears (tracker_manager.CLEARABLE_FIELDS).
+_CLEARABLE = frozenset({"assignee", "description"})
+
+# The fields an update writes to the cached row, by the names the cache (and
+# the trackers' live values) use. The description is not among them: the
+# data layer keeps the sync's search text of it.
+_CACHED = {"state": "state", "assignee": "assigned_to", "priority": "priority"}
+
+# What puts a save's warnings after its message: jira.py's (and the Demo's
+# Helpdesk) "Updated work item N — <warning>; <warning>".
+_WARNING = " — "
+
+# The engine frame's state category stays as it is.
+_KEEP = object()
 
 
 @dataclass(frozen=True)
@@ -70,6 +134,59 @@ class MoveResult:
     fields: dict = field(default_factory=dict)
     """The cached row's fields written (update_devops_item_fields' names);
     empty when nothing was written."""
+    connected: bool = True
+    """False when it was refused because the tracker is not connected."""
+
+
+@dataclass(frozen=True)
+class Detail:
+    """One work item as the update forms show it (`load`)."""
+
+    customer: str
+    id: int
+    type: str
+    title: str
+    project: str | None
+    """Its tracker project; None for an item cached without one (Jira)."""
+    parent: board_data.Parent | None
+    """Its parent among the customer's cached items, or None."""
+    state: str
+    column: str | None
+    """Its board column; None without one (the task level). The status on a
+    tracker whose status is its column (Jira)."""
+    done_half: bool
+    """It sits in its split column's Done half (never on Jira, whose
+    `board_column_done` is its status category)."""
+    assignee: str | None
+    """As the tracker takes it back: Azure's uniqueName where it gives one
+    (the contacts list holds those), else the name; None when unassigned."""
+    priority: int | None
+    description: str
+    """Markdown; "" for none."""
+    connected: bool = True
+    message: str | None = None
+    """None when the live values are the tracker's; else why these are the
+    cached ones ("Not connected to <tracker>", or the tracker's error)."""
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    """What an update did."""
+
+    ok: bool
+    """Everything asked was saved (a warning aside)."""
+    message: str
+    """Saved: "#<id> updated: <labels>", or the warning. Refused: the
+    tracker's message, naming the tracker, or "Not connected to <tracker>"."""
+    sent: tuple = ()
+    """The keys sent, in calls the tracker answered with success
+    (UPDATE_KEYS' order, the column last; a warning says what it did not
+    keep); on a refused column move, the fields saved before it."""
+    warning: str | None = None
+    """The tracker saved, but not all of it, in its words (Jira's refused
+    transition)."""
+    fields: dict = field(default_factory=dict)
+    """The cached row's fields written (update_devops_item_fields' names)."""
     connected: bool = True
     """False when it was refused because the tracker is not connected."""
 
@@ -122,10 +239,86 @@ async def move(engine, customer, item_id, column=None, category=None) -> MoveRes
         log.warning(f"[BOARD] Moved #{wid} ({customer}) in {name}, but WorkTimer's copy was "
                     f"not written: {exc}")
         return MoveResult(True, f"{moved} (WorkTimer's copy follows at the next sync)")
-    _write_frame(engine, customer, wid, plan)
+    _write_frame(engine, customer, wid, plan.fields,
+                 plan.category if plan.state_changed else _KEEP)
     log.info(f"[BOARD] #{wid} '{_text(row.get('title'))}' ({customer}): "
              f"'{plan.source}' → '{plan.target}'")
     return MoveResult(True, moved, dict(plan.fields))
+
+
+async def load(engine, customer, item_id) -> Detail | None:
+    """The customer's item `item_id` for an update form: the cached row's
+    type, title, project and parent, and the tracker's live values and
+    description, which are written through to the copy where they differ.
+    None when the customer's cache does not hold the item. Not connected, or
+    the tracker's call failed: the cached values (`connected`, `message`)."""
+    row = board_data.cached_row(engine, customer, item_id)
+    if row is None:
+        return None
+    name = tracker_label(engine, customer)
+    parent = _parent(engine, customer, row.get("parent_id"))
+    if not engine.connected(customer):
+        return _cached_detail(engine, customer, row, parent, connected=False,
+                              message=f"Not connected to {name}")
+
+    read = await asyncio.to_thread(_read, engine, customer, row, parent, name)
+    wid = int(row["id"])
+    if read.detail is None:
+        _log(engine).warning(f"[BOARD] Could not read #{wid} ({customer}) from {name}: "
+                             f"{read.error}")
+        return _cached_detail(engine, customer, row, parent, connected=True,
+                              message=read.error)
+    if read.fields:
+        await _write_copy(engine, customer, wid, read.fields, read.category)
+    return read.detail
+
+
+async def update(engine, customer, item_id, changes) -> UpdateResult:
+    """Save `changes` (UPDATE_KEYS; None leaves a field, "" clears the
+    assignee or the description) to the customer's item `item_id`: the
+    fields first, then the column through `move`. Only those keys are sent.
+    WorkTimer's copy gets what the tracker accepted. ValueError for another
+    key, an empty state or column, or a priority that is no number."""
+    wanted = _wanted(changes)
+    name = tracker_label(engine, customer)
+    if engine is None or not engine.connected(customer):
+        return UpdateResult(False, f"Not connected to {name}", connected=False)
+    row = board_data.cached_row(engine, customer, item_id)
+    if row is None:
+        return UpdateResult(False, f"#{item_id} is not among {customer}'s items from {name}")
+    wid, log = int(row["id"]), _log(engine)
+    column = wanted.pop("column", None)
+    if not wanted and column is None:
+        return UpdateResult(True, f"#{wid}: nothing to update")
+
+    sent, fields, warning, note = (), {}, None, ""
+    if wanted:
+        saved = await asyncio.to_thread(_save, engine, customer, row, wanted, name)
+        if not saved.ok:
+            log.warning(f"[BOARD] Couldn't update #{wid} ({customer}): {saved.message}")
+            return UpdateResult(False, saved.message)
+        sent, warning = tuple(k for k in UPDATE_KEYS if k in wanted), saved.warning
+        if saved.fields:
+            if await _write_copy(engine, customer, wid, saved.fields, saved.category):
+                fields = dict(saved.fields)
+            else:
+                note = " (WorkTimer's copy follows at the next sync)"
+        (log.warning if warning else log.info)(
+            f"[BOARD] #{wid} ({customer}) updated in {name}: {_labels(sent)}"
+            + (f" — {warning}" if warning else ""))
+
+    if column is not None:
+        moved = await move(engine, customer, wid, column=column)
+        if not moved.ok:
+            if not sent:
+                return UpdateResult(False, moved.message, connected=moved.connected)
+            return UpdateResult(
+                False, f"Saved {_labels(sent)}, but #{wid} was not moved to {column}: "
+                       f"{moved.message}", sent, warning, fields)
+        sent += ("column",)
+        fields.update(moved.fields)
+    return UpdateResult(True, (warning or f"#{wid} updated: {_labels(sent)}") + note,
+                        sent, warning, fields)
 
 
 # ── internals ───────────────────────────────────────────────────────────────
@@ -228,14 +421,15 @@ def _category(engine, customer, project, wtype, state) -> str | None:
     return process.category(wtype, state) if process is not None else guess_category(state)
 
 
-def _refusal(engine, customer, name, text, ours) -> str:
-    """The tracker's refusal as a move answers it: naming the tracker."""
+def _refusal(engine, customer, name, text, ours, what="the move") -> str:
+    """The tracker's refusal (of `what`) as a move or an update answers it:
+    naming the tracker."""
     text = _text(text)
     for label in _LABELS:
         if text.startswith(label) and not ours:
             text = text[len(label):].strip()
     if not text:
-        return f"{_capital(name)} refused the move"
+        return f"{_capital(name)} refused {what}"
     if ours or _names_tracker(engine, customer, name, text):
         return text
     return f"{_capital(name)} says “{text}”"
@@ -248,9 +442,10 @@ def _names_tracker(engine, customer, name, text) -> bool:
     return any(n and n.lower() in low for n in names)
 
 
-def _write_frame(engine, customer, wid, plan) -> None:
-    """The move into the engine's frame: a new frame with the item's row
-    changed, its state's category with it where the frame keeps one."""
+def _write_frame(engine, customer, wid, fields, category=_KEEP) -> None:
+    """The cached `fields` into the engine's frame: a new frame with the
+    item's row changed, and the new state's `category` where the frame keeps
+    one (_KEEP: the state did not change)."""
     df = getattr(engine, "df", None)
     if df is None or df.empty:
         return
@@ -258,12 +453,242 @@ def _write_frame(engine, customer, wid, plan) -> None:
     if not mask.any():
         return
     df = df.copy()
-    for key, value in plan.fields.items():
+    for key, value in fields.items():
         if key in df.columns:
             df.loc[mask, key] = value
-    if plan.state_changed and "state_category" in df.columns:
-        df.loc[mask, "state_category"] = plan.category
+    if category is not _KEEP and "state_category" in df.columns:
+        df.loc[mask, "state_category"] = category
     engine.df = df
+
+
+async def _write_copy(engine, customer, wid, fields, category=_KEEP) -> bool:
+    """`fields` into WorkTimer's copy: the cached row (matched by customer +
+    id), then the engine's frame. False, logged, when the data layer failed:
+    the next sync brings them."""
+    try:
+        await engine.query_engine.function_db(
+            "update_devops_item_fields", work_item_id=wid, fields=fields,
+            customer_name=customer)
+    except Exception as exc:
+        _log(engine).warning(f"[BOARD] WorkTimer's copy of #{wid} ({customer}) was not "
+                             f"written: {exc}")
+        return False
+    _write_frame(engine, customer, wid, fields, category)
+    return True
+
+
+# ── load and update's internals ─────────────────────────────────────────────
+
+
+@dataclass
+class _Read:
+    """The tracker's answer to `load`."""
+
+    detail: Detail | None = None
+    error: str = ""
+    fields: dict = field(default_factory=dict)
+    """The cached row's fields that differ from the live values."""
+    category: object = _KEEP
+
+
+@dataclass
+class _Saved:
+    """The tracker's answer to an update's fields."""
+
+    ok: bool
+    message: str
+    warning: str | None = None
+    fields: dict = field(default_factory=dict)
+    """The cached row's fields to write: what the tracker accepted."""
+    category: object = _KEEP
+
+
+def _wanted(changes) -> dict:
+    """The keys an update sends, from `changes`: None (or a key left out)
+    leaves a field, "" clears the assignee or the description. ValueError
+    for another key, an empty state or column, or a priority that is no
+    number."""
+    changes = dict(changes or {})
+    unknown = sorted(set(changes) - set(UPDATE_KEYS))
+    if unknown:
+        raise ValueError(f"An update takes {', '.join(UPDATE_KEYS)}, not {', '.join(unknown)}")
+    wanted = {}
+    for key in UPDATE_KEYS:
+        value = changes.get(key)
+        if value is None:
+            continue
+        if key == "priority":
+            try:
+                wanted[key] = int(value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"The priority must be a number, not {value!r}") from None
+            continue
+        text = str(value) if key == "description" else str(value).strip()
+        if not text and key not in _CLEARABLE:
+            raise ValueError(f"The {LABELS[key].lower()} can't be cleared")
+        wanted[key] = text
+    return wanted
+
+
+def _read(engine, customer, row, parent, name) -> _Read:
+    """The live values of the cached `row`'s item, from the tracker's one
+    call, and the cached fields they change. Runs in a worker thread: the
+    tracker call and the state lookup may block."""
+    wid = int(row["id"])
+    try:
+        ok, raw, _format, live = engine.manager.get_description(customer, wid)
+    except Exception as exc:
+        return _Read(error=f"Could not reach {name}: {exc}")
+    if not ok:
+        return _Read(error=_refusal(engine, customer, name, raw, False, "the read"))
+    live = live or {}
+    # The status is the board column (Jira): no board fields of its own.
+    status_column = not engine.capabilities(customer).distinct_board_column
+    cached_state = _text(row.get("state"))
+    state = _text(live.get("state")) or cached_state
+    fields, category = {}, _KEEP
+    if state != cached_state:
+        category = _category(engine, customer, _text(row.get("project")) or None,
+                             _text(row.get("type")), state)
+        fields.update(_status_fields(state, category) if status_column else {"state": state})
+
+    column = _text(row.get("board_column"))
+    flag = _number(row.get("board_column_done")) or 0
+    if status_column:
+        column = state
+    else:
+        if "board_column" in live and _text(live["board_column"]) != column:
+            column = fields["board_column"] = _text(live["board_column"])
+        if "board_column_done" in live:
+            live_flag = int(bool(live["board_column_done"]))
+            if live_flag != flag:
+                flag = fields["board_column_done"] = live_flag
+    if "assigned_to" in live and _text(live["assigned_to"]) != _text(row.get("assigned_to")):
+        fields["assigned_to"] = _text(live["assigned_to"])
+    priority = _number(row.get("priority"))
+    if "priority" in live and _number(live["priority"]) != priority:
+        priority = fields["priority"] = _number(live["priority"])
+
+    detail = Detail(
+        customer=customer, id=wid, type=_text(row.get("type")), title=_text(row.get("title")),
+        project=_text(row.get("project")) or None, parent=parent, state=state,
+        column=column or None, done_half=bool(flag) and not no_process(engine, customer),
+        assignee=_assignee(live) if "assigned_to" in live else (
+            _text(row.get("assigned_to")) or None),
+        priority=priority, description=_markdown(raw))
+    return _Read(detail, fields=fields, category=category)
+
+
+def _save(engine, customer, row, wanted, name) -> _Saved:
+    """Send the `wanted` fields (no column) of the cached `row`'s item to
+    its tracker in one call, and decide what the copy gets. Runs in a worker
+    thread."""
+    wid = int(row["id"])
+    sent = {_TRACKER_FIELDS[key]: value for key, value in wanted.items()}
+    try:
+        ok, text = engine.manager.update_work_item_fields(customer, wid, sent, markdown=True)
+    except Exception as exc:
+        return _Saved(False, f"Could not reach {name}: {exc}")
+    text = _text(text)
+    if not ok:
+        return _Saved(False, _refusal(engine, customer, name, text, False, "the update"))
+    warning = text if _WARNING in text else None
+    if warning is None:
+        accepted = {_CACHED[key]: value for key, value in wanted.items() if key in _CACHED}
+    else:  # some of it was not kept: the copy gets what the tracker holds now
+        accepted = _kept(engine, customer, wid, wanted, name)
+    fields, category = _cache_fields(engine, customer, row, accepted)
+    return _Saved(True, text, warning, fields, category)
+
+
+def _kept(engine, customer, wid, wanted, name) -> dict:
+    """After a save with a warning: the wanted fields as the tracker holds
+    them now, in the cache's names; {} when it can't be read (the next sync
+    brings them)."""
+    try:
+        ok, _raw, _format, live = engine.manager.get_description(customer, wid)
+    except Exception:
+        ok, live = False, None
+    if not ok or not isinstance(live, dict):
+        _log(engine).warning(f"[BOARD] #{wid} ({customer}) saved with a warning, and "
+                             f"{name} could not be read again: the copy follows at the "
+                             f"next sync")
+        return {}
+    kept = {}
+    for key, cached in _CACHED.items():
+        if key in wanted and cached in live:
+            value = live[cached]
+            kept[cached] = _number(value) if key == "priority" else _text(value)
+    return kept
+
+
+def _cache_fields(engine, customer, row, accepted) -> tuple:
+    """(the cached row's fields, the frame's new state category or _KEEP)
+    for the `accepted` values (the cache's names). A state only where it
+    changed: on a tracker whose status is its column (Jira) with the column
+    and its Done flag, as a move writes them; elsewhere the state alone, the
+    column staying till the next sync."""
+    fields, category = {}, _KEEP
+    state = accepted.get("state")
+    if state and state != _text(row.get("state")):
+        category = _category(engine, customer, _text(row.get("project")) or None,
+                             _text(row.get("type")), state)
+        if engine.capabilities(customer).distinct_board_column:
+            fields["state"] = state
+        else:
+            fields.update(_status_fields(state, category))
+    for key in ("assigned_to", "priority"):
+        if key in accepted:
+            fields[key] = accepted[key]
+    return fields, category
+
+
+def _cached_detail(engine, customer, row, parent, connected, message) -> Detail:
+    """The cached `row` as a Detail: what `load` gives when the tracker
+    can't be asked."""
+    return Detail(
+        customer=customer, id=int(row["id"]), type=_text(row.get("type")),
+        title=_text(row.get("title")), project=_text(row.get("project")) or None,
+        parent=parent, state=_text(row.get("state")),
+        column=_text(row.get("board_column")) or None,
+        done_half=(bool(_number(row.get("board_column_done")))
+                   and not no_process(engine, customer)),
+        assignee=_text(row.get("assigned_to")) or None,
+        priority=_number(row.get("priority")),
+        description=_markdown(row.get("description")),
+        connected=connected, message=message)
+
+
+def _parent(engine, customer, parent_id) -> board_data.Parent | None:
+    """The item's parent among the customer's cached items (customer + id)."""
+    record = board_data.cached_row(engine, customer, parent_id)
+    if record is None:
+        return None
+    return board_data.Parent(int(record["id"]), _text(record.get("type")),
+                             _text(record.get("title")))
+
+
+def _assignee(live) -> str | None:
+    """The live assignee as the tracker takes it back: Azure's identity's
+    uniqueName (the update dialog's value), else its name; None when
+    unassigned."""
+    raw = live.get("assigned_to_raw")
+    if isinstance(raw, dict):
+        return _text(raw.get("uniqueName") or raw.get("displayName")) or None
+    return _text(raw) or _text(live.get("assigned_to")) or None
+
+
+def _markdown(raw) -> str:
+    """A description as markdown, as the update dialog has always shown it:
+    HTML (Azure's) converted, other text unescaped; "" for none."""
+    if not isinstance(raw, str):
+        raw = _text(raw)
+    text = convert_html_to_markdown(raw) if "<" in raw and ">" in raw else html.unescape(raw)
+    return text.replace("\r\n", "\n")
+
+
+def _labels(keys) -> str:
+    return ", ".join(LABELS[key] for key in keys)
 
 
 def _capital(name) -> str:
@@ -275,6 +700,20 @@ def _capital(name) -> str:
 def _log(engine) -> logging.Logger:
     """The engine's logger: the user's (events.user_logger)."""
     return getattr(engine, "log", None) or logging.getLogger(__name__)
+
+
+def _number(value) -> int | None:
+    """A whole number (a priority, a flag); None for None, NaN or anything
+    that is no number."""
+    try:
+        if value is None or pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _text(value) -> str:

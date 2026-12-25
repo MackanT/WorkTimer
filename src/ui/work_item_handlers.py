@@ -3,15 +3,104 @@ DevOps Work Item Handlers
 
 Custom handlers and event bindings for DevOps work item forms.
 These handle special logic for creating/updating work items and managing the description editor.
+
+The update dialog loads and saves through src/work_items.py (spec
+next-ui-build-7 D6), which the API shares: `load` fills the form from the
+item's cached row (matched by customer + id) and its tracker's live values,
+and `update` gets only what the user changed (LoadedItem): no re-sent board
+column, so an item in a split column's Done half stays there, and the
+description only when it was edited. An emptied description and a cleared
+Assigned To are sent as clears.
 """
 
-import html
 import re
 import asyncio
 from collections import defaultdict
+from dataclasses import dataclass, field
 
-from .. import helpers
+from nicegui import ui
+
+from .. import helpers, work_items
 from ..trackers.base import board_key
+
+# The update form's fields → work_items.update's keys.
+UPDATE_FIELDS = {"state": "state", "board_column": "column", "assigned_to": "assignee",
+                 "priority": "priority", "description_editor": "description"}
+
+
+def form_value(key, value):
+    """A field's value as the update form compares it: a priority as a
+    number (None for none), a description with its line ends as "\\n", any
+    other text stripped ("" for none)."""
+    if key == "priority":
+        try:
+            return None if value in (None, "") else int(value)
+        except (TypeError, ValueError):
+            return None
+    if key == "description":
+        return str(value or "").replace("\r\n", "\n")
+    return str(value or "").strip()
+
+
+@dataclass
+class LoadedItem:
+    """The work item an update form shows: the values it loaded, and the
+    fields the user changed since. A change is a browser event (as
+    work_item_forms._watch_user_edits counts them), so the form's own
+    refreshes and prefills never count; and only a field whose value then
+    differs from the loaded one is sent."""
+
+    customer: str | None = None
+    item_id: int | None = None
+    values: dict = field(default_factory=dict)
+    """work_items.update's key → the loaded value, as form_value gives it."""
+    touched: set = field(default_factory=set)
+    """The keys of the fields the user changed."""
+
+    def reset(self) -> None:
+        self.customer, self.item_id = None, None
+        self.values, self.touched = {}, set()
+
+    def set(self, detail: "work_items.Detail") -> None:
+        """What the form now shows: `detail`'s values; nothing changed yet."""
+        self.customer, self.item_id, self.touched = detail.customer, detail.id, set()
+        self.values = {
+            "state": form_value("state", detail.state),
+            "column": form_value("column", detail.column),
+            "assignee": form_value("assignee", detail.assignee),
+            "priority": detail.priority,
+            "description": form_value("description", detail.description),
+        }
+
+    def watch(self, widgets: dict) -> None:
+        """Count the user's changes in the update form's fields."""
+        for name, key in UPDATE_FIELDS.items():
+            element = getattr(widgets.get(name), "widget", None)
+            prop = getattr(element, "VALUE_PROP", None)
+            if prop:
+                element.on(f"update:{prop}", self._touch(key))
+
+    def _touch(self, key):
+        def touched(_e=None):
+            self.touched.add(key)
+        return touched
+
+    def changes(self, widgets: dict) -> dict:
+        """The fields the user changed to something other than what was
+        loaded, as work_items.update takes them: "" for a cleared assignee or
+        description; a state, column or priority left empty is no change."""
+        out = {}
+        for name, key in UPDATE_FIELDS.items():
+            widget = widgets.get(name)
+            if widget is None or key not in self.touched or key not in self.values:
+                continue
+            value = form_value(key, widget.value)
+            if value == self.values[key]:
+                continue
+            if value is None or (value == "" and key not in ("assignee", "description")):
+                continue
+            out[key] = value
+        return out
 
 
 class WorkItemHandlers:
@@ -107,19 +196,6 @@ class WorkItemHandlers:
             self.load_board_columns, customer, board_type,
             project if multi else None, key)
         return result if result is not None else (None, False)
-
-    async def _write_through_cache(self, work_item_id: int, fields: dict, customer_name: str = None):
-        """Persist live API field values to the local DB cache and reload the df."""
-        try:
-            await self.DO.query_engine.function_db(
-                "update_devops_item_fields",
-                work_item_id=work_item_id,
-                fields=fields,
-                customer_name=customer_name,
-            )
-            await self.DO.load_df()
-        except Exception as e:
-            self.LOG.warning(f"Write-through cache update failed for {work_item_id}: {e}")
 
     async def add_work_item(self, widgets):
         """
@@ -312,94 +388,32 @@ class WorkItemHandlers:
         except Exception as e:
             return False, f"Branch creation failed: {e}"
 
-    async def update_work_item(self, widgets):
-        """
-        Save the updated work item fields back to DevOps.
+    async def update_work_item(self, widgets, loaded: LoadedItem | None = None):
+        """Save what the user changed in the update form: the fields that
+        differ from what `loaded` loaded (LoadedItem.changes), through
+        work_items.update, which sends only those. A partial save (the fields,
+        then a refused column) keeps the saved values as the loaded ones, so
+        a second Update sends only the rest.
 
         Args:
             widgets: Dictionary of form widgets
+            loaded: What setup_update_tab_handlers' load filled the form with
 
         Returns:
-            Tuple of (success: bool, message: str)
+            work_items.UpdateResult
         """
-        c_name = widgets["customer_name"].value
-        work_item_display = widgets["work_item"].value
-        work_item_id = helpers.extract_devops_id(work_item_display)
+        if loaded is None or loaded.item_id is None:
+            return work_items.UpdateResult(False, "The work item's details have not loaded")
+        changes = loaded.changes(widgets)
+        result = await work_items.update(self.DO, loaded.customer, loaded.item_id, changes)
+        for key in result.sent:
+            loaded.values[key] = changes[key]
+        return result
 
-        fields_to_update = {}
-
-        description = widgets["description_editor"].value or ""
-        if description:
-            fields_to_update["System.Description"] = description
-
-        state = widgets.get("state")
-        if state and state.value:
-            fields_to_update["System.State"] = state.value
-
-        assigned_to = widgets.get("assigned_to")
-        if assigned_to and assigned_to.value:
-            fields_to_update["System.AssignedTo"] = assigned_to.value
-
-        priority = widgets.get("priority")
-        if priority and priority.value:
-            fields_to_update["Microsoft.VSTS.Common.Priority"] = int(priority.value)
-
-        is_markdown = (
-            getattr(widgets.get("description_editor"), "language", "markdown")
-            == "markdown"
-        )
-
-        if not self.DO or not self.DO.manager:
-            return (False, "DevOps manager not available")
-
-        # Update regular fields first (blocking API — run in a worker thread)
-        if fields_to_update:
-            status, msg = await asyncio.to_thread(
-                self.DO.manager.update_work_item_fields,
-                c_name, work_item_id, fields_to_update, markdown=is_markdown,
-            )
-            if not status:
-                self.LOG.error(f"Failed to update work item fields: {msg}")
-                return (False, f"Failed to update: {msg}")
-
-        # Move board column separately via REST if specified
-        board_column = widgets.get("board_column")
-        if board_column and board_column.value:
-            col_success, col_msg = await asyncio.to_thread(
-                self.DO.manager.set_board_column,
-                customer_name=c_name,
-                work_item_id=work_item_id,
-                column_name=board_column.value,
-            )
-            if not col_success:
-                self.LOG.warning(f"Board column move failed: {col_msg}")
-                return (True, f"Fields updated but column move failed: {col_msg}")
-
-        # Write-through: update local DB cache immediately so the board/df
-        # reflects the new state without waiting for the next incremental sync.
-        db_fields = {}
-        if state and state.value:
-            db_fields["state"] = state.value
-        if assigned_to and assigned_to.value:
-            db_fields["assigned_to"] = assigned_to.value
-        if priority and priority.value:
-            db_fields["priority"] = int(priority.value)
-        if board_column and board_column.value:
-            db_fields["board_column"] = board_column.value
-            db_fields["board_column_done"] = 0  # reset done-sub-state when moving columns
-        if db_fields:
-            await self.DO.query_engine.function_db(
-                "update_devops_item_fields",
-                work_item_id=int(work_item_id),
-                fields=db_fields,
-                customer_name=c_name,
-            )
-            await self.DO.load_df()
-
-        self.LOG.info(f"Work item {work_item_id} updated successfully")
-        return (True, f"Work item {work_item_id} updated successfully")
-
-    def setup_update_tab_handlers(self, widgets):
+    def setup_update_tab_handlers(self, widgets, loaded: LoadedItem | None = None):
+        """Fill the update form from work_items.load when its work item is
+        set, recording in `loaded` what it shows and what the user changes
+        since; Assigned To gets its clear button (which unassigns)."""
         editor_widget = widgets.get("description_editor")
         work_item_widget = widgets.get("work_item")
         customer_widget = widgets.get("customer_name")
@@ -408,98 +422,64 @@ class WorkItemHandlers:
         priority_widget = widgets.get("priority")
         board_column_widget = widgets.get("board_column")
         current_column_widget = widgets.get("current_column")
+        loaded = loaded if loaded is not None else LoadedItem()
+        loaded.watch(widgets)
+        if assigned_to_widget is not None:
+            assigned_to_widget.widget.props("clearable")
 
-        async def load_work_item_details(e):
-            c_name = customer_widget.value
-            work_item_display = work_item_widget.value
+        async def load_work_item_details(e=None):
+            c_name = customer_widget.value if customer_widget else None
+            work_item_display = work_item_widget.value if work_item_widget else None
             if not c_name or not work_item_display:
                 return
             work_item_id = helpers.extract_devops_id(work_item_display)
-            if not self.DO.manager:
+            loaded.reset()
+            # The cached row, matched by customer + id, and the tracker's one
+            # call (in a worker thread), its live values written through.
+            detail = await work_items.load(self.DO, c_name, work_item_id)
+            if detail is None:
+                self.LOG.warning(f"#{work_item_id} is not among {c_name}'s cached work items")
                 return
+            if detail.message:
+                self.LOG.warning(f"Work item #{detail.id} ({c_name}): {detail.message}; "
+                                 "showing the values from the last sync")
+                ui.notify(f"{detail.message}. These are the values from the last sync.",
+                          type="warning")
 
-            # --- b_type from df cache (not in description response) ---
-            b_type = work_item_display.split(":")[0].strip()
-            cached_col = ""
-            item_project = None
-            if self.DO.df is not None:
-                matches = self.DO.df[self.DO.df["id"] == int(work_item_id)]
-                if not matches.empty:
-                    cached_row = matches.iloc[0]
-                    b_type = str(cached_row.get("type", b_type))
-                    cached_col = str(cached_row.get("board_column", "") or "")
-                    project = cached_row.get("project")
-                    item_project = project if isinstance(project, str) else None
+            if editor_widget is not None:
+                editor_widget.value = detail.description
+            self._set_widget_value_safe(state_widget, detail.state, "string")
 
-            # --- Description + live scalar fields: one API call, free extra data ---
-            # Blocking API call — worker thread keeps the dialog responsive.
-            # get_description always returns (status, description, format, live_fields).
-            desc_status, description_raw, _fmt, live_fields = await asyncio.to_thread(
-                self.DO.manager.get_description, c_name, work_item_id
-            )
-
-            if desc_status:
-                is_html_content = bool(
-                    description_raw and ("<" in description_raw and ">" in description_raw)
-                )
-                description_clean = (
-                    helpers.convert_html_to_markdown(description_raw)
-                    if is_html_content
-                    else html.unescape(description_raw or "")
-                )
-                editor_widget.value = description_clean
-            else:
-                self.LOG.warning(f"Could not load description for {work_item_id}: {description_raw}")
-                editor_widget.value = ""
-
-            # Use live values from the API response (authoritative)
-            state_val = live_fields.get("state", "")
-            assigned_to_val = live_fields.get("assigned_to_raw") or live_fields.get("assigned_to", "")
-            priority_val = live_fields.get("priority")
-            current_col = str(live_fields.get("board_column", "") or "")
-
-            # Write-through: update cache if board_column (or other fields) drifted
-            if live_fields and desc_status:
-                fields_to_cache = {
-                    k: live_fields[k]
-                    for k in ("board_column", "board_column_done", "state", "assigned_to", "priority", "changed_date")
-                    if live_fields.get(k) is not None
-                }
-                cached_differs = cached_col != current_col
-                if cached_differs:
-                    self.LOG.debug(
-                        f"Board column drift detected for {work_item_id}: "
-                        f"cached='{cached_col}' live='{current_col}' — updating cache"
-                    )
-                if fields_to_cache:
-                    asyncio.ensure_future(
-                        self._write_through_cache(
-                            int(work_item_id), fields_to_cache, customer_name=c_name
-                        )
-                    )
-
-            # Populate scalar widgets
-            self._set_widget_value_safe(state_widget, state_val, "string")
-
-            # Ensure assignee options are refreshed for current customer before setting value.
-            # This prevents a parent-triggered async refresh from clearing the assigned value.
-            if assigned_to_widget and hasattr(assigned_to_widget, "refresh"):
-                await assigned_to_widget.refresh()
-            self._set_widget_value_safe(assigned_to_widget, assigned_to_val, "assignee")
-            self._set_widget_value_safe(priority_widget, priority_val, "int")
+            # The assignee options for the customer first, so a refresh the
+            # customer started can't clear the value set after it; the
+            # current assignee is offered too, so it shows and stays.
+            if assigned_to_widget is not None:
+                if hasattr(assigned_to_widget, "refresh"):
+                    await assigned_to_widget.refresh()
+                self._offer(assigned_to_widget, detail.assignee)
+                self._set_widget_value_safe(assigned_to_widget, detail.assignee, "assignee")
+            self._set_widget_value_safe(priority_widget, detail.priority, "int")
+            for widget in (assigned_to_widget, priority_widget):
+                if widget is not None and getattr(detail, UPDATE_FIELDS[widget.name]) is None:
+                    widget.widget.set_value(None)  # unassigned / no priority
 
             # Current column — readonly display
+            current_col = detail.column or ""
             if current_column_widget:
                 self._set_widget_value_safe(current_column_widget, current_col, "string")
                 current_column_widget.widget.props("readonly outlined")
+            loaded.set(detail)
 
             # Board column options from preloaded cache (API only called once
             # at startup) — the item's own project's board; a task has none.
-            if b_type in self.DO.task_types(c_name, item_project):
+            # "Move to Column" starts on the current column and is sent only
+            # when the user changes it.
+            c_type, item_project = detail.type, detail.project
+            if c_type in self.DO.task_types(c_name, item_project):
                 return
-            columns, col_status = await self._board_columns(c_name, b_type, item_project)
+            columns, col_status = await self._board_columns(c_name, c_type, item_project)
             if columns is None:
-                self.LOG.warning(f"Could not load board columns for {c_name}/{b_type}")
+                self.LOG.warning(f"Could not load board columns for {c_name}/{c_type}")
                 return
 
             if col_status and board_column_widget:
@@ -515,6 +495,21 @@ class WorkItemHandlers:
             work_item_widget.on("update:model-value", load_work_item_details)
 
         return load_work_item_details
+
+    @staticmethod
+    def _offer(widget, value) -> None:
+        """Add `value` to a select's options when it isn't one, so setting it
+        shows it (a select drops a value outside its options on update)."""
+        if not value:
+            return
+        options = widget.widget.options
+        if isinstance(options, list) and value not in options:
+            widget.widget.options = [*options, value]
+        elif isinstance(options, dict) and value not in options:
+            widget.widget.options = {**options, value: value}
+        else:
+            return
+        widget.widget.update()
 
     def setup_add_tab_handlers(self, widgets):
         """
