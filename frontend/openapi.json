@@ -9882,6 +9882,38 @@
         ]
       }
     },
+    "/api/tracker/connect": {
+      "post": {
+        "description": "Try again: when the user's trackers could not connect (not_connected,\nthe minute after a start that did not connect), end that pause and start\nthem again at once, in the background, and answer the status then,\nconnecting; poll GET /api/tracker/sync from there, as while they connect.\nIn any other state nothing more is started than GET /api/tracker/sync\nstarts, and the answer is its status: a ready engine is never restarted,\nand a start under way is not replaced.",
+        "operationId": "connect_trackers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Connect Trackers",
+        "tags": [
+          "tracker"
+        ]
+      }
+    },
     "/api/tracker/options": {
       "get": {
         "description": "The tracker section of the stop dialog for a timer on the project:\navailable false when its customer has no connected tracker. Never waits\nfor a connection: when the user's tracker engine is not running yet and\nthe customer has a tracker, it is started in the background and the\nanswer, at once, is syncing with no items; load the options again while\nthey say syncing. Within the 60 s after a start that did not connect,\navailable false, and nothing is started.",
@@ -9967,7 +9999,7 @@
     },
     "/api/tracker/sync": {
       "get": {
-        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background; within\na minute after a start that did not connect it is not_connected, and\nnothing is started.",
+        "description": "The user's tracker sync: whether their trackers are ready, whether a\nsync runs (whoever started it), when the last incremental and full\nsyncs ended and how their last Sync now or Full sync ended, the times\nin the user's zone. Never waits: while the trackers are not connected\nthe answer is connecting, and they are started in the background; within\na minute after a start that did not connect it is not_connected, and\nnothing is started (POST /api/tracker/connect tries again at once).",
         "operationId": "sync_status",
         "responses": {
           "200": {

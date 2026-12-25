@@ -4,8 +4,13 @@
  * sync line, and how the page stays current.
  *
  * - **The tabs:** GET /api/board (TABS_KEY), with the trackers' state.
- *   `retry` (the not-connected notice's Try again) asks for it and the sync
- *   status again at once.
+ * - **Try again** (useTryAgain, the not-connected notice's `retry`): POST
+ *   /api/tracker/connect, which ends the server's pause after the start that
+ *   did not connect and starts the trackers again at once (spec
+ *   next-ui-build-7 D17's Q35, ticket 32). Its answer, the status (then
+ *   `connecting`), becomes the sync status's, and the page follows it as any
+ *   check: the tabs load again as the state changed ("Connecting…"), and the
+ *   5 s checks bring the board, or the message again.
  * - **The filters** (useBoard), the views' BoardFilters:
  *   - a tab opens on its preferred type; changing tab keeps the type if the
  *     new tab has it, else takes its preferred type;
@@ -187,6 +192,33 @@ export function useSyncNow(status: SyncStatus | undefined): SyncNow {
   return { busy, ready: status?.state === "ready" && !busy, start: () => start.mutate() };
 }
 
+/**
+ * Try again: POST /api/tracker/connect starts the trackers again at once, and
+ * its answer is the sync status from then on. A status asked for before it,
+ * or while it was on its way, would land after it with `not_connected`: those
+ * are cancelled, as Sync now's are. A failure is notified, and the status and
+ * the tabs are asked for again.
+ */
+export function useTryAgain(): () => void {
+  const queryClient = useQueryClient();
+  const connect = useMutation({
+    mutationFn: () => api.post("/api/tracker/connect"),
+    onMutate: () => queryClient.cancelQueries({ queryKey: SYNC_STATUS_KEY }),
+    onSuccess: async (answer) => {
+      await queryClient.cancelQueries({ queryKey: SYNC_STATUS_KEY });
+      queryClient.setQueryData(SYNC_STATUS_KEY, answer);
+    },
+    onError: (error) => {
+      // A signed-out tab says so in its banner.
+      if (error instanceof SignedOutError) return;
+      notify(errorMessage(error), "error");
+      void queryClient.invalidateQueries({ queryKey: SYNC_STATUS_KEY });
+      void queryClient.invalidateQueries({ queryKey: TABS_KEY });
+    },
+  });
+  return () => connect.mutate();
+}
+
 // ── The tabs and the filters ────────────────────────────────────────────────
 
 /** GET /api/board: the trackers' state, the tabs and the combined board's levels. */
@@ -229,7 +261,7 @@ export interface Board {
   /** GET /api/tracker/sync's last answer. */
   status: SyncStatus | undefined;
   sync: SyncNow;
-  /** Try again: the sync status and the tabs asked for again at once. */
+  /** Try again: the trackers started again at once (useTryAgain). */
   retry: () => void;
   /** The tab shown (the Hierarchy's, and the Board's unless Combined); null with none. */
   tab: BoardTab | null;
@@ -263,6 +295,7 @@ export function useBoard(view: BoardView): Board {
   const tabs = useBoardTabs();
   const status = useSyncStatus();
   const sync = useSyncNow(status.data);
+  const retry = useTryAgain();
 
   // The tabs asked for before the status said they changed: their state then
   // says other than the status's (connected meanwhile, or the first sync
@@ -313,10 +346,7 @@ export function useBoard(view: BoardView): Board {
     loading: tabs.isPending || !userKnown,
     status: status.data,
     sync,
-    retry: () => {
-      void queryClient.invalidateQueries({ queryKey: SYNC_STATUS_KEY });
-      void queryClient.invalidateQueries({ queryKey: TABS_KEY });
-    },
+    retry,
     tab,
     filters,
     search,

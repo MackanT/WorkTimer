@@ -99,6 +99,8 @@ interface Server {
   start?: () => Response | Promise<Response>;
   /** GET /api/tracker/sync's answer in place of the status. */
   statusAnswer?: () => Response | Promise<Response>;
+  /** POST /api/tracker/connect's answer; by default connectAgain's. */
+  connect?: () => Response | Promise<Response>;
   asked: { method: string; path: string; body?: unknown }[];
 }
 
@@ -144,6 +146,9 @@ function mockServer(changes: Partial<Server> = {}) {
       if (method === "POST" && path === "/api/tracker/sync") {
         return server.start ? server.start() : startSync();
       }
+      if (method === "POST" && path === "/api/tracker/connect") {
+        return server.connect ? server.connect() : connectAgain();
+      }
       return json({ detail: "Not found" }, 404);
     }),
   );
@@ -153,6 +158,20 @@ function mockServer(changes: Partial<Server> = {}) {
 function startSync(): Response {
   server.status = { ...server.status, running: true };
   return json({ ...server.status, result_id: server.nextId++ }, 202);
+}
+
+/** Try again: within the pause the trackers start again at once (connecting); the status. */
+function connectAgain(): Response {
+  if (server.status.state === "not_connected") {
+    server.status = { ...server.status, state: "connecting" };
+  }
+  return json(server.status);
+}
+
+/** How often Try again was sent so far. */
+function connects(): number {
+  return server.asked.filter((call) => call.method === "POST" && call.path === "/api/tracker/connect")
+    .length;
 }
 
 /** A promise that settles only when the test releases it. */
@@ -675,20 +694,86 @@ describe("Sync", () => {
     await waitFor(() => expect(section.syncNow()).toBeEnabled());
   });
 
-  it("asks for the status again at once on Try again", async () => {
-    mockServer({
-      status: { ...READY, state: "not_connected", last_sync: null, last_full_sync: null },
+  describe("Try again", () => {
+    const NOT_CONNECTED: SyncStatus = {
+      ...READY,
+      state: "not_connected",
+      last_sync: null,
+      last_full_sync: null,
+    };
+
+    it("starts the trackers again at once, its answer the status, then follows them", async () => {
+      mockServer({ status: NOT_CONNECTED });
+      const section = renderSection();
+      const again = await within(section.sync()).findByRole("button", { name: TRY_AGAIN });
+      expect(connects()).toBe(0);
+      // No poll answers from here: Connecting… can only be Try again's answer.
+      const polls = held();
+      server.statusAnswer = async () => {
+        await polls.promise;
+        return json(server.status);
+      };
+
+      await section.user.click(again);
+
+      await waitFor(() => expect(section.sync()).toHaveTextContent(CONNECTING));
+      expect(connects()).toBe(1);
+      expect(section.sync()).not.toHaveTextContent(COULD_NOT_CONNECT);
+      expect(within(section.sync()).queryByRole("button", { name: TRY_AGAIN })).toBeNull();
+
+      // Connected: the next poll brings the times and Sync now.
+      server.statusAnswer = undefined;
+      polls.release();
+      server.status = READY;
+      await wait(SYNC_POLL_MS);
+      await waitFor(() => expect(section.syncNow()).toBeEnabled());
+      expect(section.times()).toEqual([
+        [LAST_SYNC, "Today, 15:40"],
+        [LAST_FULL_SYNC, "Monday 21 December, 09:12"],
+      ]);
+      expect(connects()).toBe(1);
+      expect(notifications).toEqual([]);
     });
-    const section = renderSection();
-    const again = await within(section.sync()).findByRole("button", { name: TRY_AGAIN });
-    const asked = statusAsked();
-    server.status = { ...READY, state: "connecting", last_sync: null, last_full_sync: null };
 
-    await section.user.click(again);
+    it("says it could not connect again when the new start did not either", async () => {
+      mockServer({ status: NOT_CONNECTED });
+      const section = renderSection();
+      await section.user.click(
+        await within(section.sync()).findByRole("button", { name: TRY_AGAIN }),
+      );
+      await waitFor(() => expect(section.sync()).toHaveTextContent(CONNECTING));
 
-    // Well before the next 2 s poll.
-    await waitFor(() => expect(statusAsked()).toBe(asked + 1), { timeout: SYNC_POLL_MS / 2 });
-    await waitFor(() => expect(section.sync()).toHaveTextContent(CONNECTING));
+      // The token is still refused: the message again, with Try again.
+      server.status = NOT_CONNECTED;
+      await wait(SYNC_POLL_MS);
+      const again = await within(section.sync()).findByRole("button", { name: TRY_AGAIN });
+      expect(section.sync()).toHaveTextContent(COULD_NOT_CONNECT);
+      expect(section.sync()).not.toHaveTextContent(CONNECTING);
+
+      await section.user.click(again);
+      await waitFor(() => expect(section.sync()).toHaveTextContent(CONNECTING));
+      expect(connects()).toBe(2);
+    });
+
+    it("notifies a failure, and asks for the status again", async () => {
+      mockServer({
+        status: NOT_CONNECTED,
+        connect: () => json({ detail: "WorkTimer had a problem" }, 500),
+      });
+      const section = renderSection();
+      const again = await within(section.sync()).findByRole("button", { name: TRY_AGAIN });
+      const asked = statusAsked();
+
+      await section.user.click(again);
+
+      await waitFor(() =>
+        expect(notifications).toEqual([
+          { text: "WorkTimer had a problem", intent: "error", sticky: false },
+        ]),
+      );
+      await waitFor(() => expect(statusAsked()).toBeGreaterThan(asked));
+      expect(section.sync()).toHaveTextContent(COULD_NOT_CONNECT);
+    });
   });
 
   it("says when no customer uses a tracker, buttons disabled, and asks no more", async () => {

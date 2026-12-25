@@ -13,11 +13,10 @@
  *   full sync, in the user's zone ("Today, 15:40", "Monday 21 December,
  *   09:12"), with Sync now and Full sync; "Connecting to your trackers…"
  *   while they connect; "Could not connect to your trackers. Check their
- *   tokens under Settings › Trackers." with Try again (the status asked for
- *   at once) when their last start did not connect (`not_connected`, spec
- *   next-ui-build-7 D17's Q31); and "No customer uses a tracker yet."
- *   without one; both buttons disabled then, and while a sync runs, whoever
- *   started it.
+ *   tokens under Settings › Trackers." with Try again when their last start
+ *   did not connect (`not_connected`, spec next-ui-build-7 D17's Q31); and
+ *   "No customer uses a tracker yet." without one; both buttons disabled
+ *   then, and while a sync runs, whoever started it.
  *   The one started here (POST /api/tracker/sync, which answers at once)
  *   reads "Syncing…" or "Syncing everything…" until a status says nothing
  *   runs, and its outcome is then a notification, an error one when it did
@@ -37,6 +36,14 @@
  *   over the next ask connects them again), so the card moves on by itself;
  *   it is asked for again when a tracker is saved or deleted, which restarts
  *   the connection.
+ *   Try again (spec next-ui-build-7 D17's Q35, ticket 32) is POST
+ *   /api/tracker/connect: the server ends its pause after the start that
+ *   did not connect and starts the trackers again at once, so a fixed token
+ *   or network need not wait for the pause to end. Its answer, the status
+ *   (then "Connecting to your trackers…"), is the card's from then on, the
+ *   status fetches in flight cancelled as for a sync started; the polls then
+ *   bring the times, or the message again. A failure is a notification, and
+ *   the status is asked for again.
  * - **Work item settings:** they move here with the Board; until then "Open
  *   the old Settings" loads NiceGUI's Settings on its Trackers tab.
  */
@@ -270,6 +277,22 @@ function Sync() {
       void queryClient.invalidateQueries({ queryKey: SYNC_KEY });
     },
   });
+  // Try again: the trackers started again at once, its answer the status.
+  const connect = useMutation({
+    mutationFn: () => api.post("/api/tracker/connect"),
+    // A status asked for before it, or while it was on its way, would say
+    // not_connected after it.
+    onMutate: () => queryClient.cancelQueries({ queryKey: SYNC_KEY }),
+    onSuccess: async (answer) => {
+      await queryClient.cancelQueries({ queryKey: SYNC_KEY });
+      queryClient.setQueryData(SYNC_KEY, answer);
+    },
+    onError: (error) => {
+      if (error instanceof SignedOutError) return;
+      notify(errorMessage(error), "error");
+      void queryClient.invalidateQueries({ queryKey: SYNC_KEY });
+    },
+  });
 
   const data = status.data;
   const result = data?.last_result ?? null;
@@ -309,7 +332,7 @@ function Sync() {
         <MessageBar intent="warning">
           <MessageBarBody>{COULD_NOT_CONNECT}</MessageBarBody>
           <MessageBarActions>
-            <Button onClick={() => void status.refetch()}>{TRY_AGAIN}</Button>
+            <Button onClick={() => connect.mutate()}>{TRY_AGAIN}</Button>
           </MessageBarActions>
         </MessageBar>
       )}

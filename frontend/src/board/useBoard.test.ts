@@ -91,6 +91,8 @@ interface Server {
   requests: string[];
   /** POST /api/tracker/sync's answer, instead of a started sync. */
   start?: () => Response;
+  /** POST /api/tracker/connect's answer, instead of the trackers started again. */
+  connect?: () => Response;
 }
 
 let server: Server;
@@ -113,6 +115,15 @@ function mockServer(given: Partial<Server> = {}): Server {
         return json({ ...server.status, result_id: 4 }, 202);
       }
       if (url.pathname === "/api/tracker/sync") return json(server.status);
+      if (url.pathname === "/api/tracker/connect" && method === "POST") {
+        if (server.connect) return server.connect();
+        // Within the pause the trackers start again at once: connecting.
+        if (server.status.state === "not_connected") {
+          server.status = { ...server.status, state: "connecting" };
+          server.board = { ...server.board, state: "connecting" };
+        }
+        return json(server.status);
+      }
       return json({ detail: "Not found" }, 404);
     }),
   );
@@ -126,6 +137,7 @@ function sent(request: string): number {
 
 const BOARD = "GET /api/board";
 const CHECK = "GET /api/tracker/sync";
+const CONNECT = "POST /api/tracker/connect";
 
 /** The hook in `view`, for user 3, with a client of the app's defaults. */
 function renderBoard(view: BoardView = "board") {
@@ -292,20 +304,83 @@ describe("staying current", () => {
     await waitFor(() => expect(result.current.tab?.key).toBe("Demo Helpdesk"));
   });
 
-  it("asks for the sync status and the tabs again at once on Try again (retry)", async () => {
-    mockServer({
-      board: { ...READY, state: "not_connected", tabs: [], combined_levels: [] },
-      status: { ...STATUS, state: "not_connected", last_sync: null, last_full_sync: null },
+  describe("Try again (retry)", () => {
+    const NOT_CONNECTED_BOARD: BoardTabs = {
+      ...READY,
+      state: "not_connected",
+      tabs: [],
+      combined_levels: [],
+    };
+    const NOT_CONNECTED: SyncStatus = {
+      ...STATUS,
+      state: "not_connected",
+      last_sync: null,
+      last_full_sync: null,
+    };
+
+    /** The hook, the trackers' last start not connected. */
+    async function renderNotConnected() {
+      mockServer({ board: NOT_CONNECTED_BOARD, status: NOT_CONNECTED });
+      const rendered = renderBoard();
+      await waitFor(() => expect(rendered.result.current.status?.state).toBe("not_connected"));
+      await waitFor(() => expect(rendered.result.current.tabs.data?.state).toBe("not_connected"));
+      expect([sent(CHECK), sent(BOARD), sent(CONNECT)]).toEqual([1, 1, 0]);
+      return rendered;
+    }
+
+    it("starts the trackers again at once, then follows them to the board", async () => {
+      const { result } = await renderNotConnected();
+
+      act(() => result.current.retry());
+
+      // Its answer is the status: connecting, and the tabs load again.
+      await waitFor(() => expect(result.current.status?.state).toBe("connecting"));
+      expect(sent(CONNECT)).toBe(1);
+      await waitFor(() => expect(result.current.tabs.data?.state).toBe("connecting"));
+
+      // Connected: the next check (5 s while connecting) brings the board.
+      server.board = READY;
+      server.status = STATUS;
+      await later(SYNC_RUNNING_CHECK_MS);
+      await waitFor(() => expect(result.current.tab?.key).toBe("Demo Helpdesk"));
+      expect(sent(CONNECT)).toBe(1);
+      expect(notifications).toEqual([]);
     });
-    const { result } = renderBoard();
-    await waitFor(() => expect(result.current.status?.state).toBe("not_connected"));
-    await waitFor(() => expect(result.current.tabs.data?.state).toBe("not_connected"));
-    expect([sent(CHECK), sent(BOARD)]).toEqual([1, 1]);
 
-    act(() => result.current.retry());
-    await later(0);
+    it("says it could not connect again when the new start did not either", async () => {
+      const { result } = await renderNotConnected();
 
-    expect([sent(CHECK), sent(BOARD)]).toEqual([2, 2]);
+      act(() => result.current.retry());
+      await waitFor(() => expect(result.current.tabs.data?.state).toBe("connecting"));
+
+      // The token is still refused: not connected again, Try again again.
+      server.board = NOT_CONNECTED_BOARD;
+      server.status = NOT_CONNECTED;
+      await later(SYNC_RUNNING_CHECK_MS);
+      await waitFor(() => expect(result.current.tabs.data?.state).toBe("not_connected"));
+      expect(result.current.status?.state).toBe("not_connected");
+
+      act(() => result.current.retry());
+      await waitFor(() => expect(result.current.tabs.data?.state).toBe("connecting"));
+      expect(sent(CONNECT)).toBe(2);
+    });
+
+    it("notifies a failure, and asks for the status and the tabs again", async () => {
+      const { result } = await renderNotConnected();
+      server.connect = () => json({ detail: "WorkTimer had a problem" }, 500);
+
+      act(() => result.current.retry());
+
+      await waitFor(() =>
+        expect(notifications).toEqual([
+          { text: "WorkTimer had a problem", intent: "error", sticky: false },
+        ]),
+      );
+      // The tabs only because of the failure: the 5 s checks find no change.
+      await waitFor(() => expect(sent(BOARD)).toBe(2));
+      expect(sent(CHECK)).toBeGreaterThanOrEqual(2);
+      expect(result.current.status?.state).toBe("not_connected");
+    });
   });
 
   it("loads the board again when the last sync changed, in either app", async () => {
@@ -519,8 +594,16 @@ describe("the filters", () => {
   });
 
   it("take the search 250 ms after the last key, trimmed; Incl. done only with one", async () => {
+    // Time stands still: only `later` moves it, so how long the test itself
+    // takes (a busy runner) never decides what is due. Without waitFor, which
+    // needs time to pass, the hook loads as `later(0)` lets the answers in.
+    vi.useFakeTimers({ now: NOW, shouldAdvanceTime: false });
     mockServer();
-    const { result } = await renderLoaded();
+    const { result } = renderBoard();
+    const loaded = () => result.current.tab !== null && result.current.status !== undefined;
+    for (let tries = 0; tries < 20 && !loaded(); tries++) await later(0);
+    expect(result.current.tab?.key).toBe("Demo Helpdesk");
+    expect(result.current.status).toEqual(STATUS);
     act(() => result.current.setInclDone(true));
     expect(result.current.filters.done).toBe(false); // no search
 

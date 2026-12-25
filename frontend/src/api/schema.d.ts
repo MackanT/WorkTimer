@@ -1174,6 +1174,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracker/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Trackers
+         * @description Try again: when the user's trackers could not connect (not_connected,
+         *     the minute after a start that did not connect), end that pause and start
+         *     them again at once, in the background, and answer the status then,
+         *     connecting; poll GET /api/tracker/sync from there, as while they connect.
+         *     In any other state nothing more is started than GET /api/tracker/sync
+         *     starts, and the answer is its status: a ready engine is never restarted,
+         *     and a start under way is not replaced.
+         */
+        post: operations["connect_trackers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tracker/options": {
         parameters: {
             query?: never;
@@ -1215,7 +1241,7 @@ export interface paths {
          *     in the user's zone. Never waits: while the trackers are not connected
          *     the answer is connecting, and they are started in the background; within
          *     a minute after a start that did not connect it is not_connected, and
-         *     nothing is started.
+         *     nothing is started (POST /api/tracker/connect tries again at once).
          */
         get: operations["sync_status"];
         put?: never;
@@ -7955,6 +7981,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connect_trackers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

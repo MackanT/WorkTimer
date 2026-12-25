@@ -91,6 +91,17 @@ a sync: the page polls the status while it runs. refresh_tracker_data
 answers nothing, so a sync that set neither stamp ended without a status
 (no connection, or the tracker's fetch failed): not ok, "see the Log",
 where the engine wrote why.
+
+POST /api/tracker/connect is Try again, on the Board and in Settings ›
+Trackers (spec next-ui-build-7 D17's Q35, ticket 32): in `not_connected` it
+ends the user's pause and starts their trackers again at once, in the
+background, as a tracker write restarts them
+(core.app.restart_tracker_engine_in_background), so a token fixed or a
+network back is tried without waiting for the minute to end; it answers the
+status then (`connecting`). In any other state it starts nothing GET
+/api/tracker/sync would not: a ready engine is never restarted, nor a start
+under way replaced. It takes no request id: a repeat finds the start under
+way, and a start that did not connect again is one more try.
 """
 
 import asyncio
@@ -284,7 +295,7 @@ async def sync_status(user: CurrentUser) -> JSONResponse:
     in the user's zone. Never waits: while the trackers are not connected
     the answer is connecting, and they are started in the background; within
     a minute after a start that did not connect it is not_connected, and
-    nothing is started."""
+    nothing is started (POST /api/tracker/connect tries again at once)."""
     state, engine = await _sync_state(user)
     return JSONResponse(jsonable_encoder(await _sync_status(user, state, engine)))
 
@@ -318,6 +329,23 @@ async def start_sync(user: CurrentUser, body: StartSync) -> JSONResponse:
     return JSONResponse(jsonable_encoder(started), status_code=202)
 
 
+@router.post("/tracker/connect", response_model=SyncStatus)
+async def connect_trackers(user: CurrentUser) -> JSONResponse:
+    """Try again: when the user's trackers could not connect (not_connected,
+    the minute after a start that did not connect), end that pause and start
+    them again at once, in the background, and answer the status then,
+    connecting; poll GET /api/tracker/sync from there, as while they connect.
+    In any other state nothing more is started than GET /api/tracker/sync
+    starts, and the answer is its status: a ready engine is never restarted,
+    and a start under way is not replaced."""
+    state, engine = await _sync_state(user)
+    # No await from the state to the restart: two requests never restart twice.
+    if state == "not_connected":
+        core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
+        state, engine = await _sync_state(user)
+    return JSONResponse(jsonable_encoder(await _sync_status(user, state, engine)))
+
+
 async def _sync_state(user: ApiUser) -> tuple[SyncState, object | None]:
     """The user's sync state, and their engine when it is ready: none
     without a tracker connection; else ready with an engine; else
@@ -326,7 +354,8 @@ async def _sync_state(user: ApiUser) -> tuple[SyncState, object | None]:
     Q35): NOT_CONNECTED (a timeout or an error) or NO_CUSTOMERS (every
     tracker refused, as an expired token is), when nothing is started; else
     connecting, which starts it in the background, as the options do: never
-    twice. Once the pause is over the next call connects again."""
+    twice. Once the pause is over, or ended by POST /api/tracker/connect,
+    the next call connects again."""
     connections = await user.call("get_tracker_connections")
     if connections.empty:
         return "none", None
