@@ -47,7 +47,8 @@ Changes take effect immediately (no restart needed).
 
 **Q: A customer is missing from the contacts panel**
 
-- Customers are added here manually (Add customer button) — the list is independent of the database.
+- The list holds every customer linked to a tracker (*Data Input → Customers → Update*), plus any other customer already in the file — a customer's entry is written to the file on its first edit.
+- A customer with no tracker, or a disabled one, shows only once it's in the file: add it with the **Add customer** button.
 
 **Q: Assignee dropdown is empty when creating a work item**
 
