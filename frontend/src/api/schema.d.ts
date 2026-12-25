@@ -2111,7 +2111,7 @@ export interface components {
             label: string;
             /**
              * Last Sync
-             * @description The customer's last sync as WorkTimer keeps it, its sync watermark: the newest change among its cached items, where its next incremental sync starts, in the user's zone; null with nothing cached
+             * @description When a sync last wrote any of the customer's cached items (a sync that found no changes writes none, so it is never later than the last sync), in the user's zone; null with nothing cached
              */
             last_sync: string | null;
             /**

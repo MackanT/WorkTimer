@@ -9,9 +9,12 @@ runs tracker_engine_for) and never waited for, or while it waits out the
 pause after a connect that failed; else `ready`. Besides it: whether the
 first sync runs with nothing cached (`syncing`), the Board's tabs and the
 combined board's levels. A tab carries its customer, colour and tracker
-project, its tracker's name, type and connection, its customer's sync
-watermark in the user's zone, its types and whether its moves change the
-state.
+project, its tracker's name, type and connection, its customer's last sync
+in the user's zone, its types and whether its moves change the state. The
+last sync is when a sync last wrote any of the customer's cached items, the
+latest synced_at (ticket 24, spec D17's Q30), not the sync watermark (the
+newest change among them, often far older than the sync that cached it),
+which stays the incremental sync's starting point.
 
 GET /api/board/items answers one tab's board for a type (`tab`, `type`), or
 the combined board on a level (`combined=true`, `level`): its columns with
@@ -86,9 +89,9 @@ async def board(user: CurrentUser) -> JSONResponse:
         return _answer(BoardTabs(state=state, syncing=False, tabs=[], combined_levels=[]))
     customers = await _own_customers(user)
     kinds = _tracker_kinds(await user.call("get_tracker_types"))
-    watermarks = _watermarks(await user.call("get_devops_watermarks"))
+    synced = _last_synced(await user.call("get_work_items_last_synced"))
     zone = await user.timezone()
-    tabs = [_tab(tab, kinds, watermarks, zone)
+    tabs = [_tab(tab, kinds, synced, zone)
             for tab in board_data.boards(engine, customers) if tab.customer_id is not None]
     return _answer(BoardTabs(
         state=state, syncing=bool(engine.syncing and engine.df is None), tabs=tabs,
@@ -203,17 +206,17 @@ def _tracker_kinds(frame: pd.DataFrame) -> dict:
     return dict(zip(frame["tracker_name"], frame["itype"]))
 
 
-def _watermarks(frame: pd.DataFrame) -> dict:
-    """{customer name: its sync watermark}: the newest change among its
-    cached items (UTC, ISO), where its next incremental sync starts."""
+def _last_synced(frame: pd.DataFrame) -> dict:
+    """{customer name: when a sync last wrote any of its cached items} (UTC,
+    ISO); a customer with nothing cached is not in it."""
     if frame.empty:
         return {}
-    return {name: stamp for name, stamp in zip(frame["customer_name"], frame["max_changed_date"])
+    return {name: stamp for name, stamp in zip(frame["customer_name"], frame["last_synced"])
             if isinstance(stamp, str) and stamp}
 
 
 def _in_zone(stamp: str | None, zone: tzinfo) -> datetime | None:
-    """A watermark (UTC, without an offset) in the user's zone."""
+    """A time from the data layer (UTC, without an offset) in the user's zone."""
     if not stamp:
         return None
     try:
@@ -225,12 +228,12 @@ def _in_zone(stamp: str | None, zone: tzinfo) -> datetime | None:
     return moment.astimezone(zone).replace(microsecond=0)
 
 
-def _tab(tab: board_data.Tab, kinds: dict, watermarks: dict, zone: tzinfo) -> BoardTab:
+def _tab(tab: board_data.Tab, kinds: dict, synced: dict, zone: tzinfo) -> BoardTab:
     return BoardTab(
         key=tab.key, label=tab.label, customer_id=tab.customer_id, customer=tab.customer,
         project=tab.project, color=card_color(tab.color), tracker=tab.tracker,
         kind=kinds.get(tab.tracker), connected=tab.connected,
-        last_sync=_in_zone(watermarks.get(tab.customer), zone), types=list(tab.types),
+        last_sync=_in_zone(synced.get(tab.customer), zone), types=list(tab.types),
         preferred_type=tab.preferred_type, moves_state=list(tab.moves_state))
 
 

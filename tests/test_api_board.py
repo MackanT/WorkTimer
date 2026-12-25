@@ -1,7 +1,9 @@
 """The Board's API (spec next-ui-build-7 D8, ticket 09): GET /api/board (the
 state, the tabs and the combined levels) and GET /api/board/items (a tab's
 or the combined board's columns, cards and Done zone, searched on the
-server).
+server). A tab's last sync is when a sync last wrote its customer's items
+(ticket 24, D17's Q30), set here as the admin where a test needs a known
+time.
 
 With the Demo tracker (WORKTIMER_DEMO=1), as the seed sets it up: user 1's
 Demo Webshop on both its projects (Webshop on Agile, main; Data Platform on
@@ -17,6 +19,8 @@ import contextlib
 import logging
 import threading
 import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -30,6 +34,7 @@ from src import globals as wt_globals
 from src.api import routes_board, routes_tracker
 from src.auth import ACCESS_HEADER, AuthConfig
 from src.core import app as core_app
+from src.trackers import demo
 from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP, DemoJiraProvider, DemoProvider
 
 SYNC_SECONDS = 15
@@ -39,6 +44,10 @@ WEBSHOP_TAB, PLATFORM_TAB = f"{SHOP} · {WEBSHOP}", f"{SHOP} · {DATA_PLATFORM}"
 SHOP_COLOR, HELP_COLOR = "#a3e635", "#a78bfa"
 NOT_READY = {"syncing": False, "tabs": [], "combined_levels": []}
 NO_ITEMS = {"columns": [], "done": {"column": None, "count": 0, "recent": []}}
+STOCKHOLM = ZoneInfo("Europe/Stockholm")  # the user's zone by default
+# An earlier sync's write: after the Demo's changes (27 and 28 Nov), so it
+# is never the watermark.
+EARLIER = datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
 
 
 def _quiet(name="test.api_board") -> logging.Logger:
@@ -138,12 +147,13 @@ def db(app_db, tmp_path):
 
 
 @pytest.fixture
-def helpdesk_down(db, monkeypatch):
+def helpdesk_down(db, app_db, monkeypatch):
     """The Helpdesk's tracker does not connect; its items are cached from an
-    earlier sync."""
+    earlier sync, on EARLIER."""
     earlier = DemoJiraProvider(_quiet(), project_name=HELPDESK)
     earlier.customer_name = HELP
     db.update_devops_data(df=earlier.fetch_work_items(), mode="merge")
+    _set_synced(app_db, _customer_ids(db)[HELP], EARLIER)
 
     def down(self):
         raise ConnectionError("The Helpdesk does not answer")
@@ -244,13 +254,48 @@ def _user_key(app_db, sub: str) -> int:
     return key
 
 
+def _set_synced(app_db, customer_id: int, moment: datetime, ids=None) -> None:
+    """As a sync at `moment` left them: the customer's cached items, or only
+    those of `ids`, written then (as the admin, whoever's they are)."""
+    only = " and bk_work_item = any(%s)" if ids else ""
+    with psycopg.connect(app_db) as admin:
+        admin.execute(f"update work_items set synced_at = %s where fk_customer = %s{only}",
+                      (moment, customer_id, *([list(ids)] if ids else [])))
+
+
+def _newest_sync(app_db, customer_id: int) -> datetime:
+    """The latest synced_at of the customer's cached items (as the admin)."""
+    with psycopg.connect(app_db) as admin:
+        [(moment,)] = admin.execute(
+            "select max(synced_at) from work_items where fk_customer = %s",
+            (customer_id,)).fetchall()
+    return moment
+
+
+def _as_answered(moment: datetime, zone=STOCKHOLM) -> str:
+    """A time as the API answers it: in the zone, to the second."""
+    return moment.astimezone(zone).replace(microsecond=0).isoformat()
+
+
+def _tabs(client, headers=None) -> dict:
+    """{tab key: the tab}."""
+    return {t["key"]: t for t in _board(client, headers)["tabs"]}
+
+
 # ── GET /api/board ──────────────────────────────────────────────────────────
 
 
 @pytest.mark.postgres
-def test_the_tabs_with_their_kinds_types_and_last_sync(client, db):
-    board = _ready(client)
+def test_the_tabs_with_their_kinds_types_and_last_sync(client, db, app_db):
+    _ready(client)
     ids = _customer_ids(db)
+    # As earlier syncs wrote them: the newest write of a customer's items is
+    # its last sync, one of the Data Platform's for both Webshop tabs.
+    _set_synced(app_db, ids[HELP], EARLIER)
+    _set_synced(app_db, ids[HELP], datetime(2026, 12, 20, 8, 15, tzinfo=timezone.utc), ids=[105])
+    _set_synced(app_db, ids[SHOP], datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc))
+    _set_synced(app_db, ids[SHOP], datetime(2026, 12, 24, 9, 30, tzinfo=timezone.utc), ids=[205])
+    board = _board(client)
 
     assert board["syncing"] is False
     assert [t["key"] for t in board["tabs"]] == [HELP, WEBSHOP_TAB, PLATFORM_TAB]  # no Acme
@@ -261,22 +306,54 @@ def test_the_tabs_with_their_kinds_types_and_last_sync(client, db):
         "key": HELP, "label": HELP, "customer_id": ids[HELP], "customer": HELP,
         "project": None, "color": HELP_COLOR, "tracker": "Demo board", "kind": "demo",
         "connected": True,
-        "last_sync": "2026-11-27T12:50:00+01:00",  # its newest change, in Stockholm
+        "last_sync": "2026-12-20T09:15:00+01:00",  # its newest write, in Stockholm
         "types": ["Sub-task", "Story", "Epic"], "preferred_type": "Story", "moves_state": []}
     assert webshop == {
         "key": WEBSHOP_TAB, "label": WEBSHOP_TAB, "customer_id": ids[SHOP], "customer": SHOP,
         "project": WEBSHOP, "color": SHOP_COLOR, "tracker": "Demo board", "kind": "demo",
-        "connected": True, "last_sync": "2026-11-28T11:40:00+01:00",
+        "connected": True, "last_sync": "2026-12-24T10:30:00+01:00",
         "types": ["Task", "User Story", "Feature", "Epic"], "preferred_type": "User Story",
         "moves_state": ["Task"]}
     assert (platform["project"], platform["types"], platform["preferred_type"],
             platform["moves_state"]) == (DATA_PLATFORM, ["Task", "Issue", "Epic"], "Issue",
                                          ["Task"])
-    assert platform["last_sync"] == webshop["last_sync"]  # the customer's watermark
+    assert platform["last_sync"] == webshop["last_sync"]  # the customer's last sync
 
     # The user's zone, read on every request.
     db.set_user_timezone("America/New_York")
-    assert _board(client)["tabs"][1]["last_sync"] == "2026-11-28T05:40:00-05:00"
+    assert _board(client)["tabs"][1]["last_sync"] == "2026-12-24T04:30:00-05:00"
+
+
+@pytest.mark.postgres
+def test_a_tabs_last_sync_moves_when_a_sync_writes_its_items(client, db, app_db, monkeypatch):
+    _ready(client)
+    ids = _customer_ids(db)
+    for customer in (HELP, SHOP):
+        _set_synced(app_db, ids[customer], EARLIER)
+    assert _tabs(client)[HELP]["last_sync"] == _as_answered(EARLIER)
+    # The Helpdesk changes one item, the change dated after its watermark
+    # (27 Nov) and before EARLIER, and Sync now writes it.
+    monkeypatch.setattr(demo, "_now", lambda: "2026-11-29T08:00:00Z")  # the tracker's clock
+    helpdesk = core_app.get_tracker_engine(1).manager.clients[HELP]
+    assert helpdesk.update_work_item_fields(105, {"Microsoft.VSTS.Common.Priority": 1})[0]
+
+    started = client.post("/api/tracker/sync", json={"full": False})
+    assert started.status_code == 202, started.text
+    _ready(client)
+    assert client.get("/api/tracker/sync").json()["last_result"]["ok"] is True
+
+    written = _newest_sync(app_db, ids[HELP])
+    assert written > EARLIER
+    tabs = _tabs(client)
+    assert tabs[HELP]["last_sync"] == _as_answered(written)  # it moved to the sync's write
+    # The watermark moved to the change only, older than the write: not it.
+    marks = {r["customer_name"]: r["max_changed_date"]
+             for r in db.get_devops_watermarks().to_dict("records")}
+    assert marks[HELP] == "2026-11-29T08:00:00"
+    assert tabs[HELP]["last_sync"] != "2026-11-29T09:00:00+01:00"
+    # The sync found no change of the Webshop's, so wrote none of its items.
+    assert tabs[WEBSHOP_TAB]["last_sync"] == tabs[PLATFORM_TAB]["last_sync"] == _as_answered(
+        EARLIER)
 
 
 @pytest.mark.postgres
@@ -316,7 +393,7 @@ def test_a_tracker_that_is_not_connected_keeps_its_cached_cards(client, helpdesk
     helpdesk = tabs[HELP]
     assert (helpdesk["connected"], helpdesk["tracker"], helpdesk["kind"]) == (
         False, "Demo board", "demo")
-    assert helpdesk["last_sync"] == "2026-11-27T12:50:00+01:00"  # the items' last sync
+    assert helpdesk["last_sync"] == _as_answered(EARLIER)  # the items' last sync
     # Its own cached types, never the Webshop's tracker's; still no task level.
     assert (helpdesk["types"], helpdesk["preferred_type"], helpdesk["moves_state"]) == (
         ["Sub-task", "Story", "Epic"], "Story", [])
@@ -504,6 +581,31 @@ def test_another_users_customers_are_never_listed(client, db, app_db, tmp_path, 
 
     monkeypatch.setattr(auth, "_config", AuthConfig())  # user 1 again: theirs as before
     assert _board(client)["tabs"] == mine["tabs"]
+
+
+@pytest.mark.postgres
+def test_another_users_items_never_count_in_a_tabs_last_sync(client, db, app_db, tmp_path,
+                                                             monkeypatch):
+    _ready(client)
+    _set_synced(app_db, _customer_ids(db)[HELP], EARLIER)
+    # Ada has a Demo Helpdesk too, the same name on Ada's own tracker, its
+    # items written by Ada's own sync since.
+    monkeypatch.setattr(auth, "_config", CONFIG)
+    monkeypatch.setattr(auth, "_verifier", verifier())
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+    _board(client, ada)  # Ada's first sign-in
+    layer = _data_layer(_user_key(app_db, ADA), tmp_path)
+    layer.insert_tracker("Demo board", "demo", org_url=DEMO_ORG, pat_token="no token needed")
+    layer.insert_customer(HELP, "2025-01-01", 1000, tracker_name="Demo board",
+                          tracker_project=HELPDESK)
+    _ready(client, ada)
+    hers = _customer_ids(layer)[HELP]
+    later = datetime(2026, 12, 23, 14, 5, tzinfo=timezone.utc)
+    _set_synced(app_db, hers, later)
+
+    assert _tabs(client, ada)[HELP]["last_sync"] == "2026-12-23T15:05:00+01:00"
+    monkeypatch.setattr(auth, "_config", AuthConfig())  # user 1 again
+    assert _tabs(client)[HELP]["last_sync"] == _as_answered(EARLIER)  # never Ada's
 
 
 def test_the_board_routes_need_a_sign_in(client, hosted):

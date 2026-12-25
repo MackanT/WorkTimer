@@ -1788,9 +1788,9 @@ class BoardTab(BaseModel):
         description="The customer's tracker is connected. False: the tab shows the items of "
                     "its last sync, read-only, under the not-connected banner")
     last_sync: AwareDatetime | None = Field(
-        description="The customer's last sync as WorkTimer keeps it, its sync watermark: the "
-                    "newest change among its cached items, where its next incremental sync "
-                    "starts, in the user's zone; null with nothing cached")
+        description="When a sync last wrote any of the customer's cached items (a sync that "
+                    "found no changes writes none, so it is never later than the last sync), "
+                    "in the user's zone; null with nothing cached")
     types: list[str] = Field(
         description="Its work-item types, leaf first with the task level first: the type chips")
     preferred_type: str = Field(
