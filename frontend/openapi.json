@@ -833,6 +833,27 @@
         "title": "BoardDoneZone",
         "type": "object"
       },
+      "BoardFocusOption": {
+        "description": "One of the Focus choices: an item above the working level.",
+        "properties": {
+          "id": {
+            "description": "The item's id, as GET /api/board/tree takes it (focus=)",
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "description": "What the choice reads: \"<type> #<id>: <title>\"",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "BoardFocusOption",
+        "type": "object"
+      },
       "BoardItems": {
         "description": "One tab's board for a type, or the combined board on a level (GET\n/api/board/items): its columns with the cards the search finds, and its\nDone zone.",
         "properties": {
@@ -892,6 +913,27 @@
           "title"
         ],
         "title": "BoardParent",
+        "type": "object"
+      },
+      "BoardProgress": {
+        "description": "An upper-level item's \"N of M done\": the working-level items of its\nwhole subtree, by level (not by the names Epic and Feature), every state\ncounted, shown or not, Removed left out.",
+        "properties": {
+          "done": {
+            "description": "How many of them are done",
+            "title": "Done",
+            "type": "integer"
+          },
+          "total": {
+            "description": "How many there are; may be 0 (\"0 of 0 done\")",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "total"
+        ],
+        "title": "BoardProgress",
         "type": "object"
       },
       "BoardTab": {
@@ -1071,6 +1113,198 @@
           "combined_levels"
         ],
         "title": "BoardTabs",
+        "type": "object"
+      },
+      "BoardTree": {
+        "description": "One tab's Hierarchy (GET /api/board/tree): its tree as indented rows,\nthe Focus choices and the board columns in view.",
+        "properties": {
+          "columns": {
+            "description": "The board columns of the rows in view and their tasks that are not done, sorted: one colour each (the BOARD COLUMN legend)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "default_focus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item the tree opens focused on, without a focus asked for: the first root-level item by id when the whole tree has over 60 rows (folded tasks not counted); null: it opens whole",
+            "title": "Default Focus"
+          },
+          "focus_options": {
+            "description": "Focus, after \"Whole tree\": every shown item above the working level, root level first, then by id",
+            "items": {
+              "$ref": "#/components/schemas/BoardFocusOption"
+            },
+            "title": "Focus Options",
+            "type": "array"
+          },
+          "rows": {
+            "description": "The rows in tree order: the focused item's subtree, or the whole tree; done and removed items only with closed",
+            "items": {
+              "$ref": "#/components/schemas/BoardTreeRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "state": {
+            "description": "As GET /api/board's: ready, or none / connecting with no rows, no Focus choices and no columns",
+            "enum": [
+              "none",
+              "connecting",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "rows",
+          "focus_options",
+          "default_focus",
+          "columns"
+        ],
+        "title": "BoardTree",
+        "type": "object"
+      },
+      "BoardTreeRow": {
+        "description": "One work item of a tab's tree, in its customer's tracker project.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is assigned to; null for nobody",
+            "title": "Assignee"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its board column, the chip's colour; null without one (tasks: \"No column\")",
+            "title": "Column"
+          },
+          "depth": {
+            "description": "How far it is indented: 0 for a root (also an item whose parent is not shown, and the focused item); a task one deeper than its working item",
+            "title": "Depth",
+            "type": "integer"
+          },
+          "done": {
+            "description": "It is done, by the Board's one Done rule (shown only with closed)",
+            "title": "Done",
+            "type": "boolean"
+          },
+          "done_half": {
+            "description": "It sits in its split column's Done half; never on a tracker without a process (Jira)",
+            "title": "Done Half",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Its work-item id in the tab's customer's tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its parent as the tracker says, also when that parent is not shown; null without one",
+            "title": "Parent Id"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a level above the working one: \"N of M done\"; else null"
+          },
+          "tasks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoardTreeTasks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a working item when its tracker has a task level: its tasks, folded; null elsewhere and on a tracker without one (Jira's Sub-tasks are rows)"
+          },
+          "title": {
+            "description": "Its title (Jira's: the key first, \"HELP-118 …\")",
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "description": "Its work-item type",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title",
+          "depth",
+          "parent_id",
+          "column",
+          "done",
+          "done_half",
+          "assignee",
+          "progress",
+          "tasks"
+        ],
+        "title": "BoardTreeRow",
+        "type": "object"
+      },
+      "BoardTreeTasks": {
+        "description": "A working item's tasks, folded under it (\"2 tasks\").",
+        "properties": {
+          "count": {
+            "description": "How many are shown; may be 0",
+            "title": "Count",
+            "type": "integer"
+          },
+          "rows": {
+            "description": "Their rows in tree order, one level deeper than the item",
+            "items": {
+              "$ref": "#/components/schemas/BoardTreeRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "rows"
+        ],
+        "title": "BoardTreeTasks",
         "type": "object"
       },
       "Bonus": {
@@ -5691,6 +5925,101 @@
           }
         },
         "summary": "Board Items",
+        "tags": [
+          "board"
+        ]
+      }
+    },
+    "/api/board/tree": {
+      "get": {
+        "description": "One tab's Hierarchy: its tree as indented rows, the Focus choices,\nthe default focus and the board columns in view. Never waits: while the\ntrackers are not ready the state says so and nothing is listed. 404 for\na tab the user does not have, or a focus that is no item shown in its\ntree (a done one while closed is off).",
+        "operationId": "board_tree",
+        "parameters": [
+          {
+            "description": "The tab's key (GET /api/board's tabs)",
+            "in": "query",
+            "name": "tab",
+            "required": true,
+            "schema": {
+              "description": "The tab's key (GET /api/board's tabs)",
+              "title": "Tab",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The item whose subtree to show: one of the focus_options, or any item shown in the tree; 0: the whole tree; left out: the default focus (the whole tree when it has none)",
+            "in": "query",
+            "name": "focus",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The item whose subtree to show: one of the focus_options, or any item shown in the tree; 0: the whole tree; left out: the default focus (the whole tree when it has none)",
+              "title": "Focus"
+            }
+          },
+          {
+            "description": "Closed: show the done and removed items too",
+            "in": "query",
+            "name": "closed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Closed: show the done and removed items too",
+              "title": "Closed",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardTree"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such tab, or no such item shown in its tree to focus on"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Board Tree",
         "tags": [
           "board"
         ]

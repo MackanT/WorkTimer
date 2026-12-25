@@ -53,6 +53,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/board/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board Tree
+         * @description One tab's Hierarchy: its tree as indented rows, the Focus choices,
+         *     the default focus and the board columns in view. Never waits: while the
+         *     trackers are not ready the state says so and nothing is listed. 404 for
+         *     a tab the user does not have, or a focus that is no item shown in its
+         *     tree (a done one while closed is off).
+         */
+        get: operations["board_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/bonus": {
         parameters: {
             query?: never;
@@ -1853,6 +1877,22 @@ export interface components {
             recent: components["schemas"]["BoardCard"][];
         };
         /**
+         * BoardFocusOption
+         * @description One of the Focus choices: an item above the working level.
+         */
+        BoardFocusOption: {
+            /**
+             * Id
+             * @description The item's id, as GET /api/board/tree takes it (focus=)
+             */
+            id: number;
+            /**
+             * Label
+             * @description What the choice reads: "<type> #<id>: <title>"
+             */
+            label: string;
+        };
+        /**
          * BoardItems
          * @description One tab's board for a type, or the combined board on a level (GET
          *     /api/board/items): its columns with the cards the search finds, and its
@@ -1893,6 +1933,24 @@ export interface components {
              * @description Its work-item type
              */
             type: string;
+        };
+        /**
+         * BoardProgress
+         * @description An upper-level item's "N of M done": the working-level items of its
+         *     whole subtree, by level (not by the names Epic and Feature), every state
+         *     counted, shown or not, Removed left out.
+         */
+        BoardProgress: {
+            /**
+             * Done
+             * @description How many of them are done
+             */
+            done: number;
+            /**
+             * Total
+             * @description How many there are; may be 0 ("0 of 0 done")
+             */
+            total: number;
         };
         /**
          * BoardTab
@@ -1993,6 +2051,110 @@ export interface components {
              * @description The tabs by customer name, a customer's tracker projects main first: one per customer with cached items, or per tracker project where it has several; the user's own customers only. Empty unless ready
              */
             tabs: components["schemas"]["BoardTab"][];
+        };
+        /**
+         * BoardTree
+         * @description One tab's Hierarchy (GET /api/board/tree): its tree as indented rows,
+         *     the Focus choices and the board columns in view.
+         */
+        BoardTree: {
+            /**
+             * Columns
+             * @description The board columns of the rows in view and their tasks that are not done, sorted: one colour each (the BOARD COLUMN legend)
+             */
+            columns: string[];
+            /**
+             * Default Focus
+             * @description The item the tree opens focused on, without a focus asked for: the first root-level item by id when the whole tree has over 60 rows (folded tasks not counted); null: it opens whole
+             */
+            default_focus: number | null;
+            /**
+             * Focus Options
+             * @description Focus, after "Whole tree": every shown item above the working level, root level first, then by id
+             */
+            focus_options: components["schemas"]["BoardFocusOption"][];
+            /**
+             * Rows
+             * @description The rows in tree order: the focused item's subtree, or the whole tree; done and removed items only with closed
+             */
+            rows: components["schemas"]["BoardTreeRow"][];
+            /**
+             * State
+             * @description As GET /api/board's: ready, or none / connecting with no rows, no Focus choices and no columns
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "ready";
+        };
+        /**
+         * BoardTreeRow
+         * @description One work item of a tab's tree, in its customer's tracker project.
+         */
+        BoardTreeRow: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Column
+             * @description Its board column, the chip's colour; null without one (tasks: "No column")
+             */
+            column: string | null;
+            /**
+             * Depth
+             * @description How far it is indented: 0 for a root (also an item whose parent is not shown, and the focused item); a task one deeper than its working item
+             */
+            depth: number;
+            /**
+             * Done
+             * @description It is done, by the Board's one Done rule (shown only with closed)
+             */
+            done: boolean;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half; never on a tracker without a process (Jira)
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in the tab's customer's tracker
+             */
+            id: number;
+            /**
+             * Parent Id
+             * @description Its parent as the tracker says, also when that parent is not shown; null without one
+             */
+            parent_id: number | null;
+            /** @description On a level above the working one: "N of M done"; else null */
+            progress: components["schemas"]["BoardProgress"] | null;
+            /** @description On a working item when its tracker has a task level: its tasks, folded; null elsewhere and on a tracker without one (Jira's Sub-tasks are rows) */
+            tasks: components["schemas"]["BoardTreeTasks"] | null;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardTreeTasks
+         * @description A working item's tasks, folded under it ("2 tasks").
+         */
+        BoardTreeTasks: {
+            /**
+             * Count
+             * @description How many are shown; may be 0
+             */
+            count: number;
+            /**
+             * Rows
+             * @description Their rows in tree order, one level deeper than the item
+             */
+            rows: components["schemas"]["BoardTreeRow"][];
         };
         /**
          * Bonus
@@ -4744,6 +4906,60 @@ export interface operations {
                 };
             };
             /** @description No such tab, type on the tab, or combined level */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    board_tree: {
+        parameters: {
+            query: {
+                /** @description The tab's key (GET /api/board's tabs) */
+                tab: string;
+                /** @description The item whose subtree to show: one of the focus_options, or any item shown in the tree; 0: the whole tree; left out: the default focus (the whole tree when it has none) */
+                focus?: number | null;
+                /** @description Closed: show the done and removed items too */
+                closed?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTree"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such tab, or no such item shown in its tree to focus on */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -21,6 +21,10 @@ without a task level folds nothing: Jira's Sub-tasks are a plain level.
   `board_column_done` only marks a split column's Done half. Where neither is
   known, the board column's name says it (DONE_TOKENS), or the state's where
   the item has no column. A done item is never Removed.
+- **Done half** (`done_half`, as the Board's card): the item sits in its
+  split column's Done half, its `board_column_done` 1 on a tracker with a
+  process (the Demo's Webshop 109 and 113). Never on a tracker without one,
+  where that flag is the done flag instead.
 - **Shown:** done and removed items only with `closed`. An item whose parent
   is not shown is a root, and Focus shows one item's subtree.
 - **Progress** on each level above the working one: the working-level items
@@ -120,6 +124,9 @@ class TreeRow:
     column: str | None
     """Its board column; None without one (tasks)."""
     done: bool
+    done_half: bool
+    """It sits in its split column's Done half: its `board_column_done` on a
+    tracker with a process, never on one without (where that flag says done)."""
     assignee: str | None
     progress: Progress | None = None
     """On a level above the working one (total may be 0), else None."""
@@ -294,6 +301,7 @@ class _Item:
     parent: int | None
     column: str | None
     done: bool
+    done_half: bool
     removed: bool
     assignee: str | None
 
@@ -329,19 +337,20 @@ def _flag(value) -> bool | None:
 
 
 def _read(items, levels: Levels) -> dict:
-    """{id: _Item} of a work-item frame, done by `levels`' tracker's rule."""
+    """{id: _Item} of a work-item frame, done by `levels`' tracker's rule.
+    `board_column_done` is the done flag where the tracker has no process
+    (flag_done), else the Done half."""
     if items is None or items.empty or "id" not in items.columns:
         return {}
-    flags = (items["board_column_done"]
-             if levels.flag_done and "board_column_done" in items.columns
-             else [None] * len(items))
     nodes = {}
-    for record, category, flag in zip(items.to_dict("records"), categories(items), flags):
+    for record, category in zip(items.to_dict("records"), categories(items)):
         wid = _int(record.get("id"))
         if wid is None:
             continue
         column = _text(record.get("board_column")) or None
-        done = is_done(record.get("state"), category, column, flag)
+        flag = _flag(record.get("board_column_done"))
+        done = is_done(record.get("state"), category, column,
+                       flag if levels.flag_done else None)
         nodes[wid] = _Item(
             id=wid,
             type=_text(record.get("type")),
@@ -349,6 +358,7 @@ def _read(items, levels: Levels) -> dict:
             parent=_int(record.get("parent_id")),
             column=column,
             done=done,
+            done_half=bool(flag) and not levels.flag_done,
             removed=category == REMOVED and not done,
             assignee=_text(record.get("assigned_to")) or None,
         )
@@ -427,7 +437,8 @@ class _Walk:
             tasks = Tasks(len(folded), tuple(folded))
         row = TreeRow(
             id=wid, type=item.type, title=item.title, depth=depth, parent_id=item.parent,
-            column=item.column, done=item.done, assignee=item.assignee,
+            column=item.column, done=item.done, done_half=item.done_half,
+            assignee=item.assignee,
             progress=self.progress.get(wid) if item.type in self.upper else None,
             tasks=tasks,
         )

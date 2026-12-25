@@ -1,4 +1,5 @@
-"""The Board's API (spec next-ui-build-7 D8, ticket 09): its tabs and items.
+"""The Board's API (spec next-ui-build-7 D8, tickets 09 and 10): its tabs,
+items and Hierarchy.
 
 GET /api/board answers where the user's trackers are, worked out as GET
 /api/tracker/sync does (routes_tracker._sync_state): `none` without a
@@ -19,14 +20,25 @@ and its Done zone. The search and "Incl. done" run here, in board_data, so
 the page sends them. An unknown tab, a type the tab doesn't have or an
 unknown level is a 404, returned as a JSONResponse.
 
-Both read the user's own tracker engine, the one their NiceGUI tabs share,
-through src/board_data.py, the plain module NiceGUI's Board draws, so both
-apps show the same board. They list the user's own enabled customers only: a
-tab or card whose customer is not among them is left out. While the engine
-is not ready they list nothing and say the state. A customer whose tracker
-is not connected keeps its tab and cached items, with connected false.
+GET /api/board/tree answers one tab's Hierarchy (`tab`) from src/work_tree.py
+(spec D4), the plain module behind NiceGUI's Hierarchy too: its tree as
+indented rows, with "N of M done" on the levels above the working one and a
+working item's tasks folded, the Focus choices, the default focus and the
+board columns in view. Without `focus` it opens on the default focus (the
+whole tree when there is none), `focus=0` is the whole tree and any other
+the subtree of that shown item; an id that is no shown item of the tab is a
+404. `closed` adds the done and removed items.
+
+All three read the user's own tracker engine, the one their NiceGUI tabs
+share, through the plain modules NiceGUI's Board and Hierarchy draw
+(src/board_data.py, src/work_tree.py), so both apps show the same items.
+They list the user's own enabled customers only: a tab or card whose
+customer is not among them is left out. While the engine is not ready they
+list nothing and say the state. A customer whose tracker is not connected
+keeps its tab and cached items (its tree too), with connected false.
 """
 
+from dataclasses import asdict
 from datetime import datetime, timezone, tzinfo
 from typing import Annotated
 
@@ -35,7 +47,7 @@ from fastapi import APIRouter, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from .. import board_data
+from .. import board_data, work_tree
 from .deps import ApiUser, CurrentUser
 from .models import (
     ApiError,
@@ -48,6 +60,7 @@ from .models import (
     BoardParent,
     BoardTab,
     BoardTabs,
+    BoardTree,
     SyncState,
 )
 from .routes_time import _color as card_color
@@ -56,6 +69,7 @@ from .routes_tracker import _sync_state
 NO_SUCH_TAB = "No such board tab"
 NO_SUCH_TYPE = "No such work-item type on this board"
 NO_SUCH_LEVEL = "No such level on the combined board"
+NO_SUCH_FOCUS = "No such item to focus on in this tab"
 
 router = APIRouter(tags=["board"])
 
@@ -129,6 +143,43 @@ async def board_items(
     return _answer(_items(state, items))
 
 
+@router.get(
+    "/board/tree",
+    response_model=BoardTree,
+    responses={404: {"model": ApiError,
+                     "description": "No such tab, or no such item shown in its tree to focus on"}},
+)
+async def board_tree(
+    user: CurrentUser,
+    tab: Annotated[str, Query(description="The tab's key (GET /api/board's tabs)")],
+    focus: Annotated[int | None, Query(
+        description="The item whose subtree to show: one of the focus_options, or any item "
+                    "shown in the tree; 0: the whole tree; left out: the default focus (the "
+                    "whole tree when it has none)")
+    ] = None,
+    closed: Annotated[bool, Query(
+        description="Closed: show the done and removed items too")] = False,
+) -> JSONResponse:
+    """One tab's Hierarchy: its tree as indented rows, the Focus choices,
+    the default focus and the board columns in view. Never waits: while the
+    trackers are not ready the state says so and nothing is listed. 404 for
+    a tab the user does not have, or a focus that is no item shown in its
+    tree (a done one while closed is off)."""
+    state, engine = await _sync_state(user)
+    if engine is None:
+        return _answer(_tree(state, work_tree.EMPTY))
+    found = board_data.find_tab(engine, tab, await _own_customers(user))
+    if found is None or found.customer_id is None:
+        return _not_found(NO_SUCH_TAB)
+    tree = work_tree.tree(engine, found.customer, found.project, focus=focus, closed=closed)
+    if focus is None and tree.default_focus is not None:
+        tree = work_tree.tree(engine, found.customer, found.project, focus=tree.default_focus,
+                              closed=closed)
+    elif focus not in (None, 0) and tree.focus is None:
+        return _not_found(NO_SUCH_FOCUS)
+    return _answer(_tree(state, tree))
+
+
 def _answer(model) -> JSONResponse:
     return JSONResponse(jsonable_encoder(model))
 
@@ -181,6 +232,10 @@ def _tab(tab: board_data.Tab, kinds: dict, watermarks: dict, zone: tzinfo) -> Bo
         kind=kinds.get(tab.tracker), connected=tab.connected,
         last_sync=_in_zone(watermarks.get(tab.customer), zone), types=list(tab.types),
         preferred_type=tab.preferred_type, moves_state=list(tab.moves_state))
+
+
+def _tree(state: SyncState, tree: work_tree.Tree) -> BoardTree:
+    return BoardTree.model_validate({**asdict(tree), "state": state})
 
 
 def _items(state: SyncState, items: board_data.BoardItems) -> BoardItems:

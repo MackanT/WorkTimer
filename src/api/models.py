@@ -1755,8 +1755,9 @@ class ImportUndone(BaseModel):
     removed: int = Field(description="The time entries removed")
 
 
-# ── The Board (GET /api/board, GET /api/board/items; spec next-ui-build-7 D8) ─
-# From src/board_data.py's answers, the plain module NiceGUI's Board draws too.
+# ── The Board (GET /api/board, /api/board/items, /api/board/tree; next-ui-build-7 D8) ─
+# From src/board_data.py's answers, the plain module NiceGUI's Board draws too,
+# and the tree from src/work_tree.py's, behind NiceGUI's Hierarchy as well.
 
 
 class BoardTab(BaseModel):
@@ -1914,3 +1915,80 @@ class BoardItems(BaseModel):
         description="The columns in board order, the Done column only with Incl. done and a "
                     "search")
     done: BoardDoneZone = Field(description="The Done zone")
+
+
+class BoardProgress(BaseModel):
+    """An upper-level item's "N of M done": the working-level items of its
+    whole subtree, by level (not by the names Epic and Feature), every state
+    counted, shown or not, Removed left out."""
+
+    done: int = Field(description="How many of them are done")
+    total: int = Field(description="How many there are; may be 0 (\"0 of 0 done\")")
+
+
+class BoardTreeTasks(BaseModel):
+    """A working item's tasks, folded under it (\"2 tasks\")."""
+
+    count: int = Field(description="How many are shown; may be 0")
+    rows: list["BoardTreeRow"] = Field(
+        description="Their rows in tree order, one level deeper than the item")
+
+
+class BoardTreeRow(BaseModel):
+    """One work item of a tab's tree, in its customer's tracker project."""
+
+    id: int = Field(description="Its work-item id in the tab's customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title (Jira's: the key first, \"HELP-118 …\")")
+    depth: int = Field(
+        description="How far it is indented: 0 for a root (also an item whose parent is not "
+                    "shown, and the focused item); a task one deeper than its working item")
+    parent_id: int | None = Field(
+        description="Its parent as the tracker says, also when that parent is not shown; "
+                    "null without one")
+    column: str | None = Field(
+        description="Its board column, the chip's colour; null without one (tasks: \"No "
+                    "column\")")
+    done: bool = Field(
+        description="It is done, by the Board's one Done rule (shown only with closed)")
+    done_half: bool = Field(
+        description="It sits in its split column's Done half; never on a tracker without a "
+                    "process (Jira)")
+    assignee: str | None = Field(description="Who it is assigned to; null for nobody")
+    progress: BoardProgress | None = Field(
+        description="On a level above the working one: \"N of M done\"; else null")
+    tasks: BoardTreeTasks | None = Field(
+        description="On a working item when its tracker has a task level: its tasks, folded; "
+                    "null elsewhere and on a tracker without one (Jira's Sub-tasks are rows)")
+
+
+class BoardFocusOption(BaseModel):
+    """One of the Focus choices: an item above the working level."""
+
+    id: int = Field(description="The item's id, as GET /api/board/tree takes it (focus=)")
+    label: str = Field(description="What the choice reads: \"<type> #<id>: <title>\"")
+
+
+class BoardTree(BaseModel):
+    """One tab's Hierarchy (GET /api/board/tree): its tree as indented rows,
+    the Focus choices and the board columns in view."""
+
+    state: SyncState = Field(
+        description="As GET /api/board's: ready, or none / connecting with no rows, no "
+                    "Focus choices and no columns")
+    rows: list[BoardTreeRow] = Field(
+        description="The rows in tree order: the focused item's subtree, or the whole tree; "
+                    "done and removed items only with closed")
+    focus_options: list[BoardFocusOption] = Field(
+        description="Focus, after \"Whole tree\": every shown item above the working level, "
+                    "root level first, then by id")
+    default_focus: int | None = Field(
+        description="The item the tree opens focused on, without a focus asked for: the "
+                    "first root-level item by id when the whole tree has over 60 rows (folded "
+                    "tasks not counted); null: it opens whole")
+    columns: list[str] = Field(
+        description="The board columns of the rows in view and their tasks that are not "
+                    "done, sorted: one colour each (the BOARD COLUMN legend)")
+
+
+BoardTreeTasks.model_rebuild()
