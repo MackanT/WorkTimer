@@ -8,19 +8,28 @@ engine also says whether a customer is connected, names its tracker row
 (known when the connection failed too), and passes on the board columns its
 tracker splits into a Doing and a Done half.
 
-Fakes only: no network, no database.
+A customer on a tracker without a process (Jira, the Demo's Helpdesk) has no
+task level, connected or not (ticket 21): its tracker is known from its row
+before connecting, so its cached Sub-tasks stay a plain level, never folded,
+and its Board's moves change the column. An Azure DevOps one keeps its cached
+task level.
+
+Fakes and the Demo tracker: no network, no database.
 """
 
 import logging
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 from azure.devops.v7_1.work.models import BoardColumn
 
 from src import globals as wt_globals
+from src import work_tree
 from src.globals import TrackerEngine
 from src.tracker_manager import AzureDevOpsClient, TrackerManager
 from src.trackers.base import DEFAULT_TYPE_HIERARCHY
+from src.trackers.demo import HELPDESK, WEBSHOP
 from src.trackers.jira import JiraProvider
 from src.trackers.process import AGILE, Level, Process
 
@@ -135,10 +144,13 @@ def test_while_nothing_is_connected_each_customer_has_its_own_cached_levels():
 
 def test_a_customer_not_connected_folds_its_own_cached_task_types():
     """The Hierarchy folds tasks by task_types (src/work_tree.py): without a
-    connection, those of the customer's own cached task level — before, none."""
+    connection, those of the customer's own cached task level — before, none.
+    Here the engine read no customer's row (setup_manager), as for a tracker
+    with no token stored, so Nordhav's tracker is not known to be Jira; once
+    it is, it has no task level (the tests further down)."""
     engine = _engine()
 
-    assert engine.task_types("Nordhav") == ("Sub-task",)
+    assert engine.task_types("Nordhav") == ("Sub-task",)  # its tracker unknown
     assert engine.task_types("Granvik") == ("Task",)  # its own process
     assert engine.task_types("Ekholm") == ()  # nothing cached
 
@@ -232,7 +244,7 @@ class _QueryEngine:
                 {"customer_name": "Granvik", "pat_token": "pat", "org_url": "granvik",
                  "tracker_project": "Webshop", "extra_tracker_projects": None,
                  "integration_type": "devops"},
-                {"customer_name": "Nordhav", "pat_token": "token",
+                {"customer_name": "Nordhav", "pat_token": "anna@nordhav.invalid:token",
                  "org_url": "nordhav.atlassian.net", "tracker_project": "HELP",
                  "extra_tracker_projects": None, "integration_type": "jira"}])
         raise AssertionError(f"unexpected data-layer call: {name}")
@@ -267,6 +279,145 @@ async def test_a_failed_read_of_the_tracker_names_never_stops_the_connecting(mon
 
     assert engine.connected("Granvik")
     assert engine.tracker_name("Granvik") is None
+
+
+# ── no task level without a process, connected or not ──────────────────────
+
+
+async def test_a_jira_customer_not_connected_has_no_task_level(monkeypatch):
+    """Its row names Jira, which has no process: its Sub-tasks are a plain
+    level, as when it is connected, not the task level its cached levels put
+    them on. An Azure DevOps customer keeps its cached task level."""
+    monkeypatch.setattr(wt_globals, "TrackerManager", _connects_only())  # every one fails
+    engine = TrackerEngine(query_engine=_QueryEngine(), log_engine=_log)
+    await engine.setup_manager()
+    engine.df = pd.DataFrame(CACHED + [("Granvik", 104, "Webshop", "Task", "To Do")],
+                             columns=COLUMNS)
+
+    assert not engine.connected("Nordhav") and not engine.connected("Granvik")
+    assert engine.task_types("Nordhav") == ()
+    assert engine.task_types("Nordhav", "HELP") == ()
+    assert engine.task_types("Granvik") == ("Task",)  # Azure DevOps: its cached Task
+    assert engine.task_types("Ekholm") == ()  # no token, nothing cached
+    # Nothing else changes: its levels, and the combined board's Tasks (from_types).
+    assert engine.levels("Nordhav") == [("Epic",), ("Story",), ("Sub-task",)]
+    assert engine.preferred_type("Nordhav") == "Story"
+    assert engine.level_process("Nordhav").task_types == ("Sub-task",)
+
+
+async def test_its_tracker_is_known_before_it_connects(monkeypatch):
+    """setup_manager reads the rows' trackers before TrackerManager connects
+    them, which may take its 30 s."""
+    engine = TrackerEngine(query_engine=_QueryEngine(), log_engine=_log)
+    engine.df = pd.DataFrame(CACHED, columns=COLUMNS)
+    seen = {}
+
+    def connecting(df, log):
+        seen["Nordhav"] = engine.task_types("Nordhav")
+        return _manager({})
+
+    monkeypatch.setattr(wt_globals, "TrackerManager", connecting)
+    await engine.setup_manager()
+
+    assert seen == {"Nordhav": ()}
+
+
+async def test_a_row_that_builds_no_provider_keeps_the_cached_task_level(monkeypatch, caplog):
+    """A Jira token that is no email:api-token, or a tracker type nobody
+    registered: no provider to tell, so its cached levels' (as ticket 02's).
+    What such a row logs is logged once, by TrackerManager."""
+    class _Odd(_QueryEngine):
+        async def function_db(self, name, **kwargs):
+            if name == "get_tracker_connections":
+                return pd.DataFrame([
+                    {"customer_name": "Nordhav", "pat_token": "token",
+                     "org_url": "nordhav.atlassian.net", "tracker_project": "HELP",
+                     "extra_tracker_projects": None, "integration_type": "jira"},
+                    {"customer_name": "Lindö", "pat_token": "pat", "org_url": "lindo",
+                     "tracker_project": None, "extra_tracker_projects": None,
+                     "integration_type": "trello"}])
+            return await super().function_db(name, **kwargs)
+
+    engine = TrackerEngine(query_engine=_Odd(), log_engine=_log)
+    with caplog.at_level(logging.WARNING):
+        await engine.setup_manager()  # the real TrackerManager: neither row connects
+    engine.df = pd.DataFrame(CACHED, columns=COLUMNS)
+
+    assert not engine.manager.clients
+    assert engine.task_types("Nordhav") == ("Sub-task",)
+    logged = [r.getMessage() for r in caplog.records if r.name == _log.name]  # the user's log
+    assert sum("must be 'email:api-token'" in m for m in logged) == 1
+    assert sum("Unknown integration_type 'trello'" in m for m in logged) == 1
+
+
+@pytest.fixture
+def demo_on(monkeypatch):
+    monkeypatch.setenv("WORKTIMER_DEMO", "1")
+
+
+class _DemoRows:
+    """The data layer setup_manager reads for the seed's two Demo tracker
+    customers, Demo Webshop and Demo Helpdesk."""
+
+    file_name = "unused"
+    ROWS = [{"customer_name": customer, "pat_token": "made-up placeholder",
+             "org_url": "https://demo.invalid", "tracker_project": project,
+             "extra_tracker_projects": None, "integration_type": "demo"}
+            for customer, project in (("Demo Webshop", WEBSHOP), ("Demo Helpdesk", HELPDESK))]
+
+    async def function_db(self, name, **kwargs):
+        if name == "get_customer_tracker_names":
+            return {row["customer_name"]: "Demo tracker" for row in self.ROWS}
+        if name == "get_tracker_connections":
+            return pd.DataFrame(self.ROWS)
+        raise AssertionError(f"unexpected data-layer call: {name}")
+
+
+async def test_the_demo_helpdesk_not_connected_has_no_task_level(demo_on, monkeypatch):
+    """The Demo's Helpdesk is a DemoJiraProvider, known from its row's
+    tracker_project; the Demo's Webshop, Azure-like, keeps its cached Task."""
+    connected = TrackerManager(pd.DataFrame(_DemoRows.ROWS), _log)
+    cached = pd.concat([c.fetch_work_items() for c in connected.clients.values()],
+                       ignore_index=True)  # what their last sync left
+    monkeypatch.setattr(wt_globals, "TrackerManager", _connects_only())  # both down
+    engine = TrackerEngine(query_engine=_DemoRows(), log_engine=_log)
+    await engine.setup_manager()
+    engine.df = cached
+
+    assert not engine.connected("Demo Helpdesk") and not engine.connected("Demo Webshop")
+    assert engine.task_types("Demo Helpdesk") == ()
+    assert engine.task_types("Demo Webshop", WEBSHOP) == ("Task",)
+    assert engine.level_process("Demo Helpdesk").task_types == ("Sub-task",)  # combined: Tasks
+
+    # Connected, the same.
+    engine.manager = connected
+    assert engine.task_types("Demo Helpdesk") == ()
+    assert engine.task_types("Demo Webshop", WEBSHOP) == ("Task",)
+
+
+async def test_the_hierarchy_folds_no_sub_tasks_of_the_demo_helpdesk_not_connected(
+        demo_on, monkeypatch):
+    """Its Sub-tasks are plain rows, one level below their Story, as when it
+    is connected; the Webshop's tasks still fold under their story."""
+    connected = TrackerManager(pd.DataFrame(_DemoRows.ROWS), _log)
+    cached = pd.concat([c.fetch_work_items() for c in connected.clients.values()],
+                       ignore_index=True)
+    monkeypatch.setattr(wt_globals, "TrackerManager", _connects_only())
+    engine = TrackerEngine(query_engine=_DemoRows(), log_engine=_log)
+    await engine.setup_manager()
+    engine.df = cached
+
+    tree = work_tree.tree(engine, "Demo Helpdesk", closed=True)
+    sub_tasks = [row for row in tree.rows if row.type == "Sub-task"]
+    assert [(row.id, row.parent_id, row.depth) for row in sub_tasks] == [
+        (103, 102, 2), (104, 102, 2), (107, 106, 2)]
+    assert all(row.tasks is None for row in tree.rows)  # nothing folded
+    webshop = work_tree.tree(engine, "Demo Webshop", WEBSHOP, closed=True)
+    assert any(row.tasks is not None and row.tasks.count for row in webshop.rows)
+
+    engine.manager = connected
+    assert engine.connected("Demo Helpdesk")
+    assert work_tree.tree(engine, "Demo Helpdesk", closed=True) == tree
 
 
 # ── split columns ──────────────────────────────────────────────────────────

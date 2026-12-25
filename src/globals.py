@@ -10,7 +10,7 @@ from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_
 from .trackers.process import (AGILE, TASK_LEVEL, WORKING_LEVEL, Level, Process, categories,
                                 combined_column, combined_level, combined_levels, first_state,
                                 from_types, guess_category, is_open)
-from .trackers.registry import available_providers, get_provider_class
+from .trackers.registry import available_providers, create_provider_for_row, get_provider_class
 from collections import defaultdict
 from dataclasses import dataclass
 import asyncio
@@ -83,6 +83,28 @@ def _default_processes() -> tuple:
     Epic, Story, Sub-task) — where a type's name says its level."""
     classes = [get_provider_class(key) for key in available_providers()]
     return (AGILE, *(from_types(cls.type_hierarchy(), cls.preferred_type()) for cls in classes))
+
+
+# The log of the providers _has_process builds only to look at: TrackerManager
+# builds each again, and logs what it finds (an unknown tracker, a malformed
+# token) once.
+_UNCONNECTED_LOG = logging.getLogger(__name__ + ".unconnected")
+_UNCONNECTED_LOG.addHandler(logging.NullHandler())
+_UNCONNECTED_LOG.propagate = False
+
+
+def _has_process(row) -> bool | None:
+    """Whether the tracker a customers row uses has a process to read (Azure
+    DevOps, the Demo's Webshop) or none (Jira, the Demo's Helpdesk: a
+    DemoJiraProvider), told without connecting: its provider as the registry
+    and from_customer_row build it for TrackerManager, asked before it
+    connects (an unconnected Azure DevOps one answers Agile). None when the
+    row builds no provider: no credentials, or an unknown tracker."""
+    try:
+        provider = create_provider_for_row(row, _UNCONNECTED_LOG)
+        return None if provider is None else provider.process() is not None
+    except Exception:
+        return None
 
 
 @dataclass
@@ -228,6 +250,10 @@ class TrackerEngine:
         # {customer: its tracker row's name}, read at setup_manager — every
         # enabled customer with a tracker, connected or not.
         self._tracker_names: dict = {}
+        # {customer: whether its tracker has a process (_has_process)}, read
+        # at setup_manager from the rows TrackerManager connects, before it
+        # does: task_types() of a customer that is not connected.
+        self._has_process: dict = {}
 
     @property
     def sync_running(self) -> bool:
@@ -574,6 +600,11 @@ class TrackerEngine:
                 lambda v: decrypt_pat(v, self.query_engine.file_name, self.log)
             )
             df = df[df["pat_token"] != ""]
+        # Which trackers have a process, read before connecting: a customer
+        # whose connection then fails, or is still being made, gets its own
+        # tracker's task level (task_types).
+        self._has_process = {row["customer_name"]: has for _, row in df.iterrows()
+                             if (has := _has_process(row)) is not None}
         # TrackerManager.__init__ connects to every org (network I/O) — keep it
         # off the event loop so the UI stays responsive during startup.
         self.manager = await asyncio.to_thread(TrackerManager, df, self.log)
@@ -669,8 +700,10 @@ class TrackerEngine:
     # preferred_type, type_hierarchy, levels and task_types ask the customer's
     # own connection only (spec next-ui-build-7 D3): a customer that is not
     # connected has its own cached items' levels (_cached_levels), never
-    # another customer's tracker's. Without a customer: any connection, as
-    # before (the command palette's presets), else the default hierarchy.
+    # another customer's tracker's — but no task level where its tracker has
+    # no process (Jira), as when it is connected. Without a customer: any
+    # connection, as before (the command palette's presets), else the
+    # default hierarchy.
 
     def preferred_type(self, customer_name: str | None = None, project: str | None = None) -> str:
         """The default board level for a customer's tracker project (User
@@ -722,10 +755,13 @@ class TrackerEngine:
 
     def task_types(self, customer_name: str | None = None, project: str | None = None) -> tuple:
         """The types on the level below the working one (Task; Bug where a
-        team tracks bugs with tasks) — none for a tracker without one; not
-        connected: its cached items' task level (_cached_levels), never
-        another customer's."""
+        team tracks bugs with tasks) — none for a tracker without a process
+        (Jira), connected or not; not connected: its cached items' task
+        level (_cached_levels), never another customer's, unless the tracker
+        its row names has no process (setup_manager)."""
         if self._client(customer_name) is None:
+            if customer_name and getattr(self, "_has_process", {}).get(customer_name) is False:
+                return ()
             return self._cached_levels(customer_name, project).task_types
         process = self.process(customer_name, project)
         return process.task_types if process else ()
