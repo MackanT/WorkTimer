@@ -113,6 +113,62 @@ describe("Markdown", () => {
     expect(text.innerHTML).not.toMatch(/javascript:|data:/i);
   });
 
+  it("draws a tracker's image from the app's proxy, its address encoded", () => {
+    const azure =
+      "https://dev.azure.com/acme/5f1c/_apis/wit/attachments/0a1b-2c3d?fileName=sketch%20one.png";
+    const jira = "https://acme.atlassian.net/rest/api/3/attachment/content/10042";
+    const demo = "https://demo.invalid/_apis/wit/attachments/5eeded00";
+    const text = draw(
+      `![The sketch](${azure} "From Azure")\n\n` +
+        `![A screenshot](${jira})\n\n![image](<${demo}>)`,
+    );
+
+    const images = [...text.querySelectorAll("img")];
+    expect(images.map((image) => image.getAttribute("alt"))).toEqual([
+      "The sketch",
+      "A screenshot",
+      "image",
+    ]);
+    expect(images.map((image) => image.getAttribute("src"))).toEqual([
+      `/api/work-item-images/attachment?url=${encodeURIComponent(azure)}`,
+      `/api/work-item-images/attachment?url=${encodeURIComponent(jira)}`,
+      `/api/work-item-images/attachment?url=${encodeURIComponent(demo)}`,
+    ]);
+    expect(images[0]).toHaveAttribute("title", "From Azure");
+    // The proxy's one parameter: the whole URL, its own query included.
+    const asked = new URL(images[0].getAttribute("src")!, "http://localhost");
+    expect([...asked.searchParams.keys()]).toEqual(["url"]);
+    expect(asked.searchParams.get("url")).toBe(azure);
+  });
+
+  it("draws every other image as written", () => {
+    const others = [
+      "https://example.com/pictures/chart.png",
+      "images/diagram.png",
+      "/staged_image/abc123",
+      "http://dev.azure.com/acme/_apis/wit/attachments/0a1b",
+      "https://jira.example.com/rest/api/2/attachment/7",
+    ];
+    const text = draw(others.map((src, index) => `![Picture ${index}](${src})`).join("\n\n"));
+
+    expect([...text.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(
+      others,
+    );
+  });
+
+  it("draws a tracker's image from the proxy also when the caller draws its links (Help)", () => {
+    function Plain({ href, children }: ComponentProps<"a">) {
+      return <a href={href}>{children}</a>;
+    }
+    const jira = "https://acme.atlassian.net/rest/api/3/attachment/content/7";
+    const text = draw(`[Guide](guide.md) ![Shot](${jira})`, { components: { a: Plain } });
+
+    expect(text.querySelector("img")).toHaveAttribute(
+      "src",
+      `/api/work-item-images/attachment?url=${encodeURIComponent(jira)}`,
+    );
+  });
+
   it("is the caller's element, and draws what the caller draws otherwise", () => {
     function Plain({ href, children }: ComponentProps<"a">) {
       return (

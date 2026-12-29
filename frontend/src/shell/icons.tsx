@@ -58,6 +58,32 @@ const PATHS = {
   // Spec next-ui-build-7, ticket 13: the mockup's path for the Board page's
   // Hierarchy toggle (a tree; the Board button has `board`).
   tree: "M4 4h6v4H4zM14 10h6v4h-6zM14 17h6v4h-6zM7 8v11h7M7 12h7",
+  // Spec next-ui-build-8, ticket 09: what build 8's pages draw. The mockup's
+  // paths for Insert image, the branches, Fetch members (a cloud with an
+  // arrow down), the Settings list's Tags and Work items (a form), and the
+  // tags' icons it draws (Main.dc.html 430–440, Settings.dc.html 256–284).
+  image: "M4 5h16v14H4zM4 16l5-5l4 4l3-3l4 4M15 9h.01",
+  branch:
+    "M6 3v12M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6M18 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6M18 9c0 5-6 4-11 7",
+  cloud: "M7 18a4 4 0 0 1-.5-8a6 6 0 0 1 11.5 1.5a3.5 3.5 0 0 1-.5 6.5zM12 11v5M10 14l2 2l2-2",
+  tag: "M4 4h7l9 9l-7 7l-9-9zM8 8h.01",
+  form: "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5",
+  person: "M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8M4 21a8 8 0 0 1 16 0",
+  flag: "M5 21V4M5 4h11l-2 4l2 4H5",
+  star: "M12 4l2.5 5l5.5.8l-4 3.9l1 5.5l-5-2.7l-5 2.7l1-5.5l-4-3.9l5.5-.8z",
+  bug:
+    "M9 9a3 3 0 0 1 6 0M8 9h8v6a4 4 0 0 1-8 0zM4 13h4M16 13h4M5 8l3 2M19 8l-3 2M5 19l3-2M19 19l-3-2",
+  // The rest of the tags' icons (spec D16), which the mockup does not draw,
+  // in its line style after Material's shapes: task_alt (a tick leaving its
+  // circle), assignment (a clipboard), new_releases (a seal with "!"),
+  // trending_up (a rising line) and auto_awesome (sparkles).
+  task: "M20 12a8 8 0 1 1-3.2-6.4M8 12l3 3l9-9",
+  assignment: "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6M9 16h4",
+  newReleases:
+    "M12 3l2.7 2.5l3.7.1l.1 3.7L21 12l-2.5 2.7l-.1 3.7l-3.7.1L12 21l-2.7-2.5l-3.7-.1l-.1-3.7L3 12l2.5-2.7l.1-3.7l3.7-.1zM12 8v5M12 16v.01",
+  trendingUp: "M3 17l6-6l4 4l8-8M15 7h6v6",
+  autoAwesome:
+    "M10 6l1.8 4.2L16 12l-4.2 1.8L10 18l-1.8-4.2L4 12l4.2-1.8zM18 3v4M16 5h4M18 15v4M16 17h4",
 } as const;
 
 export type IconName = keyof typeof PATHS;
