@@ -13,6 +13,7 @@ from nicegui import ui, app
 from fastapi import UploadFile, File, Request, Response
 
 from .. import helpers
+from .. import work_item_add
 from .. import work_item_images
 from ..ui.dynamic_widgets import WIDGET_CLASSES
 from ..ui.work_item_handlers import LoadedItem, WorkItemHandlers
@@ -22,13 +23,9 @@ from ..http_safety import file_response
 # are staged until the item exists, previewed via /staged_image/<token>,
 # and uploaded right after the create: the store, the image check and the
 # upload live in src/work_item_images.py, shared with the API (spec
-# next-ui-build-8 D5). work_item_handlers.add_work_item and
-# tests/test_sign_in_pages_pg.py still take these from here.
-from ..work_item_images import (  # noqa: F401
-    stage_image,
-    strip_staged_image_lines,
-    take_staged_images,
-)
+# next-ui-build-8 D5), and the create in src/work_item_add.py (D6).
+# tests/test_sign_in_pages_pg.py still takes stage_image from here.
+from ..work_item_images import stage_image  # noqa: F401
 
 
 async def _request_user(request: Request):
@@ -1046,11 +1043,19 @@ async def render_devops_form(
                 core.tracker_engine, core.logger,
                 config_folder=core.config_loader.user_folder,
             )
-            warning, saved = None, True
+            warning, saved, added = None, True, None
             if operation == "add":
-                wid_title = widgets.get("work_item_title")
-                success, message = await item_handlers.add_work_item(widgets)
-                success_msg = f"Work item created: {wid_title.value if wid_title else ''}"
+                # The create and the steps after it (work_item_add, spec
+                # next-ui-build-8 D6), which log themselves: a refusal
+                # creates nothing; each step that failed once the item
+                # existed comes back as a warning, toasted after the success.
+                try:
+                    added = await item_handlers.add_work_item(widgets)
+                except work_item_add.AddRefused as refused:
+                    success, message = False, str(refused)
+                else:
+                    success, message = True, None
+                    success_msg = f"Work item created: {added.title}"
             else:
                 # Only what the user changed; "Work item updated" only when
                 # all of it saved, the tracker's warning (Jira's refused
@@ -1066,7 +1071,12 @@ async def render_devops_form(
                     core.logger.warning(message)
                 else:
                     ui.notify(success_msg, type="positive" if saved else "info")
-                    core.logger.info(message)
+                    if message:
+                        core.logger.info(message)
+                if added is not None and added.warnings:
+                    made = f"#{added.id}" if added.id is not None else "It"
+                    ui.notify(f"{made} was created, but " + "; ".join(added.warnings),
+                              type="warning", timeout=10000, multi_line=True)
                 if saved:
                     await core.tracker_engine.refresh_tracker_data(incremental=True)
                     core.event_bus.emit("ui_refresh_requested")
@@ -1431,25 +1441,37 @@ def _watch_user_edits(widgets: dict, on_edit) -> None:
 
 
 async def prepare_devops_data_sources(core, operation: str) -> dict:
-    """Prepare data sources for DevOps forms."""
+    """Prepare data sources for DevOps forms. The add form's customers are
+    work_item_add.add_customers' (spec next-ui-build-8 D6): every enabled
+    customer whose own tracker is connected, also one without cached items;
+    the update form's, those with cached items."""
     DO = core.tracker_engine
     data_sources = {}
 
     try:
         data_sources["devops_tags"] = core.devops_tags_config.devops_tags or []
 
-        if not DO or not hasattr(DO, "df") or DO.df is None or DO.df.empty:
+        df = getattr(DO, "df", None) if DO is not None else None
+        if df is not None and df.empty:
+            df = None
+        if operation == "add":
+            customers = (work_item_add.add_customers(
+                DO, await core.query_engine.function_db("get_customer_list"))
+                if DO is not None else [])
+            customer_names = [c.customer_name for c in customers]
+        else:
+            customer_names = df["customer_name"].unique().tolist() if df is not None else []
+        if not customer_names:
             return data_sources
-
-        customer_names = DO.df["customer_name"].unique().tolist()
         data_sources["customer_data"] = customer_names
 
         work_items = {}
         parent_names = {}
 
         for customer in customer_names:
-            customer_df = DO.df[DO.df["customer_name"] == customer]
-            work_items[customer] = customer_df["display_name"].tolist()
+            work_items[customer] = (
+                df.loc[df["customer_name"] == customer, "display_name"].tolist()
+                if df is not None else [])
 
             # The no-data fallback — the dialog's fetcher answers per
             # tracker project and type (_parent_options).

@@ -11,21 +11,33 @@ and `update` gets only what the user changed (LoadedItem): no re-sent board
 column, so an item in a split column's Done half stays there, and the
 description only when it was edited. An emptied description and a cleared
 Assigned To are sent as clears.
+
+The add dialog creates through src/work_item_add.py (spec next-ui-build-8
+D6), which the API shares too: the create, then the staged images, the
+initial board column and the branch, each step that fails once the item
+exists a warning.
 """
 
-import re
 import asyncio
 from collections import defaultdict
 from dataclasses import dataclass, field
 
 from nicegui import ui
 
-from .. import helpers, work_items
+from .. import helpers, work_item_add, work_items
 from ..trackers.base import board_key
 
 # The update form's fields → work_items.update's keys.
 UPDATE_FIELDS = {"state": "state", "board_column": "column", "assigned_to": "assignee",
                  "priority": "priority", "description_editor": "description"}
+
+
+def chip_tags(value) -> list:
+    """The add form's chip group's value ("A, B": DynamicChipGroup joins
+    the chosen tags with ", ") as the list of tags work_item_add takes; a
+    list stays one."""
+    tags = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return [str(tag).strip() for tag in tags if str(tag).strip()]
 
 
 def form_value(key, value):
@@ -198,195 +210,41 @@ class WorkItemHandlers:
         return result if result is not None else (None, False)
 
     async def add_work_item(self, widgets):
-        """
-        Create a work item (Epic, Feature, or User Story) based on the selected type.
+        """Create the add form's work item through work_item_add.create (spec
+        next-ui-build-8 D6), which the API shares: the create on the
+        customer's own tracker, then its staged images, its initial board
+        column and its branch, each failed step a warning. The chip group's
+        "A, B" goes as the list of tags; an empty description sends none.
 
         Args:
             widgets: Dictionary of form widgets
 
         Returns:
-            Tuple of (success: bool, message: str)
+            work_item_add.AddResult (the new id, its title, the warnings);
+            work_item_add.AddRefused when the tracker refused the create or
+            the customer is not connected
         """
         wid = helpers.parse_widget_values(widgets)
-
-        work_item_type = wid["work_item_type"]
-        title = wid["work_item_title"]
-        description = wid.get("description_editor", "")
-        customer_name = wid["customer_name"]
-        # One of the customer's tracker projects (the add form shows the
-        # choice only when it has several); None: the main one.
-        project = wid.get("tracker_project") or None
-
-        if not self.DO or not self.DO.manager:
-            return False, "DevOps manager not available"
-
-        # Build additional fields
-        additional_fields = {
-            "System.State": wid["state"],
-            "System.Tags": wid.get("tags", ""),
-            "Microsoft.VSTS.Common.Priority": int(wid["priority"]),
-            "System.AssignedTo": wid.get("assigned_to", ""),
+        parent = wid.get("parent_name")
+        values = {
+            "type": wid.get("work_item_type"),
+            "title": wid.get("work_item_title"),
+            "description": wid.get("description_editor") or "",
+            "state": wid.get("state"),
+            "priority": wid.get("priority"),
+            "assignee": wid.get("assigned_to"),
+            "parent": helpers.extract_devops_id(parent) if parent else None,
+            # One of the customer's tracker projects (the add form shows the
+            # choice only when it has several); None: the main one.
+            "project": wid.get("tracker_project") or None,
+            "tags": chip_tags(wid.get("tags")),
+            "column": wid.get("board_column"),
+            "branch": bool(wid.get("create_branch")),
+            "branch_name": wid.get("branch_name"),
+            "branch_source": wid.get("branch_source"),
         }
-
-        # Staged images (item-scoped attachment stores like Jira): the initial
-        # create must not carry the temporary /staged_image/ URLs — they're
-        # stripped here and swapped in right after the item exists.
-        # Lazy import: work_item_forms imports this module.
-        from .work_item_forms import strip_staged_image_lines, take_staged_images
-
-        has_staged = "/staged_image/" in (description or "")
-        create_kwargs = dict(
-            customer_name=customer_name,
-            title=title,
-            description=(
-                strip_staged_image_lines(description)
-                if has_staged
-                else description
-            ),
-            additional_fields=additional_fields,
-            markdown=True,
-            project=project,
-        )
-
-        # Parent applies to every level below the project's root (Azure:
-        # all but Epic; Jira: Story/Sub-task).
-        if work_item_type not in self.DO.levels(customer_name, project)[0]:
-            parent_id = None
-            if wid.get("parent_name"):
-                parent_id = int(helpers.extract_devops_id(wid["parent_name"]))
-            create_kwargs["parent"] = parent_id
-
-        # Provider-neutral create: type_key routes inside each provider, so
-        # Jira's Story/Sub-task work without an Azure-name dispatch table.
-        # API calls are blocking — keep them off the event loop.
-        success, message = await asyncio.to_thread(
-            self.DO.manager.create_item, type_key=work_item_type, **create_kwargs
-        )
-
-        if success and has_staged:
-            # Upload the staged images to the new item and rewrite the
-            # description with the real attachment URLs (consumes the stage
-            # only now, so a failed create keeps the staged bytes intact).
-            id_match = re.search(r"ID (\d+)", message)
-            staged = (take_staged_images(description, self.DO.query_engine.user_key)
-                      if id_match else [])
-            if staged:
-                new_id = int(id_match.group(1))
-                fixed = description
-                for temp_url, file_name, content in staged:
-                    real_url = await asyncio.to_thread(
-                        self.DO.manager.upload_attachment,
-                        customer_name, file_name, content, new_id,
-                    )
-                    if real_url:
-                        fixed = fixed.replace(temp_url, real_url)
-                    else:
-                        # Drop the dead temporary reference entirely.
-                        fixed = re.sub(
-                            rf"^\s*!\[[^\]]*\]\({re.escape(temp_url)}\)\s*$",
-                            "", fixed, flags=re.M,
-                        )
-                        self.LOG.warning(
-                            f"Staged image upload failed for '{file_name}' "
-                            f"on new item {new_id}"
-                        )
-                ok, msg = await asyncio.to_thread(
-                    self.DO.manager.update_work_item_fields,
-                    customer_name, new_id,
-                    {"System.Description": fixed}, markdown=True,
-                )
-                if not ok:
-                    self.LOG.warning(
-                        f"Could not attach staged images to {new_id}: {msg}"
-                    )
-
-        if success:
-            board_column = wid.get("board_column")
-            if board_column:
-                # Extract the new work item ID from the success message e.g. "Created User Story with ID 1234"
-                id_match = re.search(r"ID (\d+)", message)
-                if id_match:
-                    new_id = int(id_match.group(1))
-                    col_success, col_msg = await asyncio.to_thread(
-                        self.DO.manager.set_board_column,
-                        customer_name=customer_name,
-                        work_item_id=new_id,
-                        column_name=board_column,
-                    )
-                    if col_success:
-                        self.LOG.info(
-                            f"Set initial board column '{board_column}' for new item {new_id}"
-                        )
-                    else:
-                        self.LOG.warning(
-                            f"Could not set initial board column: {col_msg}"
-                        )
-
-        if success and wid.get("create_branch"):
-            id_match = re.search(r"ID (\d+)", message)
-            if id_match:
-                br_ok, br_msg = await self._auto_create_branch(
-                    customer_name, work_item_type,
-                    int(id_match.group(1)), title,
-                    template=wid.get("branch_name"),
-                    source_branch=wid.get("branch_source"),
-                )
-                (self.LOG.info if br_ok else self.LOG.warning)(br_msg)
-                message = f"{message} · {br_msg}"
-
-        if success:
-            self.LOG.info(message)
-        else:
-            self.LOG.error(message)
-        return success, message
-
-    async def _auto_create_branch(
-        self, customer_name, work_item_type, work_item_id, title,
-        template=None, source_branch=None,
-    ):
-        """Branch for a just-created item: the first repo (the project's own
-        sorts first), the form's base branch (repo default when blank), the
-        name resolved from the form's template — which falls back to the
-        tracker's configured branch template. Returns (ok, message)."""
-        from pathlib import Path
-
-        from ..tracker_defaults import defaults_for, load_tracker_defaults
-        from ..trackers.base import suggest_branch_name
-
-        try:
-            mgr = self.DO.manager
-            # The new item's own project's repos.
-            repos = await asyncio.to_thread(
-                mgr.list_repositories, customer_name, work_item_id)
-            if not repos:
-                return False, (
-                    "Branch not created — no repositories found "
-                    "(the PAT may lack Code scope)"
-                )
-            repo = repos[0]
-            tpl = str(template or "").strip()
-            if not tpl:
-                try:
-                    tracker_map = await self.DO.query_engine.function_db(
-                        "get_customer_tracker_names"
-                    )
-                    tpl = defaults_for(
-                        load_tracker_defaults(
-                            self.config_folder or Path("config")
-                        ),
-                        tracker_map.get(customer_name, ""),
-                        work_item_type,
-                    ).get("branch_template")
-                except Exception:
-                    tpl = None
-            name = suggest_branch_name(work_item_type, work_item_id, title, tpl)
-            source = str(source_branch or "").strip() or repo["default_branch"]
-            return await asyncio.to_thread(
-                mgr.create_branch, customer_name, repo["id"],
-                repo["project_id"], name, source, work_item_id,
-            )
-        except Exception as e:
-            return False, f"Branch creation failed: {e}"
+        return await work_item_add.create(self.DO, wid.get("customer_name"), values,
+                                          settings_folder=self.config_folder)
 
     async def update_work_item(self, widgets, loaded: LoadedItem | None = None):
         """Save what the user changed in the update form: the fields that

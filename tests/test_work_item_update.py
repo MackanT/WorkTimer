@@ -645,7 +645,8 @@ async def test_the_dialog_saves_nothing_before_it_loaded(engine):
 # ── the forms' configuration ────────────────────────────────────────────────
 
 
-def test_the_update_form_takes_an_empty_description_and_the_add_form_does_not():
+def test_the_update_form_takes_an_empty_description():
+    """The add form's: tests/test_work_item_add.py (spec next-ui-build-8 D6)."""
     ui_yaml = yaml.safe_load((REPO / "config" / "config_ui.yml").read_text("utf-8"))
     forms = ui_yaml["board_devops_forms"]
 
@@ -653,7 +654,6 @@ def test_the_update_form_takes_an_empty_description_and_the_add_form_does_not():
         return next(f for f in forms[form]["fields"] if f.get("name") == "description_editor")
 
     assert description("update")["optional"] is True
-    assert description("add")["optional"] is False  # until build 8
 
 
 def test_board_settings_name_no_terminal_states():

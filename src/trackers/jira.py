@@ -534,6 +534,11 @@ def _text_to_adf(text) -> dict:
     return {"type": "doc", "version": 1, "content": content}
 
 
+TRANSITION_FAILED = "The move to '{state}' failed: {reason}"
+"""create_item's warning when the initial state's transition raised after the
+issue was created (its HTTP error's detail, or the exception)."""
+
+
 def _http_error_detail(e: requests.HTTPError) -> str:
     """Jira packs useful validation errors into the response body — surface
     them instead of the bare '400 Client Error' string."""
@@ -1049,9 +1054,18 @@ class JiraProvider(TrackerProvider):
 
             new_id, key = resp.get("id"), resp.get("key")
             # A requested initial state is a post-create transition in Jira.
+            # The issue exists by now: a transition that fails, refused or
+            # raising, is a warning, never a failed create (a retry would
+            # make a duplicate; spec next-ui-build-8 D6).
             state = (additional_fields or {}).get("System.State")
             if state:
-                ok, msg = self._transition_to(int(new_id), str(state))
+                try:
+                    ok, msg = self._transition_to(int(new_id), str(state))
+                except requests.HTTPError as e:
+                    ok, msg = False, TRANSITION_FAILED.format(
+                        state=state, reason=_http_error_detail(e))
+                except Exception as e:
+                    ok, msg = False, TRANSITION_FAILED.format(state=state, reason=e)
                 if not ok:
                     warnings.append(msg)
             msg = f"Created {type_key} with ID {new_id} ({key})"

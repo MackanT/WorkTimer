@@ -1,5 +1,6 @@
 """Work-item-linked branch creation (Azure Repos): name suggestion, the
-vstfs artifact link, and the client's REST flow (mocked)."""
+vstfs artifact link, the client's REST flow (mocked), and the name an add's
+branch takes (src/work_item_add.py) on the Demo Webshop."""
 
 import src.tracker_manager as tm
 from src.tracker_manager import AzureDevOpsClient, _branch_artifact_url
@@ -138,3 +139,49 @@ def test_create_branch_scope_error_maps_to_message(monkeypatch):
     monkeypatch.setattr(tm.requests, "get", lambda url, **kw: _Resp(203))
     ok, msg = _client().create_branch("repo1", "projid", "b", "main", 5)
     assert not ok and "Code scope" in msg
+
+
+# ── the add's branch (src/work_item_add.py, spec next-ui-build-8 D6) ────────
+
+
+def _demo_engine(monkeypatch):
+    """A Demo Webshop customer's engine, on the tracker row "Demo tracker"."""
+    import logging
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from src.globals import TrackerEngine
+    from src.tracker_manager import TrackerManager
+    from src.trackers.demo import WEBSHOP
+
+    monkeypatch.setenv("WORKTIMER_DEMO", "1")
+    log = logging.getLogger("test_branch_creation")
+    engine = TrackerEngine(query_engine=SimpleNamespace(user_key=1), log_engine=log)
+    engine.manager = TrackerManager(pd.DataFrame([{
+        "customer_name": "Demo Webshop", "integration_type": "demo", "pat_token": None,
+        "org_url": None, "tracker_project": WEBSHOP}]), log)
+    engine._tracker_names = {"Demo Webshop": "Demo tracker"}
+    return engine
+
+
+async def test_an_adds_branch_without_a_name_takes_its_trackers_template(monkeypatch, tmp_path):
+    """The add's Branch name left empty: the tracker's per-type template from
+    the user's form defaults (tracker_defaults.yml), as NiceGUI's
+    auto-create took it; without one, <type>/<id>-<slug>."""
+    from src.work_item_add import create
+
+    engine = _demo_engine(monkeypatch)
+    (tmp_path / "tracker_defaults.yml").write_text(
+        'trackers:\n  "Demo tracker":\n    "*": {branch_template: "work/{{id}}"}\n'
+        '    User Story: {branch_template: "us/{{id}}-{{title}}"}\n', encoding="utf-8")
+    story = {"type": "User Story", "title": "Pay by card", "parent": 102, "branch": True}
+
+    templated = await create(engine, "Demo Webshop", story, settings_folder=tmp_path)
+    plain = await create(engine, "Demo Webshop", story)
+    named = await create(engine, "Demo Webshop", {**story, "branch_name": "my/fixed-name"},
+                         settings_folder=tmp_path)
+
+    items = engine.manager.clients["Demo Webshop"]._items
+    assert [items[a.id]["branches"][0]["branch"] for a in (templated, plain, named)] == [
+        f"us/{templated.id}-pay-by-card", f"story/{plain.id}-pay-by-card", "my/fixed-name"]
