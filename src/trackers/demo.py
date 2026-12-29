@@ -40,11 +40,43 @@ What only real trackers did before (spec next-ui-build-7, D1):
   state; the Helpdesk's status), and the Helpdesk names its Done category's
   statuses (done_statuses: DONE_STATUSES), as jira.py does; the Azure-like
   Demo names none.
+
+What build 8 added (spec next-ui-build-8, D1):
+- **Images:** both flavours take attachments; the Helpdesk only on an
+  existing issue (attachments_require_item), as Jira, so an add stages its
+  images. Each connection keeps its uploads in memory, so every engine (one
+  per user) has its own. Their URLs take the real trackers' path shapes under
+  SITE (the Webshop's ATTACHMENT_PATH, the Helpdesk's JIRA_ATTACHMENT_PATH),
+  so the rules that find Azure's and Jira's images find them too.
+  owns_attachment_url answers only a URL of that shape whose upload this
+  connection holds; fetch_attachment gives (bytes, content type) as azure.py
+  and jira.py do.
+- **A seeded image:** SEEDED_IMAGE, a small PNG drawn in code, is in the
+  Webshop's store from the start; Feature SEEDED_IMAGE_ITEM's description and
+  its one comment show it.
+- **Branches** (the Webshop flavour only, as Azure Repos): REPOSITORIES in
+  the Webshop project, each with main (its default) and develop; Data
+  Platform has none. create_branch keeps the branch in memory and links it to
+  the item (its "branches"); a name the repository has is refused.
+- **Tags:** an item keeps them as the tracker would receive them, under its
+  "tags": the Webshop the System.Tags text as sent, the Helpdesk the labels
+  list jira.py makes of it. Nothing shows them: the work-item frame has no
+  tags column.
+- **A refused initial column:** an item created on this connection refuses
+  its first board move, the add's initial column, when that goes to its
+  type's last column (NEW_ITEM_COLUMN_MESSAGE), so an add's initial column
+  can fail after the create. After that first move, refused or not, it moves
+  as any other. The Helpdesk's moves are transitions and refuse nothing new.
 """
 
+import mimetypes
+import re
+import struct
 import threading
 import time
-from urllib.parse import quote
+import uuid
+import zlib
+from urllib.parse import quote, unquote, urlsplit
 
 import pandas as pd
 
@@ -155,6 +187,90 @@ REFUSED_ID = 107
 REFUSED_MESSAGE = "The field Acceptance Criteria must have a value."
 """What it answers then, as Azure DevOps words a rule that a save breaks."""
 
+NEW_ITEM_COLUMN_MESSAGE = "Demo: a new item can't start in {column}"
+"""What an item created on this connection answers when its first move goes
+to its type's last column (Closed on Agile, Done on Basic)."""
+
+ATTACHMENT_PATH = "/_apis/wit/attachments/"
+"""Where the Webshop's uploads live under SITE, as Azure DevOps' do under an
+organisation."""
+
+JIRA_ATTACHMENT_PATH = "/rest/api/3/attachment/content/"
+"""Where the Helpdesk's uploads live under SITE, as Jira Cloud's do under a
+site."""
+
+REPOSITORIES = {WEBSHOP: ("webshop", "webshop-infra")}
+"""The git repositories per project (none in Data Platform), each starting
+with REPOSITORY_BRANCHES."""
+
+REPOSITORY_BRANCHES = ("main", "develop")
+"""Every repository's branches at the start, its default first."""
+
+
+def _png(width: int, height: int, pixel) -> bytes:
+    """A PNG of `width` × `height` RGB pixels, `pixel(x, y)` giving each."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    rows = b"".join(
+        b"\x00" + bytes(c for x in range(width) for c in pixel(x, y)) for y in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # 8-bit RGB
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def _sketch_pixel(x: int, y: int) -> tuple:
+    """The seeded sketch: a search box and three suggestions below it, the
+    first one marked."""
+    ground, line, box, text = (248, 250, 252), (100, 116, 139), (255, 255, 255), (148, 163, 184)
+    if 4 <= x <= 59 and 4 <= y <= 13:  # the search box
+        if x in (4, 59) or y in (4, 13):
+            return line
+        return text if 8 <= x <= 30 and 8 <= y <= 9 else box
+    for top, length, fill in ((17, 34, (191, 219, 254)), (25, 26, (226, 232, 240)),
+                              (33, 40, (226, 232, 240))):
+        if 4 <= x <= 59 and top <= y <= top + 5:
+            return text if 8 <= x <= 8 + length and top + 2 <= y <= top + 3 else fill
+    return ground
+
+
+SEEDED_IMAGE = _png(64, 40, _sketch_pixel)
+"""A small made-up PNG, in the Webshop's store from the start."""
+
+SEEDED_IMAGE_ID = "5eeded00-0000-4000-8000-000000000112"
+SEEDED_IMAGE_URL = f"{SITE}{ATTACHMENT_PATH}{SEEDED_IMAGE_ID}"
+
+SEEDED_IMAGE_ITEM = 112
+"""The Webshop feature whose description and one comment show SEEDED_IMAGE:
+no other test reads either."""
+
+SEEDED_IMAGE_COMMENT = {
+    "author": "Sam Demo", "date": "2026-10-14T10:25:00Z",
+    "text": f"The sketch from the review:\n\n![image]({SEEDED_IMAGE_URL})",
+}
+"""SEEDED_IMAGE_ITEM's one comment at the start."""
+
+
+def _content_type(file_name, content: bytes) -> str:
+    """An upload's type, as a tracker serves it back: a raster image's by
+    its first bytes, else by its name, else application/octet-stream."""
+    head = content[:12]
+    for magic, kind in ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                        (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif")):
+        if head.startswith(magic):
+            return kind
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return mimetypes.guess_type(str(file_name or ""))[0] or "application/octet-stream"
+
+
+def _labels(tags) -> list:
+    """Jira's labels from System.Tags text, as jira.py's _translate_fields
+    makes them: split on ";" and ",", spaces as "-"."""
+    return [t.strip().replace(" ", "-") for t in re.split(r"[;,]", str(tags or "")) if t.strip()]
+
+
 # The Azure field names the handler layer writes → the item's keys.
 _FIELDS = {
     "System.Title": "title",
@@ -201,8 +317,9 @@ def _project_name(value) -> str | None:
 
 
 def _new_items() -> dict:
-    """A fresh copy of the made-up items, by id."""
-    return {
+    """A fresh copy of the made-up items, by id: SEEDED_IMAGE_ITEM's
+    description and comment show the seeded image."""
+    items = {
         wid: {
             "id": wid, "project": project, "type": wtype, "title": title, "state": state,
             "parent_id": parent, "assigned_to": assigned, "priority": priority,
@@ -210,9 +327,28 @@ def _new_items() -> dict:
             "description": f"{title}. A made-up work item of the Demo tracker.",
             "board_column": _column_for(PROCESSES[project], wtype, state),
             "board_column_done": int(wid in DONE_HALF),
-            "comments": [],
+            "comments": [], "branches": [],
         }
         for wid, project, wtype, title, state, parent, assigned, priority, changed in _ITEMS
+    }
+    seeded = items[SEEDED_IMAGE_ITEM]
+    seeded["description"] += f"\n\nThe list as sketched:\n\n![image]({SEEDED_IMAGE_URL})"
+    seeded["comments"].append(dict(SEEDED_IMAGE_COMMENT))
+    return items
+
+
+def _new_repositories() -> dict:
+    """A fresh copy of the git repositories, by project: [{id, name,
+    default_branch, project_id, branches}]."""
+    return {
+        project: [
+            {"id": f"demo-repo-{name}", "name": name,
+             "default_branch": REPOSITORY_BRANCHES[0],
+             "project_id": f"demo-project-{project.lower().replace(' ', '-')}",
+             "branches": list(REPOSITORY_BRANCHES)}
+            for name in names
+        ]
+        for project, names in REPOSITORIES.items()
     }
 
 
@@ -236,6 +372,9 @@ class DemoProvider(TrackerProvider):
     provider_key = "demo"
     display_name = "Demo"
 
+    attachment_path = ATTACHMENT_PATH
+    """Where this flavour's uploads live under SITE."""
+
     def __init__(self, log, project_name=None):
         self.log = log
         self.customer_name = ""
@@ -245,10 +384,17 @@ class DemoProvider(TrackerProvider):
         self.available_projects: list = []
         self._lock = threading.RLock()  # syncs and edits run in worker threads
         self._items = self._made_up_items()
+        self._created: set = set()  # created here, their first move to come
+        self._attachments: dict = self._made_up_attachments()  # id → (bytes, type)
+        self._repositories: dict = _new_repositories()
 
     def _made_up_items(self) -> dict:
         """The items this provider starts from, by id."""
         return _new_items()
+
+    def _made_up_attachments(self) -> dict:
+        """The uploads this provider starts with: the seeded image."""
+        return {SEEDED_IMAGE_ID: (SEEDED_IMAGE, "image/png")}
 
     @classmethod
     def type_hierarchy(cls) -> tuple:
@@ -258,7 +404,8 @@ class DemoProvider(TrackerProvider):
     @classmethod
     def capabilities(cls) -> TrackerCapabilities:
         return TrackerCapabilities(
-            board_columns=True, hierarchy=True, comments=True, attachments=False)
+            board_columns=True, hierarchy=True, comments=True, attachments=True,
+            branches=True)
 
     @classmethod
     def from_customer_row(cls, row, log):
@@ -314,6 +461,64 @@ class DemoProvider(TrackerProvider):
 
     def list_members(self):
         return (True, sorted(PEOPLE))
+
+    # ── git branches ──────────────────────────────────────────────────────
+    def _repository(self, repo_id, project=None) -> dict | None:
+        """The repository `repo_id` of `project` (default: the main one).
+        With the lock held."""
+        repos = self._repositories.get(self._target_project(project), [])
+        return next((r for r in repos if r["id"] == repo_id), None)
+
+    def list_repositories(self, project=None) -> list:
+        """The repositories of `project` (default: the main one) as
+        azure.py lists them, the one named like the project first: [{id,
+        name, default_branch, project_id}]. None in Data Platform."""
+        target = self._target_project(project)
+        with self._lock:
+            repos = [{k: r[k] for k in ("id", "name", "default_branch", "project_id")}
+                     for r in self._repositories.get(target, [])]
+        return sorted(repos, key=lambda r: (r["name"].lower() != target.lower(),
+                                            r["name"].lower()))
+
+    def list_branches(self, repo_id, project=None) -> list:
+        """A repository's branch names, main / master first, as azure.py
+        sorts them; [] for a repository `project` has not."""
+        with self._lock:
+            repo = self._repository(repo_id, project)
+            names = list(repo["branches"]) if repo else []
+        return sorted(names, key=lambda n: (n not in ("main", "master"), n.lower()))
+
+    def create_branch(self, repo_id, project_id, branch_name, source_branch,
+                      work_item_id=None):
+        """Make a branch at the source branch's tip, in the work item's
+        project's repository (the main project's without an item), and link
+        it to the item, as azure.py does: (ok, message) in its words. A name
+        the repository has, its case aside, is refused."""
+        name = str(branch_name or "").strip().strip("/")
+        source = str(source_branch or "").strip().replace("refs/heads/", "")
+        with self._lock:
+            project = self.project_for(work_item_id)
+            repo = self._repository(repo_id, project)
+            if repo is None:
+                return (False, f"Could not read the repo: {project} has no repository "
+                               f"'{repo_id}'")
+            if not name:
+                return (False, "Branch create refused: the branch has no name")
+            if source not in repo["branches"]:
+                return (False, f"Source branch '{source}' not found")
+            if name.lower() in {b.lower() for b in repo["branches"]}:
+                return (False, f"Branch create refused: a branch named '{name}' already "
+                               f"exists in {repo['name']}")
+            repo["branches"].append(name)
+            if work_item_id and project_id:
+                item = self._items.get(self._id(work_item_id))
+                if item is None:
+                    return (True, f"Branch '{name}' created, but linking it to "
+                                  f"#{work_item_id} failed: {self._missing(work_item_id)}")
+                item["branches"].append({"repository": repo["name"], "branch": name})
+                item["changed_date"] = _now()
+        self.log.info(f"Demo tracker: created branch '{name}' (linked to #{work_item_id})")
+        return (True, f"Branch '{name}' created and linked")
 
     # ── data ──────────────────────────────────────────────────────────────
     def fetch_work_items(self, min_id=None, min_changed_date=None):
@@ -390,7 +595,8 @@ class DemoProvider(TrackerProvider):
     ):
         """Create an item of `type_key` in `project` (default: the main one);
         the root level takes no parent. Its state is the one given, else the
-        type's first."""
+        type's first; its tags the System.Tags text as sent. Its first board
+        move, to its type's last column, is refused (set_board_column)."""
         target = self._target_project(project)
         process = PROCESSES[target]
         states = process.states.get(type_key)
@@ -415,14 +621,20 @@ class DemoProvider(TrackerProvider):
                 "description": str(description or ""),
                 "board_column": _column_for(process, type_key, state),
                 "board_column_done": 0,
-                "comments": [],
+                "comments": [], "branches": [],
             }
+            self._created.add(wid)
         self.log.info(f"Demo tracker: created {type_key} {wid} in {target}")
         return (True, f"Created {type_key} with ID {wid}")
 
     @staticmethod
     def _priority(value):
         return None if value in (None, "") else int(value)
+
+    def _stored(self, key, value):
+        """A field update's value as the item keeps it: the priority a
+        number, the rest as text."""
+        return self._priority(value) if key == "priority" else str(value)
 
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
         """Update an item from Azure field names. None leaves a field, and ""
@@ -448,7 +660,7 @@ class DemoProvider(TrackerProvider):
                 return (False, REFUSED_MESSAGE)
             for name, value in changes.items():
                 key = _FIELDS[name]
-                item[key] = self._priority(value) if key == "priority" else str(value)
+                item[key] = self._stored(key, value)
             if state is not None:
                 column = _column_for(process, item["type"], state)
                 if column != item["board_column"]:
@@ -459,17 +671,26 @@ class DemoProvider(TrackerProvider):
     def set_board_column(self, work_item_id, column_name):
         """Move an item's card; the column is a state, so the state follows.
         The card leaves a Done half: Azure's move sets the column's Done
-        field false. REFUSED_ID refuses a move to another column."""
+        field false. REFUSED_ID refuses a move to another column. An item
+        created on this connection refuses its first move, an add's initial
+        column, when it goes to its type's last column
+        (NEW_ITEM_COLUMN_MESSAGE); after that first call, refused or not, it
+        moves as any other."""
         with self._lock:
             item = self._items.get(self._id(work_item_id))
             if item is None:
                 return (False, self._missing(work_item_id))
+            first_move = item["id"] in self._created
+            self._created.discard(item["id"])
             process = PROCESSES[item["project"]]
             board = process.board(item["type"])
             if board is None:
                 return (False, f"{item['type']} {work_item_id} has no board column")
-            if column_name not in _columns(process, item["type"]):
+            columns = _columns(process, item["type"])
+            if column_name not in columns:
                 return (False, f"No column '{column_name}' on the {board} board")
+            if first_move and column_name == columns[-1]:
+                return (False, NEW_ITEM_COLUMN_MESSAGE.format(column=column_name))
             if column_name != item["board_column"] and item["id"] == REFUSED_ID:
                 return (False, REFUSED_MESSAGE)
             item["board_column"] = item["state"] = column_name
@@ -517,15 +738,43 @@ class DemoProvider(TrackerProvider):
                 return (False, self._missing(work_item_id))
             return (True, [dict(c) for c in reversed(item["comments"])])
 
-    # ── attachments (none) ────────────────────────────────────────────────
+    # ── attachments ───────────────────────────────────────────────────────
+    def _keep(self, file_name, content) -> str:
+        """Keep an upload in memory; its URL under SITE."""
+        data = bytes(content)
+        attachment_id = str(uuid.uuid4())
+        with self._lock:
+            self._attachments[attachment_id] = (data, _content_type(file_name, data))
+        self.log.info(f"Demo tracker: attachment '{file_name}' kept ({len(data)} bytes)")
+        return f"{SITE}{self.attachment_path}{attachment_id}"
+
     def upload_attachment(self, file_name, content, work_item_id=None, project=None):
-        return None
+        """Keep the bytes and return their URL, as azure.py does: Azure's
+        attachments belong to a project, so no work item is needed."""
+        return self._keep(file_name, content)
+
+    def _attachment_id(self, url) -> str | None:
+        """The upload id in `url` when it has this flavour's shape (SITE,
+        then attachment_path and one segment), else None."""
+        if not self.owned_url(url, SITE, prefix=self.attachment_path):
+            return None
+        rest = unquote(urlsplit(str(url)).path)[len(self.attachment_path):]
+        return rest if rest and "/" not in rest else None
 
     def owns_attachment_url(self, url) -> bool:
-        return False
+        """True only for this flavour's URL shape with an upload this
+        connection holds: the manager then asks the connection that has it."""
+        attachment_id = self._attachment_id(url)
+        with self._lock:
+            return attachment_id is not None and attachment_id in self._attachments
 
     def fetch_attachment(self, url):
-        return None
+        """(bytes, content type) of an upload this connection holds, as
+        azure.py and jira.py answer; None for any other URL."""
+        if not self.owns_attachment_url(url):
+            return None
+        with self._lock:
+            return self._attachments.get(self._attachment_id(url))
 
 
 # ── the Jira-like Demo ────────────────────────────────────────────────────
@@ -588,7 +837,7 @@ def _new_helpdesk_items() -> dict:
         wid: {
             "id": wid, "project": HELPDESK, "type": wtype, "title": summary, "state": status,
             "parent_id": parent, "assigned_to": assigned, "priority": priority,
-            "changed_date": changed, "tags": "",
+            "changed_date": changed, "tags": [],
             "description": f"{summary}. A made-up issue of the Jira-like Demo.",
             "board_column": status, "board_column_done": int(status in DONE_STATUSES),
             "comments": [],
@@ -602,6 +851,8 @@ class DemoJiraProvider(DemoProvider):
     as jira.py builds a Jira project. Not registered: DemoProvider's
     from_customer_row makes it, under the same provider key."""
 
+    attachment_path = JIRA_ATTACHMENT_PATH
+
     @classmethod
     def type_hierarchy(cls) -> tuple:
         return JIRA_TYPES
@@ -614,11 +865,47 @@ class DemoJiraProvider(DemoProvider):
     @classmethod
     def capabilities(cls) -> TrackerCapabilities:
         return TrackerCapabilities(
-            board_columns=True, hierarchy=True, comments=True, attachments=False,
+            board_columns=True, hierarchy=True, comments=True, attachments=True,
+            attachments_require_item=True,  # per issue, as Jira's: an add stages them
             distinct_board_column=False)  # the status is the board column
 
     def _made_up_items(self) -> dict:
         return _new_helpdesk_items()
+
+    def _made_up_attachments(self) -> dict:
+        """None: the seeded image is the Webshop's."""
+        return {}
+
+    def _stored(self, key, value):
+        """As the Webshop's, but the tags as Jira's labels (_labels)."""
+        return _labels(value) if key == "tags" else super()._stored(key, value)
+
+    # ── git branches (none: Jira's live outside its API) ──────────────────
+    def list_repositories(self, project=None) -> list:
+        return TrackerProvider.list_repositories(self, project)
+
+    def list_branches(self, repo_id, project=None) -> list:
+        return TrackerProvider.list_branches(self, repo_id, project)
+
+    def create_branch(self, repo_id, project_id, branch_name, source_branch,
+                      work_item_id=None):
+        return TrackerProvider.create_branch(
+            self, repo_id, project_id, branch_name, source_branch, work_item_id)
+
+    # ── attachments (per issue) ───────────────────────────────────────────
+    def upload_attachment(self, file_name, content, work_item_id=None, project=None):
+        """Keep the bytes on an existing issue and return their URL, as
+        jira.py does: None without an issue, or for one there is not."""
+        if not work_item_id:
+            self.log.warning("Jira attachments are per-issue — no work item given, skipped")
+            return None
+        with self._lock:
+            known = self._id(work_item_id) in self._items
+        if not known:
+            self.log.error(f"Jira attachment upload failed for {work_item_id}: "
+                           f"{self._missing(work_item_id)}")
+            return None
+        return self._keep(file_name, content)
 
     # ── connection ────────────────────────────────────────────────────────
     def connect(self):
@@ -725,7 +1012,8 @@ class DemoJiraProvider(DemoProvider):
     ):
         """Create an issue of `type_key` in To Do, as jira.py does: a parent
         where given (none on an Epic), then a requested state as a transition,
-        which, refused, is a warning in the message."""
+        which, refused, is a warning in the message. Its tags are the labels
+        jira.py makes of the System.Tags text (_labels)."""
         if type_key not in JIRA_TYPES:
             return (False, f"Jira create failed: Project {HELPDESK} has no issue type at "
                            f"the '{type_key}' level")
@@ -742,7 +1030,7 @@ class DemoJiraProvider(DemoProvider):
                 "state": STATUSES[0], "parent_id": self._id(parent),
                 "assigned_to": str(fields.get("System.AssignedTo") or ""),
                 "priority": self._priority(fields.get("Microsoft.VSTS.Common.Priority")),
-                "changed_date": _now(), "tags": str(fields.get("System.Tags") or ""),
+                "changed_date": _now(), "tags": _labels(fields.get("System.Tags")),
                 "description": str(description or ""),
                 "board_column": STATUSES[0], "board_column_done": 0,
                 "comments": [],
@@ -778,7 +1066,7 @@ class DemoJiraProvider(DemoProvider):
                 return (True, f"No changes needed for work item {work_item_id}")
             for name, value in changes.items():
                 key = _FIELDS[name]
-                item[key] = self._priority(value) if key == "priority" else str(value)
+                item[key] = self._stored(key, value)
             if changes:
                 item["changed_date"] = _now()
             if state is not None:
