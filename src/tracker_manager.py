@@ -1030,33 +1030,99 @@ class AzureDevOpsClient:
             self.log.error(f"Error updating work item {work_item_id}: {e}")
             return (False, f"Error updating work item {work_item_id}: {e}")
 
+    # Teams and their members are read a page at a time (`$top` / `$skip`,
+    # 100 a page as Azure's default), until a page comes back short.
+    _MEMBER_PAGE = 100
+    # A server that ignored `$skip` would answer full pages for ever: one
+    # listing reads at most this many pages (10,000 teams or members).
+    _MEMBER_MAX_PAGES = 100
+
+    def _paged(self, url, headers) -> list:
+        """Every `value` of a paged Azure DevOps listing at `url`: `$top` /
+        `$skip` until a page comes back short. Raises when a page can't be
+        read (an answer other than 200, or one that isn't a listing)."""
+        top, values = self._MEMBER_PAGE, []
+        for page in range(self._MEMBER_MAX_PAGES):
+            resp = requests.get(
+                f"{url}?$top={top}&$skip={page * top}&api-version=7.1",
+                headers=headers, timeout=20,
+            )
+            if resp.status_code != 200:
+                try:
+                    detail = resp.json().get("message")
+                except Exception:
+                    detail = None
+                raise Exception(
+                    f"HTTP {resp.status_code}" + (f": {detail}" if detail else "")
+                )
+            batch = resp.json().get("value") or []
+            values.extend(batch)
+            if len(batch) < top:
+                return values
+        self.log.warning(
+            f"Stopped after {self._MEMBER_MAX_PAGES} pages of {url}: "
+            "the listing did not end"
+        )
+        return values
+
+    def _project_members(self, project, headers) -> dict:
+        """{unique name: display name} of the people in every team of
+        `project` (groups left out). Raises when its teams, or a team's
+        members, can't be read."""
+        teams_url = (
+            f"{self.organization_url}/_apis/projects/{quote(str(project), safe='')}/teams"
+        )
+        people: dict = {}
+        for team in self._paged(teams_url, headers):
+            team_id = quote(str(team["id"]), safe="")
+            for member in self._paged(f"{teams_url}/{team_id}/members", headers):
+                ident = member.get("identity") or {}
+                display = ident.get("displayName")
+                if not display or ident.get("isContainer"):
+                    continue
+                key = str(ident.get("uniqueName") or ident.get("id") or display)
+                people.setdefault(key.casefold(), display)
+        return people
+
     def list_members(self):
-        """Display names of the project's team members (union of all its
-        teams), for the assignee-import flow. (True, names) or (False, msg)."""
+        """Display names of the people in every team of this customer's
+        projects (the main one and the extra ones), for the assignee-import
+        flow: each person counted once (by unique name), each display name
+        listed once, case aside (two people of one name would be rows nobody
+        can tell apart, and a contact stores the name), sorted by display name.
+        A project whose teams can't be read is left out with a warning while
+        another one answers; when none does, its error is returned.
+        (True, names) or (False, msg)."""
         try:
             token = base64.b64encode(
                 f":{self.personal_access_token}".encode("ascii")
             ).decode("ascii")
             headers = {"Authorization": f"Basic {token}"}
-            teams = requests.get(
-                f"{self.organization_url}/_apis/projects/{self.project_name}"
-                "/teams?api-version=7.1",
-                headers=headers, timeout=20,
-            ).json().get("value", [])
-            names: dict = {}
-            for team in teams:
-                members = requests.get(
-                    f"{self.organization_url}/_apis/projects/"
-                    f"{self.project_name}/teams/{team['id']}/members"
-                    "?api-version=7.1",
-                    headers=headers, timeout=20,
-                ).json().get("value", [])
-                for member in members:
-                    ident = member.get("identity") or {}
-                    display = ident.get("displayName")
-                    if display and not ident.get("isContainer"):
-                        names[display.lower()] = display
-            return (True, sorted(names.values()))
+            people: dict = {}
+            failed = []
+            answered = False
+            for project in self.projects or [self.project_name]:
+                try:
+                    found = self._project_members(project, headers)
+                except Exception as e:
+                    failed.append((project, e))
+                    continue
+                answered = True
+                for key, display in found.items():
+                    people.setdefault(key, display)
+            if not answered:
+                raise failed[0][1]
+            for project, e in failed:
+                self.log.warning(
+                    f"Could not read the teams of DevOps project '{project}' "
+                    f"({e}); its members are left out"
+                )
+            # One row per name, case aside: the first met (the main project
+            # first, then teams and members in Azure's order) is the one shown.
+            shown: dict = {}
+            for display in people.values():
+                shown.setdefault(display.casefold(), display)
+            return (True, sorted(shown.values(), key=str.casefold))
         except Exception as e:
             self.log.error(f"Member listing failed: {e}")
             return (False, f"Error listing members: {e}")
