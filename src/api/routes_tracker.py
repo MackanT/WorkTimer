@@ -47,11 +47,15 @@ and remove_tracker (C4), so NiceGUI keeps insert_tracker, update_tracker and
 delete_tracker as they are. A name the user has is a 409, a value a tracker
 needs and lacks a 422, a tracker the user does not have a 404 (row-level
 security hides another user's), and a token the server can't encrypt (its
-setup, not the input) a 503 that saves nothing. Each write restarts the
-user's tracker connection in the background (C5,
-core.app.restart_tracker_engine_in_background) and takes a request id: a
-repeat within 24 hours gets the first answer and changes nothing, the
-restart included; a 503 is not kept, so its repeat runs again.
+setup, not the input) a 503 that saves nothing. A rename carries the
+tracker's form defaults to the new name in the user's tracker_defaults.yml
+(spec next-ui-build-8 D3, work_item_settings.rename_tracker), as NiceGUI's
+entity form does; a new name with form defaults of its own keeps them, with
+a warning in the user's log, and the rename is answered as done. A refused
+rename moves nothing. Each write restarts the user's tracker connection in
+the background (C5, core.app.restart_tracker_engine_in_background) and takes
+a request id: a repeat within 24 hours gets the first answer and changes
+nothing, the restart included; a 503 is not kept, so its repeat runs again.
 
 POST /api/trackers/test is Test connection (C6), as NiceGUI's tracker form
 has it: the form's values, the stored token, Jira email and address of
@@ -116,9 +120,10 @@ from fastapi import APIRouter, Path, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from .. import clock
+from .. import clock, work_item_settings
 from ..tracker_options import default_item, tracker_choices
 from ..core import app as core_app
+from ..core.events import user_logger
 from ..pg_database import (
     InvalidTracker,
     TokenNotEncrypted,
@@ -535,6 +540,11 @@ async def update_tracker(
             return Answer(409, {"detail": str(e)})
         except InvalidTracker as e:
             return Answer(422, {"detail": str(e)})
+        if row.tracker_name != tracker_name:
+            # Its form defaults follow it, in the user's own file (D3).
+            await asyncio.to_thread(work_item_settings.rename_tracker, user.config_loader,
+                                    tracker_name, row.tracker_name,
+                                    user_logger("Settings", user.key))
         core_app.restart_tracker_engine_in_background(user.key, user.query_engine)
         return Answer(200, jsonable_encoder(_tracker(row)))
 

@@ -37,9 +37,20 @@ Tags: a tag's name is unique, case aside: an add or a rename onto a name
 another tag has is refused with NameTaken ("A tag named 'x' already
 exists."). An edit keeps the tag's place in the list, and an icon or colour
 left empty keeps the tag's own (its colour, else DEFAULT_TAG_COLOR).
+
+Renames (spec next-ui-build-8 D3; 57's Q14): the files are keyed by name, so
+once a tracker or a customer is renamed (the API's PUT and NiceGUI's entity
+form, after the rename succeeded), `rename_tracker` moves its form defaults
+and `rename_customer` its contacts, assignees and default assignee to the new
+name, in the old one's place, read fresh and changing that one entry. A new
+name that has settings of its own keeps them, and the old name's stay where
+they are, with a warning on the caller's log: they are never merged. A
+rename never raises for its file: one that cannot be read or written is a
+warning too, as the rename itself is done.
 """
 
 import copy
+import logging
 import os
 import threading
 from collections.abc import Iterable, Mapping
@@ -68,6 +79,9 @@ PEOPLE_FIELDS = ("contacts", "assignees")
 # and writes its file, then reloads the loader, and a second one waiting here
 # reads what the first wrote.
 _lock = threading.Lock()
+
+logger = logging.getLogger(__name__)
+"""Where a rename's warning goes when its caller names no log."""
 
 
 class NameTaken(ValueError):
@@ -581,3 +595,81 @@ def reset_tags(loader: ConfigLoader) -> None:
     """Replace the tags with the shipped template's. FileNotFoundError
     without one."""
     _reset_to_template(loader, TAGS_FILE)
+
+
+# ── renames (tracker_defaults.yml, devops_contacts.yml) ─────────────────────
+
+
+def _empty(value) -> bool:
+    """Nothing worth keeping: None, blank text, or a list or mapping holding
+    only such values (NiceGUI's Add customer gives an entry with empty lists
+    and no default)."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple)):
+        return all(_empty(v) for v in value)
+    if isinstance(value, dict):
+        return all(_empty(v) for v in value.values())
+    return False
+
+
+def _rename(loader: ConfigLoader, filename: str, section: str, old: str, new: str,
+            what: str, settings: str, log: logging.Logger | None) -> bool:
+    """Move `filename`'s `section`.<old> to `section`.<new>, in its place:
+    True when it moved. `what` ("Tracker", "Customer") and `settings` (what
+    the entry holds) name them in the warnings."""
+    log = log or logger
+    if not (_text(old) and _text(new)) or old == new:
+        return False
+
+    def change(data):
+        entries = data.get(section)
+        if not isinstance(entries, dict) or old not in entries:
+            return "none"  # nothing to carry
+        if new in entries and not _empty(entries[new]):
+            return "none" if _empty(entries[old]) else "kept"
+        # The new name's empty entry, if any, gives way to the old name's.
+        data[section] = {(new if name == old else name): value
+                         for name, value in entries.items() if name != new}
+        return "moved"
+
+    try:
+        outcome = _change(loader, filename, change)
+    except (OSError, ValueError) as ex:
+        log.warning(f"{what} renamed to '{new}', but its {settings} could not be moved from "
+                    f"'{old}': {ex}")
+        return False
+    if outcome == "kept":
+        log.warning(f"{what} renamed to '{new}', but '{new}' has {settings} of its own: they "
+                    f"are kept, and those of '{old}' stay under '{old}' in {filename}")
+    return outcome == "moved"
+
+
+def rename_tracker(loader: ConfigLoader, old: str, new: str,
+                   log: logging.Logger | None = None) -> bool:
+    """After the tracker `old` was renamed `new`: its form defaults (every
+    level) move to `new`, in its place in tracker_defaults.yml, every other
+    tracker's as the file has them. True when they moved; False when it had
+    none, the name is the same, or `new` has form defaults of its own: they
+    are kept, `old`'s stay under `old`, and a warning goes to `log` (the
+    user's log; this module's logger without one), as it does when the file
+    cannot be read or written. Never raises for the file."""
+    return _rename(loader, FORM_DEFAULTS_FILE, "trackers", old, new, "Tracker",
+                   "form defaults", log)
+
+
+def rename_customer(loader: ConfigLoader, old: str, new: str,
+                    log: logging.Logger | None = None) -> bool:
+    """After the customer `old` was renamed `new`: its contacts, assignees
+    and default assignee move to `new`, in its place in devops_contacts.yml,
+    every other customer's (and the `default` block) as the file has them.
+    True when they moved; False when it had none, the name is the same, or
+    `new` has contacts or assignees of its own: they are kept, `old`'s stay
+    under `old`, and a warning goes to `log` (the user's log; this module's
+    logger without one), as it does when the file cannot be read or
+    written. An empty entry of `new`'s (NiceGUI's Add customer) gives way.
+    Never raises for the file."""
+    return _rename(loader, CONTACTS_FILE, "customers", old, new, "Customer",
+                   "contacts and assignees", log)

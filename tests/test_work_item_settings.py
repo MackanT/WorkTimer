@@ -5,12 +5,15 @@ different entries both survive, for each file: the form defaults, the
 description templates, the contacts and the tags. Each change is written
 atomically (beside the file, then moved over it) and reloads the loader's
 cached copy, which NiceGUI's dialogs read. Removing the default assignee from
-a customer's Assignees clears the default.
+a customer's Assignees clears the default. A rename carries a tracker's form
+defaults and a customer's contacts to the new name (D3), never over settings
+the new name has of its own.
 
 The loaders read a temp copy of config/, as tests/test_per_user_settings.py's
 do: a write that went astray would land in the copy, never in the checkout.
 """
 
+import logging
 import shutil
 import threading
 from pathlib import Path
@@ -356,6 +359,118 @@ def test_the_tags_reset_to_the_template(loader):
     assert _file(loader, wis.TAGS_FILE) == TAGS_TEMPLATE
     assert [t.name for t in loader.get("devops_tags").devops_tags] == [
         t["name"] for t in TAGS_TEMPLATE["devops_tags"]]
+
+
+# ── renames (D3) ────────────────────────────────────────────────────────────
+
+RENAME_LOG = "worktimer.tests.rename"
+
+
+@pytest.fixture
+def log(caplog) -> logging.Logger:
+    """The log a rename is given, as a caller gives the user's log; its
+    warnings reach caplog (_warnings)."""
+    caplog.set_level(logging.WARNING, logger=RENAME_LOG)
+    return logging.getLogger(RENAME_LOG)
+
+
+def _warnings(caplog) -> list:
+    return [r.getMessage() for r in caplog.records
+            if r.name == RENAME_LOG and r.levelno == logging.WARNING]
+
+
+def test_a_tracker_rename_moves_its_form_defaults_in_their_place(loader, log, caplog):
+    wis.save_form_defaults(loader, "Jira", "*", {"source": "Teams"})
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Ops", "Bug", {"state": "New"})
+    wis.save_form_defaults(loader, "Zeta", "*", {"priority": 1})
+    tab_a = wis.read_form_defaults(loader)  # what a tab loaded before the rename
+
+    assert wis.rename_tracker(loader, "Ops", "Ops Board", log)
+
+    assert list(_file(loader, wis.FORM_DEFAULTS_FILE)["trackers"]) == ["Jira", "Ops Board", "Zeta"]
+    assert wis.read_form_defaults(loader) == {
+        "Jira": tab_a["Jira"], "Ops Board": tab_a["Ops"], "Zeta": tab_a["Zeta"]}
+    assert _warnings(caplog) == []
+
+
+def test_a_customer_rename_moves_its_contacts_assignees_and_default(loader, log, caplog):
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+    wis.add_person(loader, "Acme", "assignees", "ada@acme.test")
+    wis.set_default_assignee(loader, "Acme", "ada@acme.test")
+    wis.add_person(loader, "Beta", "contacts", "Bo")
+    before = wis.customer_contacts(loader, "Acme")
+
+    assert wis.rename_customer(loader, "Acme", "Acme AB", log)
+
+    assert wis.customer_contacts(loader, "Acme AB") == before
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts()
+    assert wis.contact_customers(loader) == [*CONTACTS_TEMPLATE["customers"], "Acme AB", "Beta"]
+    stored = _file(loader, wis.CONTACTS_FILE)
+    assert stored["default"] == CONTACTS_TEMPLATE["default"]  # kept, never read
+    cached = loader.get("devops_contacts").customers  # the loader's copy, reloaded
+    assert "Acme" not in cached
+    assert cached["Acme AB"].default_assignee == "ada@acme.test"
+    assert _warnings(caplog) == []
+
+
+def test_a_new_name_with_settings_of_its_own_keeps_them_and_a_warning_is_logged(loader, log,
+                                                                                caplog):
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Board", "*", {"priority": 1})
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+    wis.add_person(loader, "Acme AB", "assignees", "bo@acme.test")
+    files = {name: loader.user_path(name).read_text("utf-8")
+             for name in (wis.FORM_DEFAULTS_FILE, wis.CONTACTS_FILE)}
+
+    assert not wis.rename_tracker(loader, "Ops", "Board", log)
+    assert not wis.rename_customer(loader, "Acme", "Acme AB", log)
+
+    for name, text in files.items():  # nothing merged, nothing written
+        assert loader.user_path(name).read_text("utf-8") == text
+    assert _warnings(caplog) == [
+        "Tracker renamed to 'Board', but 'Board' has form defaults of its own: they are kept, "
+        "and those of 'Ops' stay under 'Ops' in tracker_defaults.yml",
+        "Customer renamed to 'Acme AB', but 'Acme AB' has contacts and assignees of its own: "
+        "they are kept, and those of 'Acme' stay under 'Acme' in devops_contacts.yml"]
+
+
+def test_an_empty_entry_of_the_new_names_gives_way(loader, log, caplog):
+    """NiceGUI's Add customer gives a customer an entry with empty lists:
+    nothing of its own to keep."""
+    wis.add_customer(loader, "Acme AB")
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+
+    assert wis.rename_customer(loader, "Acme", "Acme AB", log)
+
+    assert wis.customer_contacts(loader, "Acme AB").contacts == ("Ada",)
+    assert list(_file(loader, wis.CONTACTS_FILE)["customers"]).count("Acme AB") == 1
+    assert _warnings(caplog) == []
+
+
+def test_a_rename_with_nothing_to_carry_writes_nothing(loader, log, caplog):
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+    contacts = loader.user_path(wis.CONTACTS_FILE).read_text("utf-8")
+
+    assert not wis.rename_tracker(loader, "Ops", "Ops Board", log)  # no defaults
+    assert not wis.rename_customer(loader, "Nobody", "Somebody", log)
+    assert not wis.rename_customer(loader, "Acme", "Acme", log)  # the same name
+
+    assert not loader.user_path(wis.FORM_DEFAULTS_FILE).exists()
+    assert loader.user_path(wis.CONTACTS_FILE).read_text("utf-8") == contacts
+    assert _warnings(caplog) == []
+
+
+def test_a_rename_whose_file_cannot_be_read_warns_and_keeps_it(loader, log, caplog):
+    path = loader.user_path(wis.FORM_DEFAULTS_FILE)
+    path.write_text("trackers: [not closed\n", "utf-8")
+
+    assert not wis.rename_tracker(loader, "Ops", "Ops Board", log)
+
+    assert path.read_text("utf-8") == "trackers: [not closed\n"
+    [warning] = _warnings(caplog)
+    assert warning.startswith(
+        "Tracker renamed to 'Ops Board', but its form defaults could not be moved from 'Ops': ")
 
 
 # ── every file ──────────────────────────────────────────────────────────────

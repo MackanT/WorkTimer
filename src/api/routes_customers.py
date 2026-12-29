@@ -21,7 +21,12 @@ stays as stored, also one that is not #rrggbb, which GET shows as none (C14).
 took it a moment before. The currency never changes here. They write through
 new typed data-layer methods (add_customer, change_customer,
 enable_customer_again: C5), so NiceGUI keeps its insert_customer,
-update_customer and enable_customer as they are.
+update_customer and enable_customer as they are. A rename carries the
+customer's contacts, assignees and default assignee to the new name in the
+user's devops_contacts.yml (spec next-ui-build-8 D3,
+work_item_settings.rename_customer), as NiceGUI's entity form does; a new name
+with contacts of its own keeps them, with a warning in the user's log, and
+the rename is answered as done. A refused rename moves nothing.
 
 Its rates (ticket 05, decision 31): POST /api/customers/{customer_id}/rate-preview
 tells what a rate from a day would re-price (preview_rate_change, as NiceGUI's
@@ -54,13 +59,16 @@ row-level security hides another user's, so it is not found either. A
 tracker the user does not have, in an add or an update, is a 422.
 """
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Path, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from .. import work_item_settings
 from ..core import app as core_app
+from ..core.events import user_logger
 from ..pg_database import (
     KEEP_COLOR,
     CustomerConflict,
@@ -185,6 +193,7 @@ async def update_customer(
 
     async def update() -> Answer:
         try:
+            before = await user.call("get_customer_details", customer_id)
             changed = await user.call(
                 "change_customer", customer_id, body.name, color, body.expected_work_pct,
                 body.tracker, body.tracker_project, body.extra_tracker_projects,
@@ -195,6 +204,11 @@ async def update_customer(
             return Answer(409, {"detail": str(e)})
         except InvalidCustomer as e:
             return Answer(422, {"detail": str(e)})
+        if changed.customer.customer_name != before.customer_name:
+            # Its contacts and assignees follow it, in the user's own file (D3).
+            await asyncio.to_thread(work_item_settings.rename_customer, user.config_loader,
+                                    before.customer_name, changed.customer.customer_name,
+                                    user_logger("Settings", user.key))
         saved = _saved(user, changed.customer, changed.tracker_changed)
         return Answer(200, jsonable_encoder(UpdatedCustomer(
             **saved, entries_repriced=changed.entries_repriced)))
