@@ -18,8 +18,9 @@ import yaml
 from src.config import ConfigLoader
 from src.core import app as core_app
 from src.pages import settings
-from src.tracker_defaults import load_tracker_defaults, save_tracker_defaults
+from src.tracker_defaults import load_tracker_defaults
 from src.user_paths import pref_key
+from src.work_item_settings import save_form_defaults
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 
@@ -115,9 +116,10 @@ def test_the_accent_is_per_user_and_travels_with_the_zip_import(data, config, tm
 def test_tracker_defaults_are_per_user(data, config):
     ada, bob = ConfigLoader(str(config), user_key=2), ConfigLoader(str(config), user_key=3)
 
-    save_tracker_defaults(ada.user_folder, {"Ops": {"*": {"area_path": "Ops\\Team"}}})
+    save_form_defaults(ada, "Ops", "*", {"source": "Ops\\Team"})
 
-    assert load_tracker_defaults(ada.user_folder) == {"Ops": {"*": {"area_path": "Ops\\Team"}}}
+    assert ada.user_path("tracker_defaults.yml") == ada.user_folder / "tracker_defaults.yml"
+    assert load_tracker_defaults(ada.user_folder) == {"Ops": {"*": {"source": "Ops\\Team"}}}
     assert load_tracker_defaults(bob.user_folder) == {}
 
 

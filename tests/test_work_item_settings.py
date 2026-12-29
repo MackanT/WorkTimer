@@ -1,0 +1,388 @@
+"""The work-item settings both apps change (spec next-ui-build-8 D2; decision
+57's Q13, Q15): src/work_item_settings.py reads the user's four files fresh
+and changes one entry at a time, so two tabs (or a tab and the API) saving
+different entries both survive, for each file: the form defaults, the
+description templates, the contacts and the tags. Each change is written
+atomically (beside the file, then moved over it) and reloads the loader's
+cached copy, which NiceGUI's dialogs read. Removing the default assignee from
+a customer's Assignees clears the default.
+
+The loaders read a temp copy of config/, as tests/test_per_user_settings.py's
+do: a write that went astray would land in the copy, never in the checkout.
+"""
+
+import shutil
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+
+from src import work_item_settings as wis
+from src.config import DEFAULT_TAG_COLOR, ConfigLoader
+from src.tracker_defaults import load_tracker_defaults
+
+REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
+TAGS_TEMPLATE = yaml.safe_load((REPO_CONFIG / "devops_tags.yml.template").read_text("utf-8"))
+CONTACTS_TEMPLATE = yaml.safe_load(
+    (REPO_CONFIG / "devops_contacts.yml.template").read_text("utf-8"))
+USER_FILES = (wis.FORM_DEFAULTS_FILE, wis.TEMPLATES_FILE, wis.CONTACTS_FILE, wis.TAGS_FILE)
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    """A copy of config/ (only what ships) as user 1's settings folder, data/
+    beside it, and the working directory its parent."""
+    folder = tmp_path / "app" / "config"
+    shutil.copytree(REPO_CONFIG, folder)
+    for written in USER_FILES:
+        (folder / written).unlink(missing_ok=True)
+    monkeypatch.setenv("DB_NAME", str(tmp_path / "data" / "worktimer.db"))
+    monkeypatch.delenv("WORKTIMER_SETTINGS_DIR", raising=False)
+    monkeypatch.chdir(folder.parent)
+    return folder
+
+
+@pytest.fixture
+def loader(config):
+    """User 2's loader, loaded as the app's are (get_config_loader): its
+    files in data/users/2/config, created from the templates."""
+    loader = ConfigLoader(str(config), user_key=2)
+    loader.load_all()
+    return loader
+
+
+def _file(loader, name) -> dict:
+    return yaml.safe_load(loader.user_path(name).read_text("utf-8"))
+
+
+def _ui_templates(loader) -> dict:
+    """The templates the loader's UI config gives the add form."""
+    fields = loader.get_raw_dict("ui")["board_devops_forms"]["add"]["fields"]
+    return next(f for f in fields if f.get("name") == "description_editor")["templates"]
+
+
+def _shipped() -> dict:
+    ui_yaml = yaml.safe_load((REPO_CONFIG / "config_ui.yml").read_text("utf-8"))
+    fields = ui_yaml["board_devops_forms"]["add"]["fields"]
+    return next(f for f in fields if f.get("name") == "description_editor")["templates"]
+
+
+def test_the_files_are_the_users_own(loader, config):
+    for name in USER_FILES:
+        assert name in ConfigLoader.USER_FILES
+        assert loader.user_path(name).parent == config.parent.parent / "data" / "users" / "2" / (
+            "config")
+
+
+# ── form defaults ───────────────────────────────────────────────────────────
+
+
+def test_two_tabs_saving_form_defaults_both_survive(loader):
+    tab_a = wis.read_form_defaults(loader)  # what a tab loaded as it opened
+    assert tab_a == {}
+
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})  # tab B
+    wis.save_form_defaults(loader, "Ops", "Bug", {"state": "New"})  # tab A, later
+    wis.save_form_defaults(loader, "Jira", None, {"source": " Teams "})
+
+    assert wis.read_form_defaults(loader) == {
+        "Ops": {"*": {"priority": 3}, "Bug": {"state": "New"}},
+        "Jira": {"*": {"source": "Teams"}}}
+    assert load_tracker_defaults(loader.user_folder) == wis.read_form_defaults(loader)
+
+
+def test_a_form_defaults_entry_whose_values_are_all_empty_goes(loader):
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Ops", "Bug", {"state": "New", "contact_person": "Ada"})
+    wis.save_form_defaults(loader, "Jira", "*", {"source": "Teams"})
+
+    saved = wis.save_form_defaults(loader, "Ops", "Bug", {
+        "state": "", "priority": None, "contact_person": "   ", "branch_template": None})
+    assert saved == {}
+    assert wis.read_form_defaults(loader) == {"Ops": {"*": {"priority": 3}},
+                                              "Jira": {"*": {"source": "Teams"}}}
+
+    wis.save_form_defaults(loader, "Ops", "*", {})  # its last entry: the tracker goes
+    assert _file(loader, wis.FORM_DEFAULTS_FILE) == {"trackers": {"Jira": {"*": {
+        "source": "Teams"}}}}
+
+
+def test_a_form_defaults_save_keeps_a_legacy_flat_entry_as_all_types(loader):
+    path = loader.user_path(wis.FORM_DEFAULTS_FILE)
+    path.write_text("note: kept\ntrackers:\n  Old:\n    state: New\n    priority: 1\n"
+                    "  Other:\n    '*':\n      priority: 4\n", "utf-8")
+
+    wis.save_form_defaults(loader, "Old", "Bug", {"priority": 2})
+
+    assert _file(loader, wis.FORM_DEFAULTS_FILE) == {"note": "kept", "trackers": {
+        "Old": {"*": {"state": "New", "priority": 1}, "Bug": {"priority": 2}},
+        "Other": {"*": {"priority": 4}}}}
+
+
+def test_a_form_default_that_is_no_field_is_refused_before_the_file_is_touched(loader):
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+    before = loader.user_path(wis.FORM_DEFAULTS_FILE).read_text("utf-8")
+
+    with pytest.raises(ValueError, match="area_path"):
+        wis.save_form_defaults(loader, "Ops", "*", {"area_path": "Ops\\Team"})
+    with pytest.raises(ValueError):
+        wis.save_form_defaults(loader, " ", "*", {"priority": 2})
+
+    assert loader.user_path(wis.FORM_DEFAULTS_FILE).read_text("utf-8") == before
+
+
+def test_a_file_that_is_not_yaml_is_refused_and_kept(loader):
+    path = loader.user_path(wis.FORM_DEFAULTS_FILE)
+    path.write_text("trackers: [not closed\n", "utf-8")
+
+    assert wis.read_form_defaults(loader) == {}  # the form degrades to no defaults
+    with pytest.raises(ValueError, match="not valid YAML"):
+        wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+
+    assert path.read_text("utf-8") == "trackers: [not closed\n"
+
+
+# ── description templates ───────────────────────────────────────────────────
+
+
+def test_two_tabs_saving_templates_both_survive_and_reach_the_loader(loader):
+    shipped = _shipped()
+    tab_a = wis.read_templates(loader)
+    assert tab_a == shipped
+
+    wis.save_template(loader, "Epic", "MY EPIC")  # tab B
+    wis.save_template(loader, "Feature", "MY FEATURE")  # tab A, later
+
+    assert _file(loader, wis.TEMPLATES_FILE) == {"templates": {
+        "Epic": "MY EPIC", "Feature": "MY FEATURE"}}
+    assert wis.own_templates(loader) == {"Epic": "MY EPIC", "Feature": "MY FEATURE"}
+    merged = wis.read_templates(loader)
+    assert (merged["Epic"], merged["Feature"]) == ("MY EPIC", "MY FEATURE")
+    assert merged["User Story"] == shipped["User Story"]  # shipped
+    assert _ui_templates(loader) == merged  # the loader's UI config, reloaded
+
+
+def test_a_level_the_user_added_comes_after_the_shipped_ones(loader):
+    wis.save_template(loader, "Sub-task", "MY SUB-TASK")
+
+    merged = wis.read_templates(loader)
+    assert list(merged) == [*_shipped(), "Sub-task"]
+    assert merged["Sub-task"] == "MY SUB-TASK"
+
+
+def test_a_reset_gives_the_shipped_template_back_and_keeps_the_other_levels(loader):
+    shipped = _shipped()
+    wis.save_template(loader, "Epic", "MY EPIC")
+    wis.save_template(loader, "Feature", "MY FEATURE")
+
+    assert wis.reset_template(loader, "Epic") == shipped["Epic"]
+
+    assert _file(loader, wis.TEMPLATES_FILE) == {"templates": {"Feature": "MY FEATURE"}}
+    assert _ui_templates(loader)["Epic"] == shipped["Epic"]
+    assert wis.reset_template(loader, "Sub-task") == ""  # none ships
+
+
+def test_a_reset_without_a_template_of_ones_own_writes_nothing(loader):
+    assert wis.reset_template(loader, "Epic") == _shipped()["Epic"]
+
+    assert not loader.user_path(wis.TEMPLATES_FILE).exists()
+
+
+# ── contacts and assignees ──────────────────────────────────────────────────
+
+
+def test_two_tabs_changing_contacts_both_survive_and_reach_the_loader(loader):
+    tab_a = wis.customer_contacts(loader, "Acme")  # what a tab rendered
+    assert tab_a == wis.Contacts()
+
+    assert wis.add_person(loader, "Acme", "contacts", "Ada")  # tab B
+    assert wis.add_person(loader, "Acme", "assignees", "ada@acme.test")  # tab A, later
+    wis.set_default_assignee(loader, "Acme", "ada@acme.test")
+    assert wis.add_people(loader, "Beta", "assignees", ["bo@beta.test", "cy@beta.test"]) == 2
+
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts(
+        ("Ada",), ("ada@acme.test",), "ada@acme.test")
+    assert wis.customer_contacts(loader, "Beta").assignees == ("bo@beta.test", "cy@beta.test")
+    stored = _file(loader, wis.CONTACTS_FILE)
+    assert stored["customers"]["Example Customer A"] == CONTACTS_TEMPLATE["customers"][
+        "Example Customer A"]  # the others as they were
+    assert stored["default"] == CONTACTS_TEMPLATE["default"]  # kept, never read
+    cached = loader.get("devops_contacts").customers  # the loader's copy, reloaded
+    assert cached["Acme"].assignees == ["ada@acme.test"]
+    assert cached["Acme"].default_assignee == "ada@acme.test"
+    assert cached["Beta"].assignees == ["bo@beta.test", "cy@beta.test"]
+
+
+def test_adding_a_person_already_listed_adds_nothing(loader):
+    wis.add_person(loader, "Acme", "assignees", "ada@acme.test")
+
+    assert not wis.add_person(loader, "Acme", "assignees", " ada@acme.test ")
+    assert wis.add_people(loader, "Acme", "assignees", ["ada@acme.test", "", "bo@acme.test"]) == 1
+    assert wis.customer_contacts(loader, "Acme").assignees == ("ada@acme.test", "bo@acme.test")
+    with pytest.raises(ValueError):
+        wis.add_person(loader, "Acme", "watchers", "x")
+
+
+def test_removing_the_default_assignee_clears_the_default(loader):
+    customer = "Example Customer A"  # the template's: alice is its default
+    assert wis.customer_contacts(loader, customer).default_assignee == "alice@company.com"
+
+    assert wis.remove_person(loader, customer, "assignees", "bob@company.com")
+    assert wis.customer_contacts(loader, customer).default_assignee == "alice@company.com"
+
+    assert wis.remove_person(loader, customer, "assignees", "alice@company.com")
+
+    after = wis.customer_contacts(loader, customer)
+    assert after.assignees == ("charlie@company.com",)
+    assert after.default_assignee is None
+    assert _file(loader, wis.CONTACTS_FILE)["customers"][customer]["default_assignee"] is None
+    assert loader.get("devops_contacts").customers[customer].default_assignee is None
+
+
+def test_removing_a_contact_named_as_the_default_assignee_keeps_the_default(loader):
+    wis.add_person(loader, "Acme", "assignees", "Ada")
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+    wis.set_default_assignee(loader, "Acme", "Ada")
+
+    assert wis.remove_person(loader, "Acme", "contacts", "Ada")
+
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts((), ("Ada",), "Ada")
+    assert not wis.remove_person(loader, "Nobody", "contacts", "Ada")
+
+
+def test_the_default_assignee_is_one_of_the_assignees(loader):
+    wis.add_person(loader, "Acme", "assignees", "ada@acme.test")
+    before = loader.user_path(wis.CONTACTS_FILE).read_text("utf-8")
+
+    with pytest.raises(ValueError, match="not one of Acme's assignees"):
+        wis.set_default_assignee(loader, "Acme", "eve@acme.test")
+    assert loader.user_path(wis.CONTACTS_FILE).read_text("utf-8") == before
+
+    wis.set_default_assignee(loader, "Acme", "ada@acme.test")
+    wis.set_default_assignee(loader, "Acme", None)
+    assert wis.customer_contacts(loader, "Acme").default_assignee is None
+
+
+def test_a_first_change_without_a_file_keeps_the_templates_entries(config):
+    loader = ConfigLoader(str(config), user_key=3)  # not loaded: no file yet
+    assert not loader.user_path(wis.CONTACTS_FILE).exists()
+    assert wis.contact_customers(loader) == list(CONTACTS_TEMPLATE["customers"])
+
+    wis.add_person(loader, "Acme", "contacts", "Ada")
+
+    assert wis.contact_customers(loader) == [*CONTACTS_TEMPLATE["customers"], "Acme"]
+    assert not loader.configs  # an unloaded loader loads everything when it loads
+    assert loader.load_all()["devops_contacts"].customers["Acme"].contacts == ["Ada"]
+
+
+def test_nicegui_s_add_and_delete_customer_and_reset_contacts(loader):
+    assert wis.add_customer(loader, "Acme")
+    assert not wis.add_customer(loader, "Acme")
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts()
+    assert "Acme" in wis.contact_customers(loader)
+
+    assert wis.delete_customer(loader, "Acme")
+    assert not wis.delete_customer(loader, "Acme")
+    wis.add_person(loader, "Beta", "contacts", "Bo")
+
+    wis.reset_contacts(loader)
+
+    assert _file(loader, wis.CONTACTS_FILE) == CONTACTS_TEMPLATE
+    assert "Beta" not in loader.get("devops_contacts").customers
+
+
+# ── tags ────────────────────────────────────────────────────────────────────
+
+
+def test_two_tabs_changing_tags_both_survive_and_reach_the_loader(loader):
+    tab_a = wis.read_tags(loader)  # what a tab rendered
+    assert [t.name for t in tab_a] == [t["name"] for t in TAGS_TEMPLATE["devops_tags"]]
+
+    wis.add_tag(loader, "Ops", "flag", "#123456")  # tab B
+    wis.edit_tag(loader, "Feature", "Feature", None, "#000000")  # tab A, later
+    wis.delete_tag(loader, "New")
+
+    names = ["Bug", "Feature", "Estimate", "Change Request", "Ops"]
+    assert [t.name for t in wis.read_tags(loader)] == names
+    stored = _file(loader, wis.TAGS_FILE)["devops_tags"]
+    assert stored[1] == {"name": "Feature", "icon": "star", "color": "#000000"}
+    assert stored[-1] == {"name": "Ops", "icon": "flag", "color": "#123456"}
+    assert [t.name for t in loader.get("devops_tags").devops_tags] == names  # reloaded
+
+
+def test_a_tag_add_or_rename_onto_another_tags_name_is_refused_case_aside(loader):
+    before = loader.user_path(wis.TAGS_FILE).read_text("utf-8")
+
+    with pytest.raises(wis.NameTaken, match=r"^A tag named 'bug' already exists\.$"):
+        wis.edit_tag(loader, "Feature", "bug")
+    with pytest.raises(wis.NameTaken, match="'BUG'"):
+        wis.add_tag(loader, "BUG")
+    with pytest.raises(ValueError, match="Name is required"):
+        wis.add_tag(loader, "  ")
+    assert loader.user_path(wis.TAGS_FILE).read_text("utf-8") == before
+
+    renamed = wis.edit_tag(loader, "Feature", "feature")  # its own name, another case
+    assert renamed == wis.Tag("feature", "star", "#ffb300")
+    assert [t.name for t in wis.read_tags(loader)][1] == "feature"
+
+
+def test_a_renamed_tag_keeps_its_place_and_an_empty_colour_or_icon_keeps_its_own(loader):
+    tag = wis.edit_tag(loader, "Feature", "Enhancement", icon="", color="  ")
+
+    assert tag == wis.Tag("Enhancement", "star", "#ffb300")
+    assert [t["name"] for t in _file(loader, wis.TAGS_FILE)["devops_tags"]] == [
+        "Bug", "Enhancement", "Estimate", "Change Request", "New"]
+    assert wis.add_tag(loader, "Plain").color == DEFAULT_TAG_COLOR
+    assert _file(loader, wis.TAGS_FILE)["devops_tags"][-1] == {
+        "name": "Plain", "color": DEFAULT_TAG_COLOR}
+
+
+def test_editing_a_tag_gone_meanwhile_adds_it_anew(loader):
+    wis.delete_tag(loader, "Feature")  # another tab
+
+    wis.edit_tag(loader, "Feature", "Feature", "star", "#ffb300")
+
+    assert [t.name for t in wis.read_tags(loader)] == [
+        "Bug", "Estimate", "Change Request", "New", "Feature"]
+
+
+def test_the_tags_reset_to_the_template(loader):
+    wis.add_tag(loader, "Ops")
+    wis.delete_tag(loader, "Bug")
+
+    wis.reset_tags(loader)
+
+    assert _file(loader, wis.TAGS_FILE) == TAGS_TEMPLATE
+    assert [t.name for t in loader.get("devops_tags").devops_tags] == [
+        t["name"] for t in TAGS_TEMPLATE["devops_tags"]]
+
+
+# ── every file ──────────────────────────────────────────────────────────────
+
+
+def test_a_write_that_fails_leaves_the_file_as_it_was(loader, monkeypatch):
+    path = loader.user_path(wis.TAGS_FILE)
+    before = path.read_text("utf-8")
+
+    def broken(data, f, **kwargs):
+        f.write("devops_tags:\n- name: Half")
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(wis.yaml, "safe_dump", broken)
+    with pytest.raises(OSError, match="the disk is full"):
+        wis.add_tag(loader, "Ops")
+
+    assert path.read_text("utf-8") == before
+    assert [p.name for p in path.parent.iterdir() if p.name.endswith(".saving")] == []
+
+
+def test_changes_from_many_threads_at_once_all_survive(loader):
+    names = [f"Tag {n}" for n in range(16)]
+    threads = [threading.Thread(target=wis.add_tag, args=(loader, name)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert {t.name for t in wis.read_tags(loader)} >= set(names)

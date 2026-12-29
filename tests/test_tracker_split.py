@@ -8,6 +8,7 @@ credentials into trackers is in test_database.py.)"""
 import logging
 
 import pytest
+import yaml
 
 from src.pat_crypto import decrypt_pat
 
@@ -95,18 +96,19 @@ def test_get_customer_tracker_names(db):
 
 
 def test_tracker_defaults_roundtrip(tmp_path):
-    from src.tracker_defaults import (
-        defaults_for,
-        load_tracker_defaults,
-        save_tracker_defaults,
-    )
+    from src.tracker_defaults import defaults_for, load_tracker_defaults
 
     assert load_tracker_defaults(tmp_path) == {}
     data = {"Test (jira)": {
         "*": {"priority": 3, "source": "Teams"},
         "Story": {"state": "To Do", "priority": 2},
     }}
-    save_tracker_defaults(tmp_path, data)
+    # Written as a whole here; the app saves one entry at a time
+    # (work_item_settings.save_form_defaults, tests/test_work_item_settings.py).
+    (tmp_path / "tracker_defaults.yml").write_text(
+        yaml.safe_dump({"trackers": data}, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
     loaded = load_tracker_defaults(tmp_path)
     assert loaded == data
 

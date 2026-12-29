@@ -1,0 +1,583 @@
+"""The work-item settings both apps read and change (spec next-ui-build-8 D2;
+decision 57's Q13, Q15): no UI and no FastAPI.
+
+Four of the user's own files (ConfigLoader.USER_FILES), each found through
+the loader's `user_path`:
+
+- **tracker_defaults.yml**, the add form's defaults per tracker and level
+  (src/tracker_defaults.py reads them where they are used);
+- **description_templates.yml**, the user's description templates per level,
+  merged over the shipped ones in config_ui.yml (`merge_description_templates`);
+- **devops_contacts.yml**, each customer's contacts, assignees and default
+  assignee;
+- **devops_tags.yml**, the tags a new work item offers.
+
+**Read fresh, change one.** Every change takes the module's lock, reads the
+file from disk, changes only the one entry it is about (one tracker + level,
+one level's template, one customer's lists, one tag), keeps everything else
+in the file as it was, and writes it beside the file and moves it over it
+(os.replace), so a reader never meets half a file. Two tabs, or a tab and
+the API, therefore never write back each other's stale copy. Then it
+reloads the loader's cached copy (`ConfigLoader.reload_config`), so the
+loader's contacts, tags and UI config, which NiceGUI's dialogs read, show
+the change; tracker_defaults.yml is read when used and has nothing cached.
+
+A file that is missing reads as empty, except devops_contacts.yml and
+devops_tags.yml, which read as their shipped template (config/<file>.template),
+as the loader would create them: a first change keeps the template's entries.
+A file that is not YAML, or not a mapping, is refused with a ValueError
+before anything is written, since writing over it would drop what it holds;
+the reads give nothing from it.
+
+Contacts: `default_assignee` is one of the customer's assignees; removing
+that person from the Assignees clears it. The contacts file's `default`
+block is kept as it is and never read here (57's Q3).
+
+Tags: a tag's name is unique, case aside: an add or a rename onto a name
+another tag has is refused with NameTaken ("A tag named 'x' already
+exists."). An edit keeps the tag's place in the list, and an icon or colour
+left empty keeps the tag's own (its colour, else DEFAULT_TAG_COLOR).
+"""
+
+import copy
+import os
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+from .config import ConfigLoader, tag_color
+from .tracker_defaults import ALL_TYPES, DEFAULT_FIELDS, load_tracker_defaults, normalise_entry
+
+FORM_DEFAULTS_FILE = "tracker_defaults.yml"
+TEMPLATES_FILE = "description_templates.yml"
+CONTACTS_FILE = "devops_contacts.yml"
+TAGS_FILE = "devops_tags.yml"
+
+SHIPPED_UI_FILE = "config_ui.yml"
+"""Where the shipped description templates live (the add form's
+description_editor field)."""
+
+PEOPLE_FIELDS = ("contacts", "assignees")
+"""A customer's two lists of people."""
+
+# One change at a time across every file and user: a change reads, changes
+# and writes its file, then reloads the loader, and a second one waiting here
+# reads what the first wrote.
+_lock = threading.Lock()
+
+
+class NameTaken(ValueError):
+    """A tag add or rename onto a name another tag has (case aside)."""
+
+    def __init__(self, name: str):
+        super().__init__(f"A tag named '{name}' already exists.")
+        self.name = name
+
+
+# ── the files ───────────────────────────────────────────────────────────────
+
+
+def _template_of(loader: ConfigLoader, filename: str) -> Path:
+    return loader.config_folder / f"{filename}.template"
+
+
+def _parse(path: Path) -> dict:
+    """`path` as a mapping ({} for an empty file); ValueError when it is not
+    YAML or not a mapping."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as ex:
+        raise ValueError(f"{path} is not valid YAML: {ex}") from ex
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} does not hold settings (a mapping of names to values)")
+    return data
+
+
+def _stored(loader: ConfigLoader, filename: str) -> dict:
+    """The user's `filename` as a mapping: {} without one, or its shipped
+    template where it has one (the contacts and tags). ValueError for a file
+    that is not YAML or not a mapping."""
+    path = loader.user_path(filename)
+    if path.exists():
+        return _parse(path)
+    template = _template_of(loader, filename)
+    return _parse(template) if template.exists() else {}
+
+
+def _readable(loader: ConfigLoader, filename: str) -> dict:
+    """What a read gives: the stored mapping, {} where it cannot be read."""
+    try:
+        return _stored(loader, filename)
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path: Path, write: Callable) -> None:
+    """Write `path` through `write(file)` beside it, then move it over it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.saving")
+    try:
+        with partial.open("w", encoding="utf-8") as f:
+            write(f)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)  # left only when the write failed
+
+
+def _dump(data: dict) -> Callable:
+    return lambda f: yaml.safe_dump(data, f, allow_unicode=True, default_flow_style=False,
+                                    sort_keys=False)
+
+
+def _reload(loader: ConfigLoader, filename: str) -> None:
+    """Refresh the loader's cached copy of `filename`, once it has one (an
+    unloaded loader reads every file when it loads)."""
+    if loader.configs:
+        loader.reload_config(filename)
+
+
+def _change(loader: ConfigLoader, filename: str, change: Callable[[dict], Any]) -> Any:
+    """Read the user's `filename` fresh, let `change` change it in place, and
+    write it, then reload the loader: `change`'s answer. Where `change`
+    changed nothing, or raised, nothing is written."""
+    with _lock:
+        data = _stored(loader, filename)
+        before = copy.deepcopy(data)
+        result = change(data)
+        if data != before:
+            _write(loader.user_path(filename), _dump(data))
+            _reload(loader, filename)
+        return result
+
+
+def _mapping(parent: dict, key: str) -> dict:
+    """parent[key] as a mapping, put there when it is missing or not one."""
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        value = parent[key] = {}
+    return value
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _required(value, what: str) -> str:
+    """`value` stripped; ValueError when that leaves nothing."""
+    text = _text(value)
+    if not text:
+        raise ValueError(f"{what} is required.")
+    return text
+
+
+def _key(value, what: str) -> str:
+    """A name the file is keyed by (a tracker, a level, a customer) as it is
+    given; ValueError for an empty one."""
+    _required(value, what)
+    return value
+
+
+# ── form defaults (tracker_defaults.yml) ────────────────────────────────────
+
+
+def read_form_defaults(loader: ConfigLoader) -> dict:
+    """{tracker_name: {level_or_*: {field: value}}}, as
+    tracker_defaults.load_tracker_defaults reads it: {} when unconfigured or
+    unreadable, a legacy flat entry as the "*" level."""
+    return load_tracker_defaults(loader.user_path(FORM_DEFAULTS_FILE).parent)
+
+
+def _clean_defaults(values: Mapping) -> dict:
+    """The values worth keeping, each of DEFAULT_FIELDS: text stripped, empty
+    text and None left out. ValueError for another field."""
+    unknown = sorted(set(values) - set(DEFAULT_FIELDS))
+    if unknown:
+        raise ValueError(f"Not a form default: {', '.join(unknown)}")
+    clean = {}
+    for field in DEFAULT_FIELDS:
+        value = values.get(field)
+        if isinstance(value, str):
+            value = value.strip()
+        if value is None or value == "":
+            continue
+        clean[field] = value
+    return clean
+
+
+def save_form_defaults(loader: ConfigLoader, tracker: str, level: str | None,
+                       values: Mapping) -> dict:
+    """Make `values` the defaults of `tracker` + `level` (None or "*": all
+    types), the tracker's other levels and every other tracker as the file
+    has them. Empty values are left out, and with none left the entry goes
+    (a tracker with no entries goes too). Returns the entry as saved ({}
+    when it went)."""
+    tracker = _key(tracker, "A tracker")
+    level = level if _text(level) else ALL_TYPES
+    clean = _clean_defaults(values)
+
+    def change(data):
+        trackers = _mapping(data, "trackers")
+        entry = normalise_entry(trackers.get(tracker)) or {}
+        if clean:
+            entry[level] = clean
+        else:
+            entry.pop(level, None)
+        if entry:
+            trackers[tracker] = entry
+        else:
+            trackers.pop(tracker, None)
+        return dict(clean)
+
+    return _change(loader, FORM_DEFAULTS_FILE, change)
+
+
+# ── description templates (description_templates.yml) ───────────────────────
+
+
+def shipped_templates(loader: ConfigLoader) -> dict:
+    """{level: text}: the templates config_ui.yml ships ({} where it cannot
+    be read)."""
+    try:
+        ui_yaml = _parse(loader.user_path(SHIPPED_UI_FILE))
+    except (OSError, ValueError):
+        return {}
+    fields = ((ui_yaml.get("board_devops_forms") or {}).get("add") or {}).get("fields") or []
+    for field in fields:
+        if isinstance(field, dict) and field.get("name") == "description_editor":
+            templates = field.get("templates") or {}
+            return {k: v for k, v in templates.items() if isinstance(v, str)}
+    return {}
+
+
+def own_templates(loader: ConfigLoader) -> dict:
+    """{level: text}: the user's own templates, the ones their file holds."""
+    templates = _readable(loader, TEMPLATES_FILE).get("templates")
+    if not isinstance(templates, dict):
+        return {}
+    return {k: v for k, v in templates.items() if isinstance(v, str)}
+
+
+def read_templates(loader: ConfigLoader) -> dict:
+    """{level: text}: the shipped templates with the user's own over them,
+    as the add form gets them (merge_description_templates); a level the
+    user added comes after the shipped ones."""
+    return {**shipped_templates(loader), **own_templates(loader)}
+
+
+def save_template(loader: ConfigLoader, level: str, text: str) -> None:
+    """Make `text` the user's template for `level`, every other level as the
+    file has it."""
+    level = _key(level, "A level")
+    text = text if isinstance(text, str) else ""
+
+    def change(data):
+        _mapping(data, "templates")[level] = text
+
+    _change(loader, TEMPLATES_FILE, change)
+
+
+def reset_template(loader: ConfigLoader, level: str) -> str:
+    """Drop the user's own template for `level`, so the shipped one applies:
+    returns that ("" where none ships). Without one of their own, nothing is
+    written."""
+    level = _key(level, "A level")
+
+    def change(data):
+        templates = data.get("templates")
+        if isinstance(templates, dict):
+            templates.pop(level, None)
+
+    _change(loader, TEMPLATES_FILE, change)
+    return shipped_templates(loader).get(level, "")
+
+
+# ── contacts and assignees (devops_contacts.yml) ────────────────────────────
+
+
+@dataclass(frozen=True)
+class Contacts:
+    """One customer's entry in the contacts file."""
+
+    contacts: tuple = ()
+    assignees: tuple = ()
+    default_assignee: str | None = None
+    """One of the assignees, or None."""
+
+
+def _person(item) -> str:
+    """One entry of a list of people as text, stripped ("" for none)."""
+    return str(item).strip() if item is not None else ""
+
+
+def _people(value) -> list:
+    """A list of people as text, each once, empty ones left out."""
+    if not isinstance(value, list):
+        return []
+    found = []
+    for item in value:
+        text = _person(item)
+        if text and text not in found:
+            found.append(text)
+    return found
+
+
+def _customers(data: dict) -> dict:
+    customers = data.get("customers")
+    return customers if isinstance(customers, dict) else {}
+
+
+def contact_customers(loader: ConfigLoader) -> list:
+    """The customers the contacts file has an entry for, in its order."""
+    return [str(name) for name in _customers(_readable(loader, CONTACTS_FILE))]
+
+
+def customer_contacts(loader: ConfigLoader, customer: str) -> Contacts:
+    """`customer`'s contacts, assignees and default assignee (None when it is
+    not one of the assignees); empty for a customer the file has no entry
+    for."""
+    entry = _customers(_readable(loader, CONTACTS_FILE)).get(customer)
+    if not isinstance(entry, dict):
+        return Contacts()
+    assignees = _people(entry.get("assignees"))
+    default = _text(entry.get("default_assignee"))
+    return Contacts(contacts=tuple(_people(entry.get("contacts"))),
+                    assignees=tuple(assignees),
+                    default_assignee=default if default in assignees else None)
+
+
+def _field(field: str) -> str:
+    if field not in PEOPLE_FIELDS:
+        raise ValueError(f"Not a list of people: {field}")
+    return field
+
+
+def _entry(data: dict, customer: str) -> dict:
+    """The customer's entry, put there when it is missing."""
+    return _mapping(_mapping(data, "customers"), customer)
+
+
+def _list(entry: dict, field: str) -> list:
+    value = entry.get(field)
+    if not isinstance(value, list):
+        value = entry[field] = []
+    return value
+
+
+def add_people(loader: ConfigLoader, customer: str, field: str, names: Iterable) -> int:
+    """Add each of `names` to the customer's `field` (contacts or assignees)
+    that it lacks, after the ones it has; the customer's entry is made when
+    it has none. Returns how many were added."""
+    customer = _key(customer, "A customer")
+    field = _field(field)
+    wanted = [n for n in (_text(name) for name in names) if n]
+    if not wanted:
+        return 0
+
+    def change(data):
+        listed = _list(_entry(data, customer), field)
+        added = 0
+        for name in wanted:
+            if name not in _people(listed):
+                listed.append(name)
+                added += 1
+        return added
+
+    return _change(loader, CONTACTS_FILE, change)
+
+
+def add_person(loader: ConfigLoader, customer: str, field: str, name: str) -> bool:
+    """Add `name` to the customer's `field` (contacts or assignees): True
+    when it was added, False when it was there already."""
+    return add_people(loader, customer, field, [_required(name, "A name")]) == 1
+
+
+def remove_person(loader: ConfigLoader, customer: str, field: str, name: str) -> bool:
+    """Take `name` out of the customer's `field`: True when it was there.
+    Removing the default assignee from the assignees clears the default."""
+    customer = _key(customer, "A customer")
+    field = _field(field)
+    name = _required(name, "A name")
+
+    def change(data):
+        entry = _customers(data).get(customer)
+        listed = entry.get(field) if isinstance(entry, dict) else None
+        if not isinstance(listed, list):
+            return False
+        kept = [item for item in listed if _person(item) != name]
+        entry[field] = kept
+        if field == "assignees" and _person(entry.get("default_assignee")) == name:
+            entry["default_assignee"] = None
+        return len(kept) != len(listed)
+
+    return _change(loader, CONTACTS_FILE, change)
+
+
+def set_default_assignee(loader: ConfigLoader, customer: str, name: str | None) -> None:
+    """Make `name` the customer's default assignee (None or "": none).
+    ValueError for a name that is not one of its assignees."""
+    customer = _key(customer, "A customer")
+    name = _text(name) or None
+
+    def change(data):
+        entry = _customers(data).get(customer)
+        if name is None:
+            if isinstance(entry, dict) and _person(entry.get("default_assignee")):
+                entry["default_assignee"] = None
+            return
+        if not isinstance(entry, dict) or name not in _people(entry.get("assignees")):
+            raise ValueError(f"{name} is not one of {customer}'s assignees")
+        entry["default_assignee"] = name
+
+    _change(loader, CONTACTS_FILE, change)
+
+
+def add_customer(loader: ConfigLoader, customer: str) -> bool:
+    """Give `customer` an empty entry: True when it had none (NiceGUI's Add
+    customer)."""
+    customer = _key(customer, "A customer")
+
+    def change(data):
+        customers = _mapping(data, "customers")
+        if isinstance(customers.get(customer), dict):
+            return False
+        customers[customer] = {"contacts": [], "assignees": [], "default_assignee": None}
+        return True
+
+    return _change(loader, CONTACTS_FILE, change)
+
+
+def delete_customer(loader: ConfigLoader, customer: str) -> bool:
+    """Drop `customer`'s entry: True when it had one (NiceGUI's Delete
+    customer)."""
+
+    def change(data):
+        return _customers(data).pop(customer, None) is not None
+
+    return _change(loader, CONTACTS_FILE, change)
+
+
+def _reset_to_template(loader: ConfigLoader, filename: str) -> None:
+    template = _template_of(loader, filename)
+    if not template.exists():
+        raise FileNotFoundError(f"{template} not found")
+    content = template.read_text(encoding="utf-8")
+    with _lock:
+        _write(loader.user_path(filename), lambda f: f.write(content))
+        _reload(loader, filename)
+
+
+def reset_contacts(loader: ConfigLoader) -> None:
+    """Replace the contacts file with its shipped template (NiceGUI's Reset
+    contacts). FileNotFoundError without one."""
+    _reset_to_template(loader, CONTACTS_FILE)
+
+
+# ── tags (devops_tags.yml) ──────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Tag:
+    name: str
+    icon: str | None
+    color: str
+    """Its colour as it loads: DEFAULT_TAG_COLOR when it has none."""
+
+
+def _tag(entry: dict) -> Tag:
+    return Tag(name=_text(entry.get("name")), icon=_text(entry.get("icon")) or None,
+               color=tag_color(entry.get("color")))
+
+
+def _tag_list(data: dict) -> list:
+    tags = data.get("devops_tags")
+    if not isinstance(tags, list):
+        tags = data["devops_tags"] = []
+    return tags
+
+
+def read_tags(loader: ConfigLoader) -> list:
+    """The user's tags as [Tag], in their order (entries without a name left
+    out)."""
+    tags = _readable(loader, TAGS_FILE).get("devops_tags")
+    if not isinstance(tags, list):
+        return []
+    return [_tag(t) for t in tags if isinstance(t, dict) and _text(t.get("name"))]
+
+
+def _named(tags: list, name: str) -> dict | None:
+    return next((t for t in tags if isinstance(t, dict) and _text(t.get("name")) == name), None)
+
+
+def _refuse_taken(tags: list, name: str, own: dict | None = None) -> None:
+    folded = name.casefold()
+    for t in tags:
+        if t is not own and isinstance(t, dict) and _text(t.get("name")).casefold() == folded:
+            raise NameTaken(name)
+
+
+def add_tag(loader: ConfigLoader, name: str, icon: str | None = None,
+            color: str | None = None) -> Tag:
+    """Add a tag after the others. NameTaken when one has its name, case
+    aside."""
+    name = _required(name, "Name")
+
+    def change(data):
+        tags = _tag_list(data)
+        _refuse_taken(tags, name)
+        entry: dict = {"name": name}
+        if _text(icon):
+            entry["icon"] = _text(icon)
+        entry["color"] = tag_color(color)
+        tags.append(entry)
+        return _tag(entry)
+
+    return _change(loader, TAGS_FILE, change)
+
+
+def edit_tag(loader: ConfigLoader, original: str, name: str, icon: str | None = None,
+             color: str | None = None) -> Tag:
+    """Change the tag named `original` in its place: its name (a rename),
+    its icon and colour, an empty one keeping the tag's own. A tag gone
+    meanwhile is added anew. NameTaken for a new name another tag has, case
+    aside."""
+    name = _required(name, "Name")
+
+    def change(data):
+        tags = _tag_list(data)
+        tag = _named(tags, _text(original))
+        if tag is None or name != _text(original):
+            _refuse_taken(tags, name, own=tag)
+        if tag is None:
+            tag = {"name": name}
+            tags.append(tag)
+        tag["name"] = name
+        if _text(icon):
+            tag["icon"] = _text(icon)
+        tag["color"] = tag_color(_text(color) or tag.get("color"))
+        return _tag(tag)
+
+    return _change(loader, TAGS_FILE, change)
+
+
+def delete_tag(loader: ConfigLoader, name: str) -> bool:
+    """Drop the tag named `name`: True when there was one."""
+
+    def change(data):
+        tags = _tag_list(data)
+        kept = [t for t in tags if not (isinstance(t, dict) and _text(t.get("name")) == name)]
+        data["devops_tags"] = kept
+        return len(kept) != len(tags)
+
+    return _change(loader, TAGS_FILE, change)
+
+
+def reset_tags(loader: ConfigLoader) -> None:
+    """Replace the tags with the shipped template's. FileNotFoundError
+    without one."""
+    _reset_to_template(loader, TAGS_FILE)

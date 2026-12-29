@@ -104,13 +104,12 @@ def _render_backup_card(core) -> None:
 
 def _render_tracker_defaults_card(core) -> None:
     """Per-tracker prefills for the add-work-item form (state, priority,
-    initial column, source, contact). Saved to config/tracker_defaults.yml;
-    the add dialog reads the file fresh, so changes apply immediately."""
-    from ..tracker_defaults import (
-        ALL_TYPES,
-        load_tracker_defaults,
-        save_tracker_defaults,
-    )
+    initial column, source, contact). Saved to config/tracker_defaults.yml
+    one tracker + type at a time (work_item_settings, read fresh), so a save
+    keeps what other tabs saved; the add dialog reads the file fresh, so
+    changes apply immediately."""
+    from .. import work_item_settings
+    from ..tracker_defaults import ALL_TYPES
     from ..trackers.registry import get_provider_class
 
     muted = UI_STYLES.get_layout_classes("muted_text")
@@ -149,7 +148,6 @@ def _render_tracker_defaults_card(core) -> None:
             ui.label("No trackers configured yet.").classes("text-xs " + muted)
             return
 
-        stored = load_tracker_defaults(core.config_loader.user_folder)
         src_field = next(
             (
                 f
@@ -205,6 +203,7 @@ def _render_tracker_defaults_card(core) -> None:
             ).props("dense outlined clearable").classes("w-64")
 
         def _load_for(tname, wtype):
+            stored = work_item_settings.read_form_defaults(core.config_loader)
             vals = (stored.get(tname) or {}).get(wtype) or {}
             # Options from a live customer on this tracker, when one exists.
             # Board columns are per work-item type where the cache has them.
@@ -271,16 +270,9 @@ def _render_tracker_defaults_card(core) -> None:
                     if branch_in.visible else None
                 ),
             }
-            vals = {k: v for k, v in vals.items() if v is not None}
-            entry = stored.setdefault(tname, {})
-            if vals:
-                entry[wtype] = vals
-            else:
-                entry.pop(wtype, None)
-            if not entry:
-                stored.pop(tname, None)
             try:
-                save_tracker_defaults(core.config_loader.user_folder, stored)
+                # This one entry, the file read fresh: empty values drop it.
+                work_item_settings.save_form_defaults(core.config_loader, tname, wtype, vals)
                 level = "all types" if wtype == ALL_TYPES else wtype
                 ui.notify(
                     f"Defaults saved for '{tname}' ({level})", type="positive"
@@ -783,12 +775,14 @@ def _project_types(core, customers=None) -> list:
 def _render_description_templates_card(core) -> None:
     """Per-level description templates for the add-work-item form (the
     markdown scaffold preloaded into a new Epic / Feature / User Story / …).
-    Saved to config/description_templates.yml — merged over config_ui.yml at
-    load, so the commented main config file is never rewritten."""
+    Saved to config/description_templates.yml one level at a time
+    (work_item_settings, read fresh) — merged over config_ui.yml at load, so
+    the commented main config file is never rewritten."""
+    from .. import work_item_settings
     from ..trackers.registry import available_providers, get_provider_class
 
     muted = UI_STYLES.get_layout_classes("muted_text")
-    override_path = _config_path(core, "description_templates.yml")
+    loader = core.config_loader
 
     def _live_field() -> dict:
         for f in (
@@ -799,7 +793,14 @@ def _render_description_templates_card(core) -> None:
                 return f
         return {}
 
-    current = dict(_live_field().get("templates") or {})
+    def _sync_tab() -> None:
+        # The loader is reloaded by the save; this tab's own UI config, which
+        # its add dialog reads, gets the templates as they are now.
+        live = _live_field()
+        if live:
+            live["templates"] = work_item_settings.read_templates(loader)
+
+    current = work_item_settings.read_templates(loader)
 
     # Levels: the connected projects' types, the union of every registered
     # tracker's hierarchy, plus any extra keys already carrying a template.
@@ -858,7 +859,10 @@ def _render_description_templates_card(core) -> None:
             # Stash the unsaved edit so switching levels loses nothing.
             drafts[sel["level"]] = editor.value
             sel["level"] = e.value
-            editor.value = drafts.get(e.value, current.get(e.value, ""))
+            if e.value in drafts:
+                editor.value = drafts[e.value]
+            else:  # as saved now, by any tab
+                editor.value = work_item_settings.read_templates(loader).get(e.value, "")
 
         level_sel.on_value_change(_on_level)
 
@@ -869,18 +873,10 @@ def _render_description_templates_card(core) -> None:
             lvl = sel["level"]
             text = str(editor.value or "")
             try:
-                data = _load_yaml(override_path)
-                tpl = dict(data.get("templates") or {})
-                tpl[lvl] = text
-                data["templates"] = tpl
-                _save_yaml(override_path, data)
-                live = _live_field()
-                if live:
-                    live["templates"] = {**(live.get("templates") or {}), **tpl}
-                current.update(tpl)
+                # This level alone, the file read fresh; the loader reloads.
+                work_item_settings.save_template(loader, lvl, text)
+                _sync_tab()
                 drafts.pop(lvl, None)
-                # Future clients read the loader's config — remerge it.
-                core.config_loader.reload_config("config_ui.yml")
                 ui.notify(
                     f"{lvl} template saved — applies to newly opened work-item dialogs",
                     type="positive",
@@ -899,37 +895,11 @@ def _render_description_templates_card(core) -> None:
             if not await _confirm_reset(f"the {lvl} template"):
                 return
             try:
-                # Shipped default straight from the pristine config_ui.yml.
-                shipped: dict = {}
-                raw = _load_yaml(_config_path(core, "config_ui.yml"))
-                for f in (
-                    ((raw.get("board_devops_forms") or {}).get("add") or {})
-                    .get("fields") or []
-                ):
-                    if isinstance(f, dict) and f.get("name") == "description_editor":
-                        shipped = dict(f.get("templates") or {})
-                        break
-                data = _load_yaml(override_path)
-                tpl = dict(data.get("templates") or {})
-                tpl.pop(lvl, None)
-                data["templates"] = tpl
-                _save_yaml(override_path, data)
-                default_val = shipped.get(lvl, "")
-                live = _live_field()
-                if live:
-                    live_tpl = dict(live.get("templates") or {})
-                    if default_val:
-                        live_tpl[lvl] = default_val
-                    else:
-                        live_tpl.pop(lvl, None)
-                    live["templates"] = live_tpl
-                if default_val:
-                    current[lvl] = default_val
-                else:
-                    current.pop(lvl, None)
+                # The shipped one, straight from the pristine config_ui.yml.
+                default_val = work_item_settings.reset_template(loader, lvl)
+                _sync_tab()
                 drafts.pop(lvl, None)
                 editor.value = default_val
-                core.config_loader.reload_config("config_ui.yml")
                 ui.notify(f"{lvl} template reset to default", type="warning")
             except Exception as ex:
                 core.logger.error(f"Resetting template failed: {ex}")
@@ -941,8 +911,12 @@ def _render_description_templates_card(core) -> None:
 async def _render_devops_contacts_tab(core: AppCore):
     """DevOps contacts editor — in-panel customer selector + per-customer detail.
     Every customer linked to a tracker is listed, whether or not the contacts
-    file has it yet: its entry is written on its first edit."""
-    path = _config_path(core, "devops_contacts.yml")
+    file has it yet: its entry is written on its first edit. Each change goes
+    through work_item_settings: the file read fresh, only that customer's
+    entry changed, the loader reloaded."""
+    from .. import work_item_settings
+
+    loader = core.config_loader
     selected: dict = {"customer": None}
     contacts_template = _template_path(core, "devops_contacts.yml")
     try:
@@ -961,8 +935,7 @@ async def _render_devops_contacts_tab(core: AppCore):
             return
         if not await _confirm_reset("DevOps contacts"):
             return
-        shutil.copy2(contacts_template, path)
-        core.config_loader.reload_config("devops_contacts.yml")
+        work_item_settings.reset_contacts(loader)
         selected["customer"] = None
         _refresh_customer_select()
         _reload_detail()
@@ -1006,13 +979,7 @@ async def _render_devops_contacts_tab(core: AppCore):
                 name = (new_cust_in.value or "").strip()
                 if not name:
                     return
-                dd = _load_yaml(path)
-                if name not in dd.setdefault("customers", {}):
-                    dd["customers"][name] = {
-                        "contacts": [], "assignees": [], "default_assignee": "",
-                    }
-                    _save_yaml(path, dd)
-                    core.config_loader.reload_config("devops_contacts.yml")
+                work_item_settings.add_customer(loader, name)
                 new_cust_in.value = ""
                 add_cust_dlg.close()
                 selected["customer"] = name
@@ -1026,8 +993,7 @@ async def _render_devops_contacts_tab(core: AppCore):
 
     # ── rebuild helpers ───────────────────────────────────────────────────────
     def _refresh_customer_select():
-        dd = _load_yaml(path)
-        in_file = list(dd.get("customers", {}).keys())
+        in_file = work_item_settings.contact_customers(loader)
         names = tracker_customers + [n for n in in_file if n not in tracker_customers]
         if selected["customer"] not in names:
             selected["customer"] = names[0] if names else None
@@ -1044,8 +1010,7 @@ async def _render_devops_contacts_tab(core: AppCore):
                 )
             return
 
-        dd = _load_yaml(path)
-        cdata = dd.get("customers", {}).get(customer, {})
+        cdata = work_item_settings.customer_contacts(loader, customer)
 
         with detail_col:
             with ui.row().classes("w-full items-center justify-between"):
@@ -1054,10 +1019,7 @@ async def _render_devops_contacts_tab(core: AppCore):
                 )
 
                 def _delete_customer(c=customer):
-                    ddd = _load_yaml(path)
-                    ddd.get("customers", {}).pop(c, None)
-                    _save_yaml(path, ddd)
-                    core.config_loader.reload_config("devops_contacts.yml")
+                    work_item_settings.delete_customer(loader, c)
                     selected["customer"] = None
                     _refresh_customer_select()
                     _reload_detail()
@@ -1075,7 +1037,7 @@ async def _render_devops_contacts_tab(core: AppCore):
                     ui.label(field_label).classes(
                         f"text-sm font-semibold text-{core.theme.get('accent')} mb-2"
                     )
-                    items = cdata.get(field_key, [])
+                    items = getattr(cdata, field_key)
                     with ui.row().classes("flex-wrap gap-2 mb-2"):
                         for item in items:
                             # The shipped theme's chip shade, as a class: the
@@ -1087,16 +1049,8 @@ async def _render_devops_contacts_tab(core: AppCore):
                                 ui.label(item).classes("text-sm text-white")
 
                                 def _remove(it=item, fk=field_key, c=customer):
-                                    ddd = _load_yaml(path)
-                                    lst = (
-                                        ddd.get("customers", {})
-                                        .get(c, {})
-                                        .get(fk, [])
-                                    )
-                                    if it in lst:
-                                        lst.remove(it)
-                                    _save_yaml(path, ddd)
-                                    core.config_loader.reload_config("devops_contacts.yml")
+                                    # The default assignee removed: no default.
+                                    work_item_settings.remove_person(loader, c, fk, it)
                                     _reload_detail()
 
                                 ui.button(icon="close", on_click=_remove).props(
@@ -1115,16 +1069,7 @@ async def _render_devops_contacts_tab(core: AppCore):
                             v = (ai.value or "").strip()
                             if not v:
                                 return
-                            ddd = _load_yaml(path)
-                            lst = (
-                                ddd.setdefault("customers", {})
-                                .setdefault(c, {})
-                                .setdefault(fk, [])
-                            )
-                            if v not in lst:
-                                lst.append(v)
-                            _save_yaml(path, ddd)
-                            core.config_loader.reload_config("devops_contacts.yml")
+                            work_item_settings.add_person(loader, c, fk, v)
                             ai.value = ""
                             _reload_detail()
 
@@ -1162,11 +1107,9 @@ async def _render_devops_contacts_tab(core: AppCore):
                                     ui.notify("No members found", type="info")
                                     return
                                 existing = set(
-                                    (
-                                        _load_yaml(path)
-                                        .get("customers", {})
-                                        .get(c, {}) or {}
-                                    ).get("assignees") or []
+                                    work_item_settings.customer_contacts(
+                                        loader, c
+                                    ).assignees
                                 )
                                 with ui.dialog() as mdlg, ui.card().classes(
                                     "rounded-lg"
@@ -1198,24 +1141,10 @@ async def _render_devops_contacts_tab(core: AppCore):
                                             boxes[name] = (cb, already)
 
                                     def _import():
-                                        ddd = _load_yaml(path)
-                                        lst = (
-                                            ddd.setdefault("customers", {})
-                                            .setdefault(c, {})
-                                            .setdefault("assignees", [])
-                                        )
-                                        added = 0
-                                        for nm, (cb, already) in boxes.items():
-                                            if (
-                                                cb.value
-                                                and not already
-                                                and nm not in lst
-                                            ):
-                                                lst.append(nm)
-                                                added += 1
-                                        _save_yaml(path, ddd)
-                                        core.config_loader.reload_config(
-                                            "devops_contacts.yml"
+                                        added = work_item_settings.add_people(
+                                            loader, c, "assignees",
+                                            [nm for nm, (cb, already) in boxes.items()
+                                             if cb.value and not already],
                                         )
                                         mdlg.close()
                                         _reload_detail()
@@ -1248,13 +1177,10 @@ async def _render_devops_contacts_tab(core: AppCore):
                 ui.label("Default Assignee").classes(
                     f"text-sm font-semibold text-{core.theme.get('accent')} mb-2"
                 )
-                assignees = cdata.get("assignees", [])
-                current_default = cdata.get("default_assignee", "")
-                # Only one of the assignees can be the default: a select refuses
-                # any other starting value — "" for a customer just added, or an
-                # assignee since removed — and the whole card failed to appear.
-                if current_default not in assignees:
-                    current_default = None
+                assignees = list(cdata.assignees)
+                # Only one of the assignees can be the default (None otherwise:
+                # a select refuses any other starting value).
+                current_default = cdata.default_assignee
                 with ui.row().classes("items-center gap-2"):
                     default_sel = (
                         ui.select(assignees, label="Default Assignee", value=current_default)
@@ -1263,12 +1189,14 @@ async def _render_devops_contacts_tab(core: AppCore):
                     )
 
                     def _save_default(c=customer):
-                        ddd = _load_yaml(path)
-                        ddd.setdefault("customers", {}).setdefault(c, {})[
-                            "default_assignee"
-                        ] = default_sel.value
-                        _save_yaml(path, ddd)
-                        core.config_loader.reload_config("devops_contacts.yml")
+                        try:
+                            work_item_settings.set_default_assignee(
+                                loader, c, default_sel.value
+                            )
+                        except ValueError as ex:  # removed in another tab meanwhile
+                            ui.notify(f"Save failed: {ex}", type="negative")
+                            _reload_detail()
+                            return
                         ui.notify("Default assignee saved", type="positive")
 
                     ui.button(icon="save", on_click=_save_default).props(
@@ -1285,7 +1213,12 @@ async def _render_devops_contacts_tab(core: AppCore):
 
 
 async def _render_devops_tags_tab(core: AppCore):
-    path = _config_path(core, "devops_tags.yml")
+    """The work-item tags: a table and the Add / Edit tag dialog. Each save,
+    delete and reset goes through work_item_settings: the file read fresh,
+    only that tag changed, the loader reloaded."""
+    from .. import work_item_settings
+
+    loader = core.config_loader
     table_container = ui.element("div").classes("w-full")
     # The name of the tag the dialog edits, as it was when the dialog opened
     # (None: Add tag). Saving renames that tag, never adds a second one (spec
@@ -1352,36 +1285,18 @@ async def _render_devops_tags_tab(core: AppCore):
                     else icon_sel.value
                 )
                 color = (color_in.value or "").strip()
-                d = _load_yaml(path)
-                tags = d.get("devops_tags") or []
-                d["devops_tags"] = tags
-
-                def _named(n):
-                    return next((t for t in tags if isinstance(t, dict) and t.get("name") == n),
-                                None)
-
                 original = editing["name"]
-                if original is not None and name != original and _named(name) is not None:
-                    ui.notify(f"A tag named '{name}' already exists.", type="warning")
+                try:
+                    if original is not None:
+                        # The tag as it was named when the dialog opened (gone
+                        # meanwhile: added anew). An emptied colour keeps the
+                        # tag's own, or the default (next-ui-build-5 D15 fix 1).
+                        work_item_settings.edit_tag(loader, original, name, icon, color)
+                    else:
+                        work_item_settings.add_tag(loader, name, icon, color)
+                except work_item_settings.NameTaken as ex:  # another tag's, case aside
+                    ui.notify(str(ex), type="warning")
                     return
-                # Editing: the tag as it was named when the dialog opened (gone
-                # meanwhile: added anew). Adding: one of that name, if any.
-                tag = _named(original if original is not None else name)
-                if tag is not None:
-                    tag["name"] = name
-                    if icon:
-                        tag["icon"] = icon
-                    # An emptied colour keeps the tag's own, or the default
-                    # (spec next-ui-build-5 D15 fix 1).
-                    tag["color"] = tag_color(color or tag.get("color"))
-                else:
-                    entry: dict = {"name": name}
-                    if icon:
-                        entry["icon"] = icon
-                    entry["color"] = tag_color(color)
-                    tags.append(entry)
-                _save_yaml(path, d)
-                core.config_loader.reload_config("devops_tags.yml")
                 ui.notify(f"Saved '{name}'", type="positive")
                 tag_dlg.close()
                 _reload_table()
@@ -1423,8 +1338,7 @@ async def _render_devops_tags_tab(core: AppCore):
     # ── table rebuild ─────────────────────────────────────────────────────────
     def _reload_table():
         table_container.clear()
-        data = _load_yaml(path)
-        tags = data.get("devops_tags", [])
+        tags = work_item_settings.read_tags(loader)
         with table_container:
             if not tags:
                 ui.label("No tags yet — use Add tag above.").classes(
@@ -1438,8 +1352,7 @@ async def _render_devops_tags_tab(core: AppCore):
                 {"name": "actions", "label": "",        "field": "actions", "align": "center"},
             ]
             rows = [
-                {"name": t.get("name", ""), "icon": t.get("icon", ""),
-                 "color": tag_color(t.get("color"))}  # as it loads
+                {"name": t.name, "icon": t.icon or "", "color": t.color}  # as it loads
                 for t in tags
             ]
             with ui.table(columns=cols, rows=rows, row_key="name").classes("w-full") as tbl:
@@ -1468,12 +1381,7 @@ async def _render_devops_tags_tab(core: AppCore):
 
                 def on_delete(e):
                     name = e.args.get("name", "")
-                    d = _load_yaml(path)
-                    d["devops_tags"] = [
-                        t for t in d.get("devops_tags", []) if t.get("name") != name
-                    ]
-                    _save_yaml(path, d)
-                    core.config_loader.reload_config("devops_tags.yml")
+                    work_item_settings.delete_tag(loader, name)
                     ui.notify(f"Deleted '{name}'", type="warning")
                     _reload_table()
 
@@ -1490,8 +1398,7 @@ async def _render_devops_tags_tab(core: AppCore):
             return
         if not await _confirm_reset("DevOps tags"):
             return
-        shutil.copy2(tags_template, path)
-        core.config_loader.reload_config("devops_tags.yml")
+        work_item_settings.reset_tags(loader)
         _reload_table()
         ui.notify("Tags reset to defaults", type="warning")
 
