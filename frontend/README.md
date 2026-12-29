@@ -58,15 +58,61 @@ as any other.
 
 Each page is a chunk of its own (`lazy` in `App.tsx`), loaded when it is first shown, inside the
 shell (`src/shell/Shell.tsx`: the rail, or the top bar on a phone). The Time Tracker is
-`pages/TimePage.tsx` with its parts in `src/time/`, at `/next/time`; Reports is
+`pages/TimePage.tsx` with its parts in `src/time/`, at `/next/time`; the Board is
+`pages/BoardPage.tsx` with its parts in `src/board/`, at `/next/board`; Reports is
 `pages/ReportsPage.tsx` with its parts in `src/reports/`, at `/next/reports`; Settings is
 `pages/SettingsPage.tsx` with its sections in `src/settings/`, at `/next/settings`.
 
 The rail's entries (`NAV` in `src/shell/nav.ts`) are config_ui.yml's navigation without Data
 Input, Log and Documentation, which only NiceGUI's nav has: the Time Tracker's forms cover Data
-Input, and Settings holds the Log and the docs. The Time Tracker, Reports and Settings are routes
-in the app; every other entry loads its NiceGUI page. tests/test_api_shell.py compares the rail
-with config_ui.yml.
+Input, and Settings holds the Log and the docs. The Time Tracker, the Board, Reports and Settings
+are routes in the app; every other entry loads its NiceGUI page. tests/test_api_shell.py compares
+the rail with config_ui.yml.
+
+**The Board** is one page with two views, which follow the address: `/next/board`, the columns
+(`Columns.tsx`, with `Card.tsx` and the Done zone, `DoneZone.tsx`; at a phone's width one column
+at a time, chosen by its chip), and `/next/board/hierarchy`, the tree (`HierarchyView.tsx`), with
+the Board / Hierarchy toggle between them; any other path under `/next/board` does not exist.
+`useBoard.ts` holds the page's state: the tabs and the trackers' state from `GET /api/board`, the
+filters the toolbar (`BoardToolbar.tsx`) sets and both views read (`types.ts`), the sync line and
+Sync now. The search and Incl. done run on the server, so the views send them (`GET
+/api/board/items`, `GET /api/board/tree`). The tab, Combined, the level, Incl. done and the view
+are remembered per browser and user, under `localStorage` `worktimer.board.<name>.<user_key>`
+(`prefs.ts`); a remembered tab that is gone falls back to the first. `labels.ts` holds the
+priorities' names and dots and the trackers' names, which the cards and the update drawer share
+(a component file exports no objects, and the drawer, loaded with the entry, does not bring the
+cards along).
+
+- **The sync check:** the page asks `GET /api/tracker/sync` (Settings › Trackers' query key)
+  every 30 s, and every 5 s while a sync runs or the trackers connect or could not connect. It
+  loads the board again when `last_sync`, `last_full_sync` or the state changed, whichever app
+  synced, and when the browser tab is shown again. Until the trackers are ready it says
+  "Connecting to your trackers…", the first sync's "Syncing…", that there is no board, or "Could
+  not connect to your trackers. …" with Try again (`useTryAgain`): `POST /api/tracker/connect`
+  ends the server's 60 s pause after the start that did not connect and starts the trackers at
+  once, and its answer, the status (`connecting`), becomes the sync check's, with the checks in
+  flight cancelled; from there the page follows it to the board, or to the message again.
+  Settings › Trackers' Try again does the same.
+- **The query keys** are `boardKeys.ts`'s: the board's data (tabs, items, trees) under
+  `BOARD_KEY`, which a sync, a move or an Update loads again (`invalidateBoard`), and an item's
+  detail and comments under `WORK_ITEM_KEY`, outside it, so a refetch never reloads a drawer being
+  edited.
+- **A move** (`useMove.ts`: drag and drop with @dnd-kit, a long-press on touch, the keyboard, or
+  the ⋮ menu's Move to…) shows at once and is sent to `POST
+  /api/work-items/{customer_id}/{item_id}/move`; a refusal puts the card back with the tracker's
+  message. The answer is a `MovedCard`, the card as WorkTimer's copy has it, whose `note`, when
+  the tracker moved it but the copy did not take the whole move (not written, or the state
+  without its board column), is a warning toast in place of the moved one. The Unassigned column
+  (`UNASSIGNED_COLUMN` in `useMove.ts`, board_data's), which holds the cards without a column,
+  takes no drops and is not in Move to…; its cards still move out of it.
+- **The Done zone's** Recently completed (`DoneZone.tsx`) ends each row with when its item
+  changed, the card's `changed` (WorkTimer's copy's changed date, in the user's zone): "Today,
+  16:20", "Yesterday, 16:20", else the day, "21 Dec 2026"; nothing when it is null. The day
+  and time are read from the text, never as a `Date` in the browser's zone, and today is the day
+  in the user's zone (`/api/me`).
+- A card's title, a child, a Done-popup row and a tree row open the item's update drawer
+  (`forms/WorkItemForm.tsx`, under The forms). Items are named by customer + id everywhere: ids
+  repeat across customers.
 
 **Reports** shows one range and choice of customers: the toolbar (`ReportToolbar.tsx`: the
 customers, Day to Custom with ‹ › to step a period, CSV and Export), six tiles (`Tiles.tsx`), the
@@ -153,7 +199,8 @@ section needs loads with it alone.
   loads that NiceGUI page, and `http…` opens a new tab.
 
 `react-markdown`, `remark-gfm` and the packages they bring are a chunk of their own, the
-`markdown` group in `vite.config.ts` (`MARKDOWN_PACKAGES`), which only Help imports:
+`markdown` group in `vite.config.ts` (`MARKDOWN_PACKAGES`), drawn through `shell/Markdown.tsx`,
+which Help and the update drawer's Preview and comments import (the drawer lazily):
 `settings-help.spec.ts` checks the Time Tracker never loads it. A package they come to depend on
 must be added to that list, else it lands in `vendor`, which every page loads.
 
@@ -186,18 +233,26 @@ The forms live in `src/forms/`, one per item, Add and Update sharing one: `Proje
 `CustomerForm` (with `RateSection` and `TrackerFields`), `EntryForm` (Add time entry, and Edit
 from Manage entries), `PastStartForm` (Start from past time), `EntriesList` (Manage entries),
 `TrackersList` (the Trackers drawer's list; its rows, `TrackerRows`, are Settings › Trackers' list
-too), `TrackerForm` (Add tracker and Update tracker), `BonusForm` (the Bonus drawer) and
-`ExportForm` (the Export drawer, from Reports).
+too), `TrackerForm` (Add tracker and Update tracker), `BonusForm` (the Bonus drawer),
+`ExportForm` (the Export drawer, from Reports) and `WorkItemForm` (a work item's update drawer,
+from the Board, with `WorkItemComments`).
 
 - **The drawer**, `FormDrawer.tsx`, wraps Fluent's `OverlayDrawer` from the right: 440 px, 480 px
-  for the customer form, Manage entries and the Trackers list, full screen on a phone, the page
-  dimmed and not clickable behind it. It opens with the cursor in the body's first field, so a
-  name can be typed at once, except at phone width, where the focus stays on the drawer's back
-  arrow or ✕, so the keyboard stays down. Each form draws its own: a header (title, a sub-line
-  with the customer's dot, a back arrow when it was opened from another form), a body that
-  scrolls and a footer with the form's buttons. A question the form asks takes the footer's
-  place, under a line in the accent, so nothing stacks; closing with changes asks "Discard your
-  changes?" there.
+  for the customer form, Manage entries and the Trackers list, 640 px for the update drawer, full
+  screen on a phone, the page dimmed and not clickable behind it. It opens with the cursor in the
+  body's first field, so a name can be typed at once, except at phone width, where the focus stays
+  on the drawer's back arrow or ✕, so the keyboard stays down. Each form draws its own: a header
+  (title, a sub-line with the customer's dot, a back arrow when it was opened from another form),
+  a body that scrolls and a footer with the form's buttons. A question the form asks takes the
+  footer's place, under a line in the accent, so nothing stacks; closing with changes asks
+  "Discard your changes?" there (the update drawer, in its own words: "Discard unsaved
+  changes?"). Notifications stay readable while it is open: a modal's focus manager, Tabster,
+  marks every other child of the body `aria-hidden`, so the shell's Toaster renders into a
+  body-level element of its own marked `data-tabster-never-hide` (Fluent's never-hidden
+  attribute), above the drawers (z-index), and its toasts and live region are read out. A
+  component test that opens a Fluent dialog or drawer renders a `<Toaster />` beside it, as the
+  shell does (`DoneZone.test.tsx`): Tabster lives while one of its users is on the page, and with
+  the dialog as the only one, closing it left the rest of the page `aria-hidden`.
 - **The host**, `FormHost.tsx`, holds the one open form and the item it is for. The shell holds it
   around every page, so any page, and the shell's token warning, opens forms there. A page reaches
   it through `FormOpener`, a render prop, `<FormOpener>{(openForm) => …}</FormOpener>` (the lint
@@ -216,15 +271,29 @@ too), `TrackerForm` (Add tracker and Update tracker), `BonusForm` (the Bonus dra
   `Menu`s behind a ⋮ button named "<name> menu"); a card's Add project and the Add customer card;
   the customer form's Tracker section; the toolbar's "10 %" button beside the Bonus switch
   ("Bonus <percent>: change it"), which opens the Bonus drawer; Reports' Export, which opens the
-  Export drawer; Settings › Trackers' rows and Add tracker; and the token warning's Update
-  tracker. Disable is no form but a small Fluent `Dialog`, `DisableDialog.tsx`, as is the stop
-  dialog.
+  Export drawer; Settings › Trackers' rows and Add tracker; the token warning's Update tracker;
+  and the Board's card titles, children, Done-popup rows and tree rows, which open the update
+  drawer (`{ kind: "workItem", customerId, id }`). Disable is no form but a small Fluent
+  `Dialog`, `DisableDialog.tsx`, as is the stop dialog.
 - **The Export drawer**, `ExportForm.tsx`: a month's customers and projects to tick
   (`GET /api/exports/tree`), then Excel or PDF (`POST /api/exports/excel` and `/pdf`), which
   download through `api.file.post` and `saveFile` under the API's name, the drawer staying open.
   It starts as the page stands: the month it shows, with the page's customers ticked (all when
   none is chosen), else last month, all ticked. It writes nothing, so it has no request id; a
   refusal or failure shows the API's message in the drawer, and nothing downloads.
+- **The update drawer**, `WorkItemForm.tsx`: a work item from `GET
+  /api/work-items/{customer_id}/{item_id}`, loaded anew at each opening, and while it is open only
+  after Update was refused (409); its fields by tracker (Azure's State, Board column, Assigned To
+  with Unassigned and Priority; Jira's Status in place of State and Board column; the task level's
+  State); the description's Write and Preview (`shell/Markdown.tsx`); and the comments
+  (`WorkItemComments.tsx`), posted at once with Send, apart from Update. Update PATCHes only the
+  fields changed, `""` for Unassigned or an emptied description. A comment typed but not sent
+  counts as an unsaved change, and an Update leaves the drawer open with it. A refusal may come
+  after some fields saved ("Saved Priority, but #107 was not moved to Active: …"), so the drawer
+  keeps the message and loads the item and the board again, Update disabled meanwhile: what saved
+  then matches the detail and no longer counts as changed, the refused field still does ("Update
+  sends only: Board column."), and the next Update sends only that. With the tracker not
+  connected it opens read-only.
 - **Enable again:** Add customer lists the disabled customers under the form, and Add project
   the customer's disabled projects, each with Enable; the customer menu has "Enable a project
   (N)", which unfolds them inside the menu, one click each. Disable's confirmation points there.
@@ -234,9 +303,9 @@ too), `TrackerForm` (Add tracker and Update tracker), `BonusForm` (the Bonus dra
   field starts empty: left empty, the stored token stays.
 
 Each form that saves sends a request id (`request_id`), so a retry after a network error is
-counted once, and shows a refusal (409, 422) in the form, which stays open. Times go to the API
-as the user's clock reads them, and the defaults come from their zone (`/api/me`), never the
-browser's.
+counted once (apart from the update drawer, whose writes go to the tracker), and shows a refusal
+(409, 422) in the form, which stays open. Times go to the API as the user's clock reads them, and
+the defaults come from their zone (`/api/me`), never the browser's.
 
 ## The token warning
 
@@ -285,7 +354,7 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 
 | Spec | What it covers |
 |---|---|
-| `shell.spec.ts` | The rail's collapse remembered, its entries (config_ui.yml's navigation without Data Input, Log and Documentation) and where each leads (the Time Tracker, Reports and Settings in the app, the rest their NiceGUI pages), the owner's update badge, a 390 px phone: top bar, drawer, one column; every `/next` page's top bar with the menu, the app's mark (the rail's), the name and the timers in a row, nothing in it cut off |
+| `shell.spec.ts` | The rail's collapse remembered, its entries (config_ui.yml's navigation without Data Input, Log and Documentation) and where each leads (the Time Tracker, the Board, Reports and Settings in the app, the rest their NiceGUI pages), the owner's update badge, a 390 px phone: top bar, drawer, one column; every `/next` page's top bar with the menu, the app's mark (the rail's), the name and the timers in a row, nothing in it cut off |
 | `time.spec.ts` | Each span's totals equal the API's, a custom range, Bonus per currency, each card's colour dot (none without a colour) |
 | `timers.spec.ts` | Starting by ticking, ticking in the row and the rail, the stop dialog (move, own stop time, comment, Store to tracker on the Demo tracker, Delete, Cancel), a long timer: red and one warning |
 | `projects.spec.ts` | Add project from a card's bottom and its menu, Update project (rename, clear the work item), a taken name refused, a disabled project's name enabled again, Add project's list of disabled projects and its Enable, the cursor in the first field, closing the drawer (Esc and a click beside it: at once, or "Discard your changes?" with a change), the drawer at phone width |
@@ -295,6 +364,13 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `disable.spec.ts` | Disable project and customer: the confirmation (where it comes back), Cancel, only Close while a timer runs, the server's refusal of a timer the page did not know of, the dialog at phone width; "Enable a project (N)" in the card's ⋮, on a desktop and at phone width |
 | `entries.spec.ts` | Add time entry (the card's hours follow, Store to tracker on the Demo tracker, an end before the start refused), Start from past time (an hour ago, the rail's time, the 2-minute check), Manage entries (edit, delete, the entry across midnight with both days), the entry form and Manage entries at phone width |
 | `order.spec.ts` | Edit order: a card and a project moved and saved past a reload, Sort by use (60 days), Cancel, dragging with the keyboard and the mouse, the arrows at phone width with nothing to drag |
+| `board.spec.ts` | The rail's Board opening `/next/board` in place, the Board / Hierarchy toggle changing the address and back, NiceGUI's *Board (new)* loading it, at phone width the menu's Board and the title row inside the screen |
+| `board-toolbar.spec.ts` | The three tabs with their customers' dots and each tab's own type chips; Combined with the level chips, hiding the tabs; a search with Incl. done beside it only then; Sync now reading "Syncing…" until it ends, then notified and the board loaded again; a reload keeping the tab and Combined; at phone width the tabs scrolling sideways inside the screen |
+| `board-columns.spec.ts` | Webshop's User Stories with Active split and its two Done-half stories marked "✓ Done", a card's parent, assignee, children and Open in Demo; the Helpdesk's statuses as its columns; the combined board's #101 under each customer; the Done zone's Recently completed, newest first, each row ending with when its item changed; at phone width one column at a time, chosen by its chip |
+| `board-moves.spec.ts` | A Webshop card dragged to another column and moved back with Move to…; the refused User Story (#107) staying, with the tracker's message; the Helpdesk's In Review story to To Do with the keyboard, refused with the statuses it allows; a drop on the Done zone; at phone width a long-press drag onto a column's chip and Move to… back |
+| `board-hierarchy.spec.ts` | Webshop's tree: rows under their parents in their columns' colours with the legend, an Epic closing and opening; N of M done; a story's tasks folding and unfolding; Focus on a Feature, and a tab change starting Focus anew; Closed adding the done and removed items; Helpdesk's tree with its Sub-tasks as rows; at phone width the tree inside the screen |
+| `board-update.spec.ts` | The update drawer: a Done-half story keeping its Done half when only its priority changes; an assignee cleared with Unassigned; a description emptied, previewed and written again; the refused story (#107), whose priority saves while its column is refused, leaving only Board column to send; Esc with changes asking before Discard; Open in Demo's link to demo.invalid; the Helpdesk's Jira fields; a tree row opening its item; at phone width the drawer on the whole screen |
+| `board-comments.spec.ts` | The drawer's comments: one posted at once, drawn as Markdown with its author and time, listed again when the drawer opens anew; a comment typed alone ("Comment not sent yet", Update disabled, Cancel asking); an Update with a comment typed saving the field and keeping the drawer open with it; at phone width the section inside the screen, and a typed comment asking before the drawer closes |
 | `reports.spec.ts` | Reports from the rail, in place, on this month, in a chunk of its own; the customers chosen kept past a reload; ‹ › stepping the period, to the current one and no further; Custom's two dates, never past today; the breakdown sorted by its headers; CSV downloading the table as sorted, under the report's name; a 390 px phone: the tiles two by two, nothing wider than the screen |
 | `reports-charts.spec.ts` | ECharts loaded with Reports, never with the Time Tracker; Hours over time and Cumulative vs target for this month (a column per day with time) and a custom 100 days (a column per week), a column's tooltip with each customer's hours; the three bar charts in the customers' colours, a click on a customer's bar showing only that customer; at phone width the charts inside the screen, the bar charts one under the other |
 | `exports.spec.ts` | The Export drawer: from Month with one customer chosen, that month with that customer's projects ticked; from Week, last month, all ticked; Excel and PDF (one customer's PDF, several in a zip) downloading under the API's names, the drawer staying open; the drawer covering the screen at phone width |
@@ -308,11 +384,29 @@ run; a failed test leaves its trace in `test-results/` and the report in `playwr
 | `settings-data-excel.spec.ts` | Data › Import time from Excel: rows pasted for two customers (the seed's Granvik Logistik and a new one), with their columns, preview and customers; the new one unticked, Import adding the other's entries, which the API then lists, and Earlier imports showing the import; Undo asking in its alert dialog, removing them, the row saying Undone; at phone width the preview and the customers grid scrolling sideways inside the card, the dialog inside the screen |
 | `session.spec.ts` | An API call answered by Cloudflare Access's login page: the "Signed out — reload" banner |
 
+The Board's specs share one Demo tracker in the app's memory, so a spec that moves or saves an
+item puts it back, or uses an item no other spec reads. `board-moves.spec.ts` puts each item it
+moved back in an afterEach (`POST …/move` to where the seed has it) and never moves #109 or #113,
+whose Done half no move gives back; `board-update.spec.ts` puts each saved item back in a
+`finally` through the API; `board-comments.spec.ts` posts on Webshop's #109, whose comments no
+other spec reads, and changes Data Platform's #205's priority, put back in a `finally`. No spec
+shows "Could not connect to your trackers": the Demo tracker always connects (`BoardPage.test.tsx`
+covers it).
+
+A keyboard drag (`board-moves.spec.ts`' `keyboardDragListens`, `order.spec.ts`'s row drag) presses
+its first arrow only once the drag takes keys: @dnd-kit's KeyboardSensor adds its keydown
+listener in a `setTimeout` after Space, so under load an arrow pressed at once was lost. The spec
+waits for the announcement of the item over its own place, then for one timer of its own, which
+runs after the sensor's; each key is pressed once, never twice into a move.
+
 The seed (`scripts/seed_demo.py`, its docstring has the details) writes what these specs need:
-seven customers, two disabled (Norrby Media and Kvarnby Tryck), and a disabled project on two
+eight customers, two disabled (Norrby Media and Kvarnby Tryck), and a disabled project on two
 enabled ones (Acme Analytics' Training, Granvik Logistik's Fleet pilot); a colour on every
 customer but Tallbacka Bygg; Granvik Logistik's rate in three periods; a bonus of 8 %, raised to
-10 % 60 days ago; Data Platform as the Demo customer's more tracker projects; besides the Demo
+10 % 60 days ago; two customers on the Demo tracker: Demo Webshop, on Webshop with Data Platform
+as its more tracker projects, and Demo Helpdesk, on the Jira-like Helpdesk, with one project
+(Support portal), no time entries and the next free colour (violet), whose ids repeat the
+Webshop's, so the Board has three tabs and the combined board two #101s; besides the Demo
 tracker, with no expiry, two trackers on no customer, so the app never connects to them, with
 placeholder tokens that expire 20 days (Company DevOps) and 5 days (Company Jira) after the day
 it runs; and, whatever the day, three finished entries this week on Solberga Energi's Dashboards

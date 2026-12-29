@@ -1,14 +1,18 @@
 /**
- * The drawer every Time Tracker form opens in (spec next-ui-build-2 C9,
- * decision 30; the mockup's Drawer mode): Fluent's OverlayDrawer from the
- * right, 440 px wide (480 px for the customer form and Manage entries), full
- * screen on a phone; the page behind it dimmed lightly and not clickable.
+ * The drawer every form opens in (spec next-ui-build-2 C9, decision 30; the
+ * mockup's Drawer mode): Fluent's OverlayDrawer from the right, 440 px wide
+ * (480 px for the customer form and Manage entries, 640 px for a work item's
+ * update drawer, spec next-ui-build-7 D13), full screen on a phone; the page
+ * behind it dimmed lightly and not clickable.
  *
  * A header with the title, a sub-line with the customer's dot (none without a
  * colour) and ✕, and a back arrow when the form was opened from another; a
- * body that scrolls; a footer with the form's buttons. A question the form
- * asks (a confirmation) shows in the footer in their place, under a line in
- * the accent, with its text and two buttons, so nothing stacks.
+ * form can put a line above the title (`eyebrow`: a work item's priority,
+ * id, type and customer) and one under it (`actions`: its Open in
+ * <tracker>). A body that scrolls; a footer with the form's buttons. A
+ * question the form asks (a confirmation) shows in the footer in their
+ * place, under a line in the accent, with its text and two buttons, so
+ * nothing stacks.
  *
  * It opens with the cursor in the body's first field (decision 44), so a name
  * can be typed at once: Fluent's dialog puts it on the drawer's first control
@@ -23,8 +27,9 @@
  *
  * ✕, Esc and a click beside the drawer close it at once while nothing
  * changed. With changes they ask "Discard your changes?" in the footer (Keep
- * editing / Discard); the back arrow asks the same before it goes back. While
- * the form saves (busy) the drawer stays open.
+ * editing / Discard), or the form's own words for it (`discard`: the work
+ * item's "Discard unsaved changes?"); the back arrow asks the same before it
+ * goes back. While the form saves (busy) the drawer stays open.
  */
 import {
   Button,
@@ -46,8 +51,18 @@ export const DISCARD_TITLE = "Discard your changes?";
 export const KEEP_EDITING = "Keep editing";
 export const DISCARD = "Discard";
 
-/** The drawer's width on a desktop, in px: 480 for the customer form and Manage entries. */
-export type DrawerWidth = 440 | 480;
+/**
+ * The drawer's width on a desktop, in px: 480 for the customer form and Manage
+ * entries, 640 for a work item's update drawer.
+ */
+export type DrawerWidth = 440 | 480 | 640;
+
+/** What closing with changes asks, in a form's own words. */
+export interface DiscardWords {
+  title: string;
+  /** A line under the title. */
+  text?: string;
+}
 
 /** A question in the footer, in place of the form's buttons. */
 export interface Confirmation {
@@ -86,6 +101,20 @@ const useStyles = makeStyles({
   },
   back: { transform: "rotate(180deg)" },
   titles: { flexGrow: 1, minWidth: 0 },
+  // A form's line above the title, as tall as ✕ beside it, and its buttons under it.
+  eyebrow: {
+    minWidth: 0,
+    minHeight: "32px",
+    marginBottom: "4px",
+    display: "flex",
+    alignItems: "center",
+  },
+  actions: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: tokens.spacingHorizontalS,
+    marginTop: "10px",
+  },
   title: {
     margin: 0,
     fontSize: tokens.fontSizeBase500,
@@ -168,10 +197,16 @@ export interface FormDrawerProps {
   sub?: string;
   /** The customer's colour: a dot before the sub-line, none without one. */
   dot?: string | null;
+  /** A line above the title, beside ✕ (a work item's priority, id, type and customer). */
+  eyebrow?: ReactNode;
+  /** Under the title and its sub-line (a work item's Open in <tracker>). */
+  actions?: ReactNode;
   /** Its width on a desktop (440 px unless said); a phone's is the screen's. */
   width?: DrawerWidth;
   /** Something changed: closing asks "Discard your changes?" first. */
   dirty: boolean;
+  /** The question closing with changes asks, in the form's words ("Discard your changes?"). */
+  discard?: DiscardWords;
   /** The form saves: the drawer does not close meanwhile. */
   busy?: boolean;
   /** Closes it: ✕, Esc, a click beside it, Discard. */
@@ -235,8 +270,11 @@ export function FormDrawer({
   title,
   sub,
   dot,
+  eyebrow,
+  actions,
   width = 440,
   dirty,
+  discard: discardWords,
   busy = false,
   onClose,
   onBack,
@@ -262,7 +300,8 @@ export function FormDrawer({
   };
 
   const discard: Confirmation | null = leaving && {
-    title: DISCARD_TITLE,
+    title: discardWords?.title ?? DISCARD_TITLE,
+    children: discardWords?.text,
     cancelLabel: KEEP_EDITING,
     confirmLabel: DISCARD,
     danger: true,
@@ -299,6 +338,7 @@ export function FormDrawer({
             />
           )}
           <div className={styles.titles}>
+            {eyebrow && <div className={styles.eyebrow}>{eyebrow}</div>}
             <DrawerHeaderTitle heading={{ className: styles.title }}>{title}</DrawerHeaderTitle>
             {sub && (
               <div className={styles.sub}>
@@ -315,6 +355,7 @@ export function FormDrawer({
                 </span>
               </div>
             )}
+            {actions && <div className={styles.actions}>{actions}</div>}
           </div>
           <Button
             appearance="subtle"

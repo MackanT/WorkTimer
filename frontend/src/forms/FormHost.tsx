@@ -35,6 +35,10 @@
  * ticket 07): its toolbar's Export, with the range the page shows and its
  * customers, which the drawer starts from.
  *
+ * The Board opens a work item's update drawer there (spec next-ui-build-7
+ * D13, ticket 17): a card's title, a child, a Done-popup row and a tree row,
+ * with the item's customer and id (ids repeat across customers).
+ *
  * The open form goes, as it went with the page that held the host before:
  * when the tab is signed out (the banner says why), and when another page is
  * shown (the shell's `page`, e.g. the browser's Back). A form can open again
@@ -66,6 +70,7 @@ import { PastStartForm } from "./PastStartForm";
 import { ProjectForm } from "./ProjectForm";
 import { TrackerForm, type TrackerChange } from "./TrackerForm";
 import { TrackersList } from "./TrackersList";
+import { WorkItemForm } from "./WorkItemForm";
 
 type TimeCustomer = components["schemas"]["TimeCustomer"];
 type TimeProject = components["schemas"]["TimeProject"];
@@ -106,7 +111,9 @@ export type FormRequest =
    * The Export drawer, from the Reports page: the range it shows (none before
    * its first report) and its customers (none: all), which the drawer starts from.
    */
-  | { kind: "export"; range?: ReportRange; customers?: number[] };
+  | { kind: "export"; range?: ReportRange; customers?: number[] }
+  /** A work item's update drawer, from the Board: its customer's key and its id there. */
+  | { kind: "workItem"; customerId: number; id: number };
 
 export interface OpenFormOptions {
   /**
@@ -378,6 +385,15 @@ export function FormHost({ page, children }: FormHostProps) {
             key={open.key}
             range={form.range}
             customers={form.customers}
+            onClose={close}
+          />
+        );
+        break;
+      case "workItem":
+        shown = (
+          <WorkItemForm
+            key={open.key}
+            item={{ customerId: form.customerId, id: form.id }}
             onClose={close}
           />
         );

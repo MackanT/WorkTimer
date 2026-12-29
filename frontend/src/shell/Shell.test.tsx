@@ -152,6 +152,14 @@ function expectAppMark(mark: HTMLElement | null) {
  */
 const ENTRIES = ["Time Tracker", "Board", "Reports", "Query Editor", "Notepad", "Settings"];
 
+/**
+ * How long a lazy page's heading may take to show: its chunk loads first, and
+ * under load the 1 s default was too short (decision 56's Q2). The checks say
+ * 5 s themselves (src/test/setup.ts's default too), so they keep it whatever
+ * that default becomes.
+ */
+const LAZY_PAGE = { timeout: 5000 };
+
 beforeEach(() => {
   window.localStorage.clear();
   mockApi({ "/api/me": me(3) });
@@ -215,25 +223,46 @@ describe("the rail", () => {
     expect(time).toHaveAttribute("href", "/next/time");
     expect(clickLoadsPage(time)).toBe(false);
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Time Tracker" }),
+      await screen.findByRole("heading", { level: 1, name: "Time Tracker" }, LAZY_PAGE),
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe("/next/time");
     expect(time).toHaveAttribute("aria-current", "page"); // the amber bar
+
+    // The Board is the new page too (spec next-ui-build-7, D9), marked on its Hierarchy.
+    const board = within(rail()).getByRole("link", { name: "Board" });
+    expect(board).toHaveAttribute("href", "/next/board");
+    expect(clickLoadsPage(board)).toBe(false);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Board" }, LAZY_PAGE),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/next/board");
+    expect(board).toHaveAttribute("aria-current", "page");
+    expect(time).not.toHaveAttribute("aria-current");
+    act(() => {
+      window.history.pushState({}, "", "/next/board/hierarchy");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("region", { name: "Hierarchy" })).toBeInTheDocument();
+    expect(board).toHaveAttribute("aria-current", "page");
 
     // Reports is the new page too (spec next-ui-build-4, D10).
     const reports = within(rail()).getByRole("link", { name: "Reports" });
     expect(reports).toHaveAttribute("href", "/next/reports");
     expect(clickLoadsPage(reports)).toBe(false);
-    expect(await screen.findByRole("heading", { level: 1, name: "Reports" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Reports" }, LAZY_PAGE),
+    ).toBeInTheDocument();
     expect(window.location.pathname).toBe("/next/reports");
     expect(reports).toHaveAttribute("aria-current", "page");
-    expect(time).not.toHaveAttribute("aria-current");
+    expect(board).not.toHaveAttribute("aria-current");
 
     // So is Settings (spec next-ui-build-5, D10), marked on each of its sections.
     const settings = within(rail()).getByRole("link", { name: "Settings" });
     expect(settings).toHaveAttribute("href", "/next/settings");
     expect(clickLoadsPage(settings)).toBe(false);
-    expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Settings" }, LAZY_PAGE),
+    ).toBeInTheDocument();
     expect(window.location.pathname).toBe("/next/settings");
     expect(settings).toHaveAttribute("aria-current", "page");
     expect(reports).not.toHaveAttribute("aria-current");
@@ -241,11 +270,12 @@ describe("the rail", () => {
       window.history.pushState({}, "", "/next/settings/log");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
-    expect(await screen.findByRole("heading", { level: 2, name: "Log" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Log" }, LAZY_PAGE),
+    ).toBeInTheDocument();
     expect(settings).toHaveAttribute("aria-current", "page");
 
     const pages = [
-      ["Board", "/board"],
       ["Query Editor", "/query_editor"],
       ["Notepad", "/notepad"],
     ];
@@ -280,7 +310,7 @@ describe("the phone layout", () => {
     );
     expect(screen.queryByRole("navigation", { name: "Main" })).not.toBeInTheDocument();
     expect(screen.getByRole("main")).toContainElement(
-      await screen.findByRole("heading", { level: 1, name: "Time Tracker" }),
+      await screen.findByRole("heading", { level: 1, name: "Time Tracker" }, LAZY_PAGE),
     );
 
     await user.click(within(banner).getByRole("button", { name: "Open menu" }));
@@ -292,7 +322,7 @@ describe("the phone layout", () => {
     ).toEqual(ENTRIES); // no Data Input on a phone either
     expect(within(drawer).getByRole("link", { name: "Board", hidden: true })).toHaveAttribute(
       "href",
-      "/board",
+      "/next/board",
     );
     expect(within(drawer).getByRole("link", { name: "Settings", hidden: true })).toHaveAttribute(
       "href",
@@ -464,6 +494,38 @@ describe("the form host and the token warning, on a page that is not the Time Tr
       await within(list).findByRole("list", { name: LIST_TITLE, hidden: true }),
     ).toHaveTextContent("Kestrel Jira");
     expect(screen.queryAllByRole("dialog", { hidden: true })).toHaveLength(1);
+  });
+
+  it("keeps a notification readable while a form is open: the drawer hides only the page", async () => {
+    const user = userEvent.setup();
+    renderTestRoute();
+    const drawer = await openTrackers(user);
+    // In jsdom Tabster takes the drawer in as the open modal only once the focus
+    // moves inside it (a browser does at once: src/test/overlays.ts). Then it
+    // hides the page from screen readers, within 250 ms.
+    act(() => within(drawer).getAllByRole("button", { hidden: true })[0].focus());
+    await waitFor(() => expect(screen.queryByRole("main")).toBeNull());
+
+    act(() => notify("Comment added", "success"));
+    await screen.findByRole("listitem", { name: "Comment added" });
+    // Tabster's next pass hides a plain element added beside it: once it has, the pass has run.
+    const beside = document.body.appendChild(document.createElement("div"));
+    try {
+      await waitFor(() => expect(beside).toHaveAttribute("aria-hidden", "true"));
+
+      const toast = screen.getByRole("listitem", { name: "Comment added" });
+      // The toast's top-level element is not hidden, and the Toaster's live regions are in it.
+      let top: HTMLElement = toast;
+      while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
+      expect(top.parentElement).toBe(document.body);
+      expect(top).not.toHaveAttribute("aria-hidden");
+      const live = Array.from(top.querySelectorAll("[aria-live]"));
+      expect(live.length).toBeGreaterThan(0);
+      for (const region of live) expect(region.closest('[aria-hidden="true"]')).toBeNull();
+      expect(screen.queryByRole("main")).toBeNull();
+    } finally {
+      beside.remove();
+    }
   });
 
   it("closes the open form when the tab is signed out, and shows no warning then", async () => {

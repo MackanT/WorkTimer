@@ -1,4 +1,8 @@
-"""Tests for the DevOps hierarchy Mermaid builder (src/pages/hierarchy.py)."""
+"""Tests for the DevOps hierarchy Mermaid builder (src/pages/hierarchy.py).
+
+Its progress and default focus come from src/work_tree.py (spec next-ui-build-7
+D4): by level, as tests/test_work_tree.py tests them in full.
+"""
 
 import numpy as np
 import pandas as pd
@@ -7,9 +11,12 @@ from src.pages.hierarchy import (
     _descendants,
     _sanitize_label,
     build_mermaid,
-    default_focus_id,
     focus_options,
 )
+from src.work_tree import Levels, default_focus_id, progress_map
+
+AGILE = Levels.of([("Epic",), ("Feature",), ("User Story",), ("Task",)], "User Story", ("Task",))
+BASIC = Levels.of([("Epic",), ("Issue",), ("Task",)], "Issue", ("Task",))
 
 
 def _df(rows):
@@ -52,12 +59,15 @@ def test_builds_nodes_edges_and_column_classes():
 
 
 def test_done_column_items_grey_out():
-    # A done-token board column greys the node even while its state is Active.
+    # The one Done rule (spec D2 e): a done-token board column greys the node
+    # only where its state has no known category; an Active one is not done.
     df = _df([
-        {"customer_name": "A", "type": "User Story", "id": 5, "title": "X", "state": "Active", "parent_id": None, "board_column": "Done"},
+        {"customer_name": "A", "type": "User Story", "id": 5, "title": "X", "state": "Waiting", "parent_id": None, "board_column": "Done"},
+        {"customer_name": "A", "type": "User Story", "id": 6, "title": "Y", "state": "Active", "parent_id": None, "board_column": "Done"},
     ])
     code = build_mermaid(df, "A")
     assert "class n5 done;" in code
+    assert "class n6 done;" not in code
     assert "classDef done" in code
 
 
@@ -166,28 +176,49 @@ def test_progress_rollup_on_parents_counts_all_states():
         {"customer_name": "A", "type": "Epic", "id": 1, "title": "E", "state": "Active", "parent_id": None},
         {"customer_name": "A", "type": "Feature", "id": 2, "title": "F", "state": "Active", "parent_id": 1},
         {"customer_name": "A", "type": "User Story", "id": 3, "title": "S1", "state": "Closed", "parent_id": 2},
-        {"customer_name": "A", "type": "User Story", "id": 4, "title": "S2", "state": "Resolved", "parent_id": 2},
+        {"customer_name": "A", "type": "User Story", "id": 4, "title": "S2", "state": "Closed", "parent_id": 2},
         {"customer_name": "A", "type": "User Story", "id": 5, "title": "S3", "state": "Active", "parent_id": 2},
     ]
-    code = build_mermaid(_df(rows), "A", include_closed=True)
-    # Epic and Feature both roll up 2 done of 3 stories (Closed + Resolved = done).
+    code = build_mermaid(_df(rows), "A", progress=progress_map(_df(rows), AGILE))
+    # Epic and Feature both roll up 2 done of 3 stories, the hidden (closed) ones too.
     assert 'n1("#1: E  2 of 3 done")' in code
     assert 'n2("#2: F  2 of 3 done")' in code
 
 
-def test_done_items_get_the_done_class():
+def test_progress_goes_by_level_not_by_type_name():
+    """(f): a level above Epic gets its rollup too, and a Resolved story is not
+    done: only the Completed category is (spec D2 e)."""
     rows = [
-        {"customer_name": "A", "type": "User Story", "id": 9, "title": "S", "state": "Resolved", "parent_id": None},
+        {"customer_name": "A", "type": "Initiative", "id": 1, "title": "I", "state": "Active", "parent_id": None},
+        {"customer_name": "A", "type": "Epic", "id": 2, "title": "E", "state": "Active", "parent_id": 1},
+        {"customer_name": "A", "type": "User Story", "id": 3, "title": "S1", "state": "Closed", "parent_id": 2},
+        {"customer_name": "A", "type": "User Story", "id": 4, "title": "S2", "state": "Resolved", "parent_id": 2},
     ]
-    code = build_mermaid(_df(rows), "A")
+    levels = Levels.of([("Initiative",), ("Epic",), ("User Story",)], "User Story")
+    code = build_mermaid(_df(rows), "A", progress=progress_map(_df(rows), levels))
+
+    assert 'n1("#1: I  1 of 2 done")' in code and 'n2("#2: E  1 of 2 done")' in code
+    assert 'n4("#4: S2")' in code  # the working level carries none
+    # Without a progress map, no node carries one.
+    assert " of 2 done" not in build_mermaid(_df(rows), "A")
+
+
+def test_done_items_get_the_done_class():
+    # Closed (Completed) is done; Resolved is not, by the one Done rule (spec D2 e).
+    rows = [
+        {"customer_name": "A", "type": "User Story", "id": 9, "title": "S", "state": "Closed", "parent_id": None},
+        {"customer_name": "A", "type": "User Story", "id": 10, "title": "R", "state": "Resolved", "parent_id": None},
+    ]
+    code = build_mermaid(_df(rows), "A", include_closed=True)
     assert "classDef done" in code
     assert "class n9 done;" in code
     assert "class n9 story;" not in code
+    assert "class n10 done;" not in code
 
 
 def test_default_focus_small_tree_is_whole():
     # 5 nodes, well under the threshold -> open whole (None).
-    assert default_focus_id(_two_epic_tree(), "A", threshold=60) is None
+    assert default_focus_id(_two_epic_tree(), AGILE, threshold=60) is None
 
 
 def test_default_focus_large_tree_picks_first_epic():
@@ -201,7 +232,7 @@ def test_default_focus_large_tree_picks_first_epic():
          "state": "Active", "parent_id": 1}
         for i in range(10)
     ]
-    assert default_focus_id(_df(rows), "A", threshold=5) == 1  # first (lowest-id) Epic
+    assert default_focus_id(_df(rows), AGILE, threshold=5) == 1  # first (lowest-id) Epic
 
 
 def test_focus_options_lists_epics_and_features_only():
@@ -261,8 +292,10 @@ def test_closed_and_done_follow_the_state_category():
          "state_category": "Proposed", "parent_id": 1},
     ])
 
-    code = build_mermaid(df, "A", count_type="Issue")
+    code = build_mermaid(df, "A", progress=progress_map(df, BASIC))
 
     assert "n2(" not in code  # Basic's Done is closed: hidden
-    assert "class n3 done;" in code and "class n4 done;" not in code
-    assert "2 of 3 done" in build_mermaid(df, "A", include_closed=True, count_type="Issue")
+    # Resolved is not done (spec D2 e): neither greyed nor counted.
+    assert "class n3 done;" not in code and "class n4 done;" not in code
+    # Progress counts the Completed one only: Resolved is not done (spec D2 e).
+    assert "1 of 3 done" in code

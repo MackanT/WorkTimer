@@ -11,7 +11,8 @@
  * The specs share one seeded database: the tracker added here is this spec's
  * own (a made-up name and site, on no customer, so no connection is ever made
  * to it), deleted again through the API at the end. The Demo tracker, on the
- * seed's Demo Webshop, is the one the syncs run on: made-up items in memory.
+ * seed's Demo Webshop and Demo Helpdesk, is the one the syncs run on: made-up
+ * items in memory.
  */
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -131,7 +132,7 @@ function shownTime(sync: Locator, term: string): Locator {
     .locator("xpath=following-sibling::dd[1]");
 }
 
-/** A row's second line: "Demo · 1 customer", as the list counts the customers on it. */
+/** A row's second line: "Demo · 2 customers", as the list counts the customers on it. */
 function whereText(tracker: Tracker): string {
   const count = tracker.customers.length;
   const customers = count ? `${count} ${count === 1 ? "customer" : "customers"}` : "no customers";

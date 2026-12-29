@@ -71,7 +71,8 @@ policy and its own grants. tests/test_schema_v1.py fails a table that misses one
   own slot between 02:00 and 04:00. At most `SYNC_SLOTS` syncs (`TRACKER_SYNC_CONCURRENCY`,
   default 2) run at once across all users. A start that times out or fails pauses that user's
   starts for 60 s (`tracker_paused`), the API's and their tabs' alike, besides each tab's own 60 s
-  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause.
+  cooldown. Adding a tracker customer calls `core.force_tracker_reinit()`, which ends the pause,
+  as the new app's Try again does (`POST /api/tracker/connect`, below).
 - **Per-user files:** `user_paths.user_dir(data_dir, key)` is `data/` for user 1 and
   `data/users/<key>/` for everyone else: notes and their images, backups, settings. The files
   Settings writes (`ConfigLoader.USER_FILES`: time_settings.yml, the theme, appearance.yml, …)
@@ -149,10 +150,12 @@ with a bare `datetime.now()` fails there.
 - **The switch** is `WORKTIMER_NEXT_UI=1`, exactly "1" (`src.api.enabled()`). Off, `main.py`
   installs neither `/api` nor `/next`: everything new hangs on the switch, and only fixes in shared
   code reach the NiceGUI pages. On, NiceGUI's nav gains "<page> (new)" after each page that has
-  moved ("Time Tracker (new)", "Reports (new)", "Settings (new)": `NEXT_PAGES` in
-  src/ui/elements.py). The new rail is NiceGUI's navigation without Data Input, Log and
-  Documentation, which only NiceGUI has: the Time Tracker's forms cover Data Input in the new app,
-  and Settings holds the Log and the docs (tests/test_api_shell.py compares the two).
+  moved ("Time Tracker (new)", "Board (new)", "Reports (new)", "Settings (new)": `NEXT_PAGES` in
+  src/ui/elements.py). "Board (new)" shows only with a tracker connection, as NiceGUI's Board
+  does; the new rail's Board always shows. The new rail is NiceGUI's navigation without Data
+  Input, Log and Documentation, which only NiceGUI has: the Time Tracker's forms cover Data Input
+  in the new app, and Settings holds the Log and the docs (tests/test_api_shell.py compares the
+  two).
   `.env.template` ships it commented out (own installs copy that file): developers uncomment it in
   their `.env`. The test copy (`test-copy.sh` writes it) and the e2e tests set it themselves, and
   it is unset on live until 7.0.0.
@@ -165,10 +168,12 @@ with a bare `datetime.now()` fails there.
   becomes NiceGUI's HTML page. Calendar time is decided here, in the user's zone
   (`helpers.get_range_for`, `clock.today_local`): the browser gets dates, and a running timer's
   start as epoch seconds to tick from. Logic both front ends need lives in plain modules
-  (`src/tracker_options.py`; `core.app.tracker_engine_for` gives a user's tracker engine without a
-  tab). `src/report_data.py` is the plain module behind `/api/reports`, as src/exports.py is
-  behind the exports: no UI and no FastAPI, the route hands it the range and the data layer's
-  typed rows, and it computes the report. The API never waits for a tracker to connect:
+  (`src/tracker_options.py`; the Board's `src/board_data.py`, `src/work_tree.py` and
+  `src/work_items.py`, which NiceGUI's Board, Hierarchy and update dialog draw on too;
+  `core.app.tracker_engine_for` gives a user's tracker engine without a tab).
+  `src/report_data.py` is the plain module behind `/api/reports`, as src/exports.py is behind the
+  exports: no UI and no FastAPI, the route hands it the range and the data layer's typed rows, and
+  it computes the report. The API never waits for a tracker to connect:
   `start_tracker_engine_in_background` starts it and `/api/tracker/options` answers `syncing`
   meanwhile; a stop's "Store to tracker" uses only a ready engine.
 - **`/api/data`** (src/api/routes_data.py, Settings › Data; its docstring has the details):
@@ -207,6 +212,28 @@ with a bare `datetime.now()` fails there.
   expired files are swept at the start of any import request and at each upload's expiry.
   Confirm then answers 410 "The file has expired: choose it again.", or 404 "No file is
   waiting", as with no file, once a restart has forgotten the expiry (it is kept in memory).
+- **`/api/board` and `/api/work-items`** (src/api/routes_board.py and routes_work_items.py; their
+  docstrings have the details): the Board's tabs, items and tree, and one item's detail, Update
+  (PATCH sends only the keys present; `""` clears the assignee or the description), move,
+  comments and Open in tracker. They act through the plain modules on the user's engine and never
+  wait for it to connect. Their state is `/api/tracker/sync`'s (`routes_tracker._sync_state`):
+  `none`, `connecting`, `ready`, and `not_connected` for a user with connections within the 60 s
+  pause after a start that did not connect (`tracker_paused(key, API_PAUSE)`: NOT_CONNECTED, or
+  NO_CUSTOMERS when every tracker refused, as an expired token is). Until `ready` the board reads
+  answer 200 with nothing listed and the work-item routes 409 "Connecting to <tracker>…" or "Not
+  connected to <tracker>"; a tracker's refusal is a 409 with its message. NiceGUI's Board says
+  "Could not connect to your trackers…" within that pause, and also while its tab's last start
+  ended NO_CUSTOMERS (`AppCore.tracker_start_found_no_customers`, src/core/app.py), after which
+  that tab does not retry by itself. Try again, on the new Board and in Settings › Trackers, is
+  `POST /api/tracker/connect` (src/api/routes_tracker.py): in `not_connected` it ends the pause
+  and starts the trackers at once (`core.app.restart_tracker_engine_in_background`), answering
+  the status then (`connecting`); in any other state it does what `GET /api/tracker/sync` does,
+  so a ready engine is never restarted. A card (`BoardCard`) carries `changed`, its cached
+  `changed_date` as ISO text in the user's zone (null without one), which "Recently completed"
+  ends its rows with. The move answers a `MovedCard`: the card, plus a `note` (the move's
+  message) when the tracker moved it but the copy did not take the whole move
+  (`MoveResult.copy_follows`). A move is told by `MoveResult.moved`, never by its message's
+  words.
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
@@ -236,6 +263,22 @@ the data folder's `.pat_key` (src/pat_crypto.py). In `/api` a token is write-onl
 be encrypted and stored, reads answer only `has_token` and `token_expires`, `/api`'s validation
 422s leave out the `input` FastAPI echoes, and Test connection's message and log lines have it
 taken out (src/api/routes_tracker.py; tests/test_api_trackers.py proves each).
+
+- **Each customer uses only its own tracker:** the engine never falls back to another customer's
+  connection; a disconnected one is answered from its own cached items (`connected(customer)`,
+  `tracker_name(customer)` for the messages, in src/globals.py).
+- **The Board's rules**, shared by both apps (the plain modules' docstrings): work items are
+  matched by customer + id, as each tracker numbers its own; one Done rule (`work_tree.is_done`:
+  the state's category, Jira's status category, the names only where neither is known); and a
+  move or an Update reaches the tracker first, writing WorkTimer's copy only once it accepted
+  (src/work_items.py). A move never writes the copy's `changed_date`, the incremental sync's
+  watermark, so a card dropped on Done may sit lower in "Recently completed" after a reload, until
+  the next sync.
+- **The Demo tracker** (src/trackers/demo.py, only with `WORKTIMER_DEMO=1`) has two flavours under
+  the one provider key `demo`: an Azure-like one (Webshop on Agile, with Active split into Doing
+  and Done and one story that refuses every move; Data Platform on a Basic-like process), and the
+  Jira-like `DemoJiraProvider` for a customer whose `tracker_project` is Helpdesk (no process,
+  Epic → Story → Sub-task, moves as workflow transitions, ids that repeat the Webshop's).
 
 ## Monitoring
 
@@ -303,8 +346,9 @@ made-up data only.
   postgresql://postgres:worktimer-dev@127.0.0.1:5432/wt_demo` creates, migrates and fills a database
   of its own, and refuses one with time entries, signed-in users or customers. Run the app on it
   with `.env`'s two URLs ending in `/wt_demo`, plus `WORKTIMER_DEMO=1`: the **Demo tracker**
-  (src/trackers/demo.py), made-up work items in memory for the seeded Demo customer, exists only
-  with that variable, which no server sets.
+  (src/trackers/demo.py), made-up work items in memory for the seeded Demo Webshop and Demo
+  Helpdesk (its Jira-like flavour, under Trackers), exists only with that variable, which no
+  server sets.
 - **Playwright's browser**, once per machine before the first e2e run: `cd frontend && npx
   playwright install chromium`.
 
@@ -370,3 +414,12 @@ a page, an endpoint or front-end code.
   leftovers (every accent's hover and pressed contrast, Help's heading levels, the app mark in the
   phone top bar); and NiceGUI's before-import backup, Excel's earlier imports kept through a v6
   import, About's "Update check unavailable", and the Log on the user's clock and live.
+- **Build 7 (6.11.0), done:** the Board at `/next/board` and its Hierarchy at
+  `/next/board/hierarchy`, on `/api/board` and `/api/work-items`: the tabs, filters and combined
+  board, the columns, cards and Done zone, moving cards (drag, long-press, the keyboard, Move
+  to…), the indented tree, and the update drawer with its comments; the Board's logic moved into
+  the plain modules both apps use (src/board_data.py, src/work_tree.py, src/work_items.py), so
+  NiceGUI got the fixes: a move and an Update reach the tracker first, Update sends only what
+  changed, one Done rule, items matched by customer + id, each customer on its own tracker; the
+  Demo tracker's Helpdesk and the seed's Demo Helpdesk. Adding items, branches, images, the
+  work-item settings and Tags are build 8 (6.12.0).

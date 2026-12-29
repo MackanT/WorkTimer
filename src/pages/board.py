@@ -2,7 +2,10 @@
 DevOps Board Page — Kanban view from local cache.
 
 v2 — Live mode:
-  Drag-and-drop writes to the local DB and calls the Azure DevOps API.
+  A drag-and-drop move, to a column or the Done zone, goes to the card's own
+  tracker first and reaches the local cache only once the tracker accepted
+  it (src/work_items.py, spec next-ui-build-7 D5): a refused one stays where
+  it was, with the tracker's message.
   Card click opens the full update form in a dialog.
   The + button opens the full add form in a dialog.
 
@@ -11,21 +14,31 @@ items, its columns the state categories To do / In progress; a drop gives a
 card the first state of that category in its own project's process. Its chips
 are levels (D37): Epics, Features… by name across processes, "Working items"
 (each project's working level) and "Tasks"; each card names its type.
+
+What the board shows — the tabs, a tab's types, columns and cards, the Done
+zone, a card's children and parent, the search and the combined board — comes
+from src/board_data.py (spec next-ui-build-7 D2), as the new app's does: this
+page only draws it.
 """
 
 import asyncio
-import math
-import pandas as pd
 from nicegui import app, context, ui
-from ..core.app import AppCore, get_tracker_engine
+from .. import board_data, work_items
+from ..core.app import API_PAUSE, AppCore, get_tracker_engine, tracker_paused
+from ..services.services import CONNECTING, TrackerSyncService
 from ..user_paths import pref_key
 from .. import helpers
-from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
+from ..ui.elements import segmented_chips, toolbar, toolbar_group
 from ..ui.work_item_forms import open_add_work_item_dialog, open_work_item_dialog
-from ..trackers.base import DEFAULT_TYPE_HIERARCHY, board_key
-from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, REMOVED, WORKING_LEVEL, categories,
-                                category_of, combined_column, is_closed, is_open)
+from ..trackers.base import DEFAULT_TYPE_HIERARCHY
+from ..trackers.process import (COMBINED_COLUMNS, COMPLETED, WORKING_LEVEL, category_of,
+                                combined_column)
 from .hierarchy import create_hierarchy_view
+
+# The user's last start of their trackers did not connect (spec next-ui-build-7
+# D17's Q31): the new app's Board and Settings › Trackers say the same.
+COULD_NOT_CONNECT = ("Could not connect to your trackers. "
+                     "Check their tokens under Settings › Trackers.")
 
 
 _BOARD_CSS = """<style>
@@ -37,6 +50,22 @@ _BOARD_CSS = """<style>
 .wt-board-col-hover { outline: 2px dashed rgba(100, 160, 255, 0.65) !important; outline-offset: -3px; }
 .board-col { transition: outline 0.1s ease; }
 </style>"""
+
+
+def _sentence(text: str) -> str:
+    """`text` ending as a sentence does: a full stop added unless it ends in
+    one (or in ! or ?), also inside a closing quote."""
+    text = text.strip()
+    return text if text.rstrip("”\"'")[-1:] in (".", "!", "?") else f"{text}."
+
+
+def _moved(result) -> bool:
+    """work_items.move's `result` is a move the tracker accepted (its
+    `moved`), whose message says "#<id>: <from> → <to>": also when
+    WorkTimer's copy was not written (no fields, the message then saying the
+    copy follows at the next sync) — not one to where the item is already
+    ("#<id> is in <column> already"), which changes nothing."""
+    return result.moved
 
 
 async def board_page():
@@ -51,10 +80,6 @@ async def board_page():
         ui.add_head_html(_BOARD_CSS)
 
     # Shared board inline styles from centralized style config
-    DIALOG_CARD_STYLE = helpers.UI_STYLES.get_inline_style("board", "dialog_card") or (
-        "margin: 2rem auto; width: calc(100% - 4rem); max-width: 980px;"
-        "max-height: calc(100vh - 4rem); overflow-y: auto;"
-    )
     COLUMNS_ROW_STYLE = helpers.UI_STYLES.get_inline_style("board", "columns_row") or (
         "padding: 0.5rem; width: 100%;"
     )
@@ -68,26 +93,13 @@ async def board_page():
 
     # ── board settings from config ───────────────────────────────────────────────────
     _bsettings = core.ui_config.get("board_settings", {})
-    TERMINAL_STATES = set(_bsettings.get("terminal_states", ["Closed", "Removed"]))
     _pc_raw = _bsettings.get("priority_colors", {})
     PRIORITY_COLORS = {int(k): v for k, v in _pc_raw.items()} if _pc_raw else {1: "red-5", 2: "orange-4", 3: "blue-4", 4: "grey-4"}
     _pl_raw = _bsettings.get("priority_labels", {})
     PRIORITY_LABELS = {int(k): v for k, v in _pl_raw.items()} if _pl_raw else {1: "Critical", 2: "High", 3: "Medium", 4: "Low"}
-    DONE_COLUMN_LIMIT = int(_bsettings.get("done_column_limit", 10))
-    DONE_TOKENS = {"done", "closed", "resolved", "completed"}
+    DONE_COLUMN_LIMIT = int(_bsettings.get("done_column_limit", board_data.DONE_COLUMN_LIMIT))
     # The combined board's drop targets: its columns, and the Done zone.
-    COMBINED_TARGETS = {**COMBINED_COLUMNS, "Done": COMPLETED}
-
-    def _work_item_types(cust: str | None = None, project: str | None = None) -> tuple:
-        """This board's work-item types, leaf-first (chips/tab order), the task
-        level first — from the customer's tracker project rather than
-        hard-coded levels."""
-        if DO is None:
-            return tuple(reversed(DEFAULT_TYPE_HIERARCHY))
-        process = DO.process(cust, project)
-        if process is None:
-            return tuple(reversed(DO.type_hierarchy(cust)))
-        return tuple(t for level in reversed(process.levels) for t in level.types)
+    COMBINED_TARGETS = {**COMBINED_COLUMNS, board_data.DONE_COLUMN: COMPLETED}
 
     # ── per-client mutable state (captured by all inner closures) ──────────────
     drag_state: dict = {"card": None}
@@ -97,7 +109,7 @@ async def board_page():
         "board": None,
         "customer": None,
         "project": None,
-        "type": _work_item_types()[0],
+        "type": board_data.tab_types(DO)[0],
         "search": "",
         "include_done": bool(app.storage.user.get(pref_key(core.user_key, "board_include_done"), False)),
         "combined": bool(app.storage.user.get(pref_key(core.user_key, "board_combined"), False)),
@@ -105,36 +117,40 @@ async def board_page():
         "level": app.storage.user.get(pref_key(core.user_key, "board_combined_level"),
                                       WORKING_LEVEL),
     }
-    known_cols: dict = {}  # (board, type) -> ordered list; never shrinks
     open_kids: set = set()  # (customer, id) of cards whose children are listed
     ui_state: dict = {"loading": False}
 
-    boards = DO.boards() if DO is not None else []
-    board_names = [key for key, _, _ in boards]
-    board_scope = {key: (customer, project) for key, customer, project in boards}
-    customer_names = list(dict.fromkeys(customer for _, customer, _ in boards))
+    # The tabs (board_data.boards), with each customer's colour and id from
+    # its row — read only when there is a tab.
+    customer_rows: list = []
+    if DO is not None and DO.boards():
+        _cdf = await core.query_engine.function_db("get_current_customers")
+        customer_rows = _cdf.to_dict("records") if not _cdf.empty else []
+    tabs = {tab.key: tab for tab in board_data.boards(DO, customer_rows)}
+    board_names = list(tabs)
     if board_names:
         _saved_board = app.storage.user.get(pref_key(core.user_key, "devops_customer"))
         filter_state["board"] = (
             _saved_board if _saved_board in board_names else board_names[0]
         )
-        filter_state["customer"], filter_state["project"] = board_scope[filter_state["board"]]
+        _tab = tabs[filter_state["board"]]
+        filter_state["customer"], filter_state["project"] = _tab.customer, _tab.project
         # Preferred level for THIS customer's tracker project (Jira's leaf is
         # Sub-task but its working level is Story; Basic's is Issue).
-        if DO is not None:
-            filter_state["type"] = DO.preferred_type(
-                filter_state["customer"], filter_state["project"])
+        filter_state["type"] = _tab.preferred_type
 
-    # Per-customer indicator colours (shown as a dot on the customer tabs).
-    cust_colors: dict = {}
-    if customer_names:
-        _cdf = await core.query_engine.function_db("get_current_customers")
-        if not _cdf.empty:
-            cust_colors = {
-                r["customer_name"]: r["color"]
-                for _, r in _cdf.iterrows()
-                if r["color"]
-            }
+    # Per-customer indicator colours (a dot on the tabs and combined cards).
+    cust_colors: dict = {tab.customer: tab.color for tab in tabs.values() if tab.color}
+
+    # Without a tab: whether a customer of the user's has a tracker that is
+    # still connecting (TrackerSyncService.state, as Settings' sync card and
+    # the API's sync state read it) — read once, when the page is built.
+    trackers: dict = {"state": None}
+    if not board_names:
+        try:
+            trackers["state"] = await TrackerSyncService(core).state()
+        except Exception as e:
+            core.logger.warning(f"Could not read your trackers: {e}")
 
     # Board and Hierarchy are two lenses on the same work-item data, toggled in
     # the toolbar. The hierarchy is embedded here (its own page was retired); it
@@ -148,33 +164,13 @@ async def board_page():
     def _combined_levels() -> tuple:
         """The combined board's chips: every board's levels, root → leaf
         (TrackerEngine.combined_levels)."""
-        return DO.combined_levels() if DO is not None else (WORKING_LEVEL,)
+        return board_data.combined_levels(DO)
 
     def _level() -> str:
         """The combined board's chosen level — "Working items" where the
         remembered one is no board's any more."""
         level = filter_state["level"]
         return level if level in _combined_levels() else WORKING_LEVEL
-
-    def _row_scope(row: dict) -> tuple[str, str | None]:
-        """A card's (customer, tracker project) — None for an item cached
-        without one."""
-        project = row.get("project")
-        return (str(row.get("customer_name") or ""),
-                project if isinstance(project, str) and project else None)
-
-    def _board_label(row: dict) -> str:
-        """A card's board on the combined board: its customer — and its
-        project, where the customer has several (as the tabs name them)."""
-        customer, project = _row_scope(row)
-        projects = DO.projects(customer) if DO is not None else []
-        if len(projects) > 1:
-            return board_key(customer, project or projects[0])
-        return customer
-
-    def _columns_cache():
-        """This user's engine's board-column cache (empty until trackers are up)."""
-        return core.tracker_engine.columns_cache if core.tracker_engine is not None else {}
 
     def _engine():
         """The user's tracker engine as it is now — it may have connected
@@ -187,247 +183,57 @@ async def board_page():
         eng = _engine()
         return bool(eng is not None and getattr(eng, "syncing", False) and eng.df is None)
 
-    # Seed known_cols from the ADO column cache (pre-loaded at startup).
-    # Without this, the first render derives order from df insertion order which is arbitrary.
-    for _bn, (_cn, _pn) in board_scope.items():
-        for _wt in _work_item_types(_cn, _pn):
-            _c = _columns_cache().get(_bn, {}).get(_wt)
-            if _c:
-                known_cols[(_bn, _wt)] = list(_c)
+    def _connecting() -> bool:
+        """The user's trackers are still connecting: a customer of theirs
+        has one, and no engine of theirs is ready yet (none started, or one
+        still connecting). The board says so rather than that there is no
+        tracker data; once the engine is ready "devops_refreshed" redraws it."""
+        return trackers["state"] == CONNECTING and get_tracker_engine(core.user_key) is None
 
-    # ── data helpers ───────────────────────────────────────────────────────────
-    def _in_board(board: str | None):
-        """Rows of a Board tab: its customer's — and its project's, where the
-        customer has several."""
-        customer, project = board_scope.get(board, (None, None))
-        return DO.project_mask(DO.df, customer, project)
+    def _could_not_connect() -> bool:
+        """No engine of the user's is ready, a customer of theirs has a
+        tracker, and their last start did not connect (spec D17's Q31, Q35):
+        within the pause after it (tracker_paused, the API's API_PAUSE:
+        NOT_CONNECTED, a timeout or an error, or NO_CUSTOMERS, every tracker
+        refused, as an expired token is), or this tab's own last start ended
+        NO_CUSTOMERS, after which it does not retry by itself. The board
+        says so rather than "Connecting…", which no start is making then."""
+        return _connecting() and (tracker_paused(core.user_key, API_PAUSE) > 0
+                                  or core.tracker_start_found_no_customers)
 
-    def _state_columns(board: str | None, item_type: str) -> list[str] | None:
-        """The task level's columns: its states, Removed left out — Azure has
-        no board for tasks, so moving a card changes its state. None for a
-        type with a board."""
-        customer, project = board_scope.get(board, (None, None))
-        if DO is None or item_type not in DO.task_types(customer, project):
-            return None
-        process = DO.process(customer, project)
-        return [s for s in DO.state_options(customer, project, item_type)
-                if process.category(item_type, s) != REMOVED]
+    # ── data (src/board_data.py) ───────────────────────────────────────────────
+    def _by_state(wtype: str) -> bool:
+        """A move on the tab's `wtype` changes the state: the task level, whose
+        columns are its states."""
+        return wtype in board_data.moves_state(DO, filter_state["customer"],
+                                               filter_state["project"])
 
-    def _column_field(board: str | None, item_type: str) -> str:
-        """The card field that names its column: the state on the task level."""
-        return "state" if _state_columns(board, item_type) is not None else "board_column"
-
-    def _column_order(board: str, item_type: str) -> list[str]:
-        """Return ordered column list; once a column is known it stays visible."""
-        states = _state_columns(board, item_type)
-        if states is not None:
-            return _sort_done_columns_last(_dedupe_columns(states))
-        key = (board, item_type)
-        cached = _columns_cache().get(board, {}).get(item_type)
-        if cached:
-            result = list(cached)
-            for c in known_cols.get(key, []):
-                if c not in result:
-                    result.append(c)
-            result = _sort_done_columns_last(_dedupe_columns(result))
-            known_cols[key] = result
-            return result
-        # Fallback: merge previously-seen columns with current df values (never shrinks)
-        result = list(known_cols.get(key, []))
-        if DO is not None and DO.df is not None:
-            mask = DO.df["type"] == item_type
-            if board:
-                mask &= _in_board(board)
-            for c in DO.df[mask]["board_column"].dropna().unique().tolist():
-                if c and c not in result:
-                    result.append(c)
-        result = _sort_done_columns_last(_dedupe_columns(result))
-        known_cols[key] = result
-        return result
-
-    def _col_norm(value: str) -> str:
-        return str(value or "").strip().lower()
-
-    def _dedupe_columns(cols: list[str]) -> list[str]:
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for c in cols:
-            cs = str(c or "").strip()
-            if not cs:
-                continue
-            key = _col_norm(cs)
-            if key in seen:
-                continue
-            seen.add(key)
-            deduped.append(cs)
-        return deduped
-
-    def _sort_done_columns_last(cols: list[str]) -> list[str]:
-        normal = [c for c in cols if _col_norm(c) not in DONE_TOKENS]
-        done = [c for c in cols if _col_norm(c) in DONE_TOKENS]
-        return normal + done
-
-    def _canonical_column_name(raw_name: str, ordered_cols: list[str]) -> str:
-        raw_norm = _col_norm(raw_name)
-        if not raw_norm:
-            return "— Unassigned —"
-        for col in ordered_cols:
-            if _col_norm(col) == raw_norm:
-                return col
-        return str(raw_name).strip()
-
-    def _board_data() -> dict[str, list[dict]]:
-        """Return {col_name: [row_dict, ...]} ordered by ADO column order.
-
-        Done-token columns (Done/Closed/Resolved/Completed) are excluded entirely —
-        they have no space-consuming column of their own. Instead they're surfaced
-        through the persistent Done drop-zone (see render_done_zone / _done_items).
-        Combined: every board's items, in To do / In progress (_combined_data).
-        """
-        if DO is None or DO.df is None:
-            return {}
-        board = filter_state["board"]
-        wtype = filter_state["type"]
-
+    def _items(search: bool = True):
+        """The board as it stands (board_data): the combined board's on its
+        level, else the tab's for its type — None without a tab. Without
+        `search`, the Done zone's needs: unsearched."""
+        q = (filter_state.get("search") or "") if search else ""
+        done = bool(filter_state.get("include_done"))
         if filter_state["combined"]:
-            base_mask = DO.item_levels(DO.df) == _level()
-        else:
-            base_mask = DO.df["type"] == wtype
-            if board:
-                base_mask &= _in_board(board)
-
-        # Free-text search across each card's visible fields (title, assignee,
-        # state, board column, and #id) — case-insensitive substring match.
-        # Descriptions are cached as plain text during sync, so they match too.
-        query = (filter_state.get("search") or "").strip().lower()
-        if query:
-            cols = [
-                c for c in ("title", "assigned_to", "state", "board_column",
-                            "description")
-                if c in DO.df.columns
-            ]
-            haystack = DO.df[cols].fillna("").astype(str).agg(" ".join, axis=1)
-            if "id" in DO.df.columns:
-                haystack = haystack + " #" + DO.df["id"].astype(str)
-            # Fold in each card's ancestor chain (parent → … → epic) as id + title,
-            # so searching a parent's key/name surfaces its children.
-            if {"id", "parent_id"}.issubset(DO.df.columns):
-                id_to_title = {
-                    int(i): str(t)
-                    for i, t in zip(DO.df["id"], DO.df["title"].fillna(""))
-                }
-                id_to_parent = {
-                    int(i): p for i, p in zip(DO.df["id"], DO.df["parent_id"])
-                }
-
-                def _ancestor_text(pid):
-                    parts, seen = [], set()
-                    while pid is not None and not (
-                        isinstance(pid, float) and math.isnan(pid)
-                    ):
-                        try:
-                            ip = int(pid)
-                        except (TypeError, ValueError):
-                            break
-                        if ip in seen:  # guard against any cycle
-                            break
-                        seen.add(ip)
-                        parts.append(f"#{ip} {id_to_title.get(ip, '')}")
-                        pid = id_to_parent.get(ip)
-                    return " ".join(parts)
-
-                haystack = haystack + " " + DO.df["parent_id"].map(_ancestor_text)
-            base_mask &= haystack.str.lower().str.contains(query, regex=False, na=False)
-
-        if filter_state["combined"]:
-            return _combined_data(base_mask, bool(filter_state.get("include_done")) and bool(query))
-
-        ordered_cols_all = _column_order(board, wtype)
-        done_cols = {c for c in ordered_cols_all if _col_norm(c) in DONE_TOKENS}
-
-        # "Include done" surfaces Done/closed items too, but only alongside an
-        # active search — so it never floods the board with every closed item.
-        show_done = bool(filter_state.get("include_done")) and bool(query)
-        if show_done:
-            ordered_cols = list(ordered_cols_all)   # keep the Done column(s) visible
-            row_mask = base_mask                     # include terminal-state items
-            skip_cols: set = set()
-        else:
-            ordered_cols = [c for c in ordered_cols_all if c not in done_cols]
-            closed = [is_closed(c) for c in categories(DO.df)]
-            row_mask = base_mask & ~DO.df["state"].isin(TERMINAL_STATES) & ~pd.Series(
-                closed, index=DO.df.index, dtype=bool)
-            skip_cols = done_cols
-
-        field = _column_field(board, wtype)
-        data: dict[str, list[dict]] = {c: [] for c in ordered_cols}
-        for _, row in DO.df[row_mask].iterrows():
-            raw_col = str(row.get(field) or "")
-            col = _canonical_column_name(raw_col, ordered_cols_all)
-            if col in skip_cols:
-                continue  # surfaced via the Done drop-zone instead
-            data.setdefault(col, []).append(row.to_dict())
-
-        return data
-
-    def _combined_data(mask, show_done: bool) -> dict[str, list[dict]]:
-        """The combined board: the rows of `mask` that are open, in To do / In
-        progress by their state category (TrackerEngine.combined_columns) —
-        finished ones in a Done column only with "Incl. done" and a search,
-        as on a tab's board."""
-        columns = DO.combined_columns(DO.df)
-        if show_done:
-            finished = pd.Series([c == COMPLETED for c in categories(DO.df)],
-                                 index=DO.df.index, dtype=bool)
-            columns = columns.mask(finished, "Done")
-        else:
-            mask = mask & ~DO.df["state"].isin(TERMINAL_STATES)
-        mask = mask & columns.notna()
-        data: dict[str, list[dict]] = {c: [] for c in COMBINED_COLUMNS}
-        if show_done:
-            data["Done"] = []
-        for (_, row), col in zip(DO.df[mask].iterrows(), columns[mask]):
-            data.setdefault(col, []).append(row.to_dict())
-        return data
-
-    def _recent_done(done_df) -> tuple[list[dict], int]:
-        """(the DONE_COLUMN_LIMIT most recently changed of `done_df`, how many)."""
-        total = len(done_df)
-        if "changed_date" in done_df.columns:
-            done_df = done_df.sort_values("changed_date", ascending=False)
-        return [row.to_dict() for _, row in done_df.head(DONE_COLUMN_LIMIT).iterrows()], total
-
-    def _combined_done_items(level: str) -> tuple[list[dict], int]:
-        """The combined Done zone's items: every board's finished items on the
-        level (state category Completed)."""
-        if DO is None or DO.df is None:
-            return [], 0
-        finished = pd.Series([c == COMPLETED for c in categories(DO.df)],
-                             index=DO.df.index, dtype=bool)
-        return _recent_done(DO.df[(DO.item_levels(DO.df) == level) & finished])
-
-    def _done_target_column(board: str, wtype: str) -> str | None:
-        """The canonical Done-token column name to drop items onto, if any."""
-        if not board:
+            return board_data.combined_items(DO, _level(), q, done, customer_rows,
+                                             DONE_COLUMN_LIMIT)
+        try:
+            return board_data.tab_items(DO, filter_state["board"], filter_state["type"], q,
+                                        done, customer_rows, DONE_COLUMN_LIMIT)
+        except LookupError:  # no tab (yet), or it went with a reload
             return None
-        for col in _column_order(board, wtype):
-            if _col_norm(col) in DONE_TOKENS:
-                return col
-        return None
 
-    def _done_items(board: str, wtype: str) -> tuple[list[dict], int]:
-        """Return (most-recent DONE_COLUMN_LIMIT done items, total done count).
+    def _row_of(customer: str, item_id: int, **fields) -> dict:
+        """An item's cached row, matched by customer + id — what the move and
+        the update dialog read; `fields` (the card's) where the cache no
+        longer holds it."""
+        row = board_data.cached_row(DO, customer, item_id)
+        return row if row is not None else {"customer_name": customer, "id": item_id, **fields}
 
-        Includes terminal-state items (e.g. Closed), which are otherwise hidden
-        from the regular board columns — this is the only place they're shown.
-        """
-        if DO is None or DO.df is None or not board:
-            return [], 0
-        base_mask = (DO.df["type"] == wtype) & _in_board(board)
-        done_mask = base_mask & DO.df[_column_field(board, wtype)].apply(
-            lambda v: _col_norm(v) in DONE_TOKENS
-        )
-        return _recent_done(DO.df[done_mask])
+    def _card_row(item) -> dict:
+        return _row_of(item.customer, item.id, type=item.type, title=item.title,
+                       state=item.state, board_column=item.column or "",
+                       priority=item.priority, project=item.project)
 
     async def _reload_board_data(show_notify: bool = False, notify_msg: str = ""):
         if DO is None:
@@ -435,70 +241,46 @@ async def board_page():
         ui_state["loading"] = True
         render_board.refresh()
         await DO.load_df()
-        parent_label_cache.clear()
         ui_state["loading"] = False
         render_board.refresh()
         render_done_zone.refresh()
         if show_notify and notify_msg:
             ui.notify(notify_msg, type="positive", position="bottom-right")
 
-    # ── move logic (shared by drag-drop and click-to-edit) ────────────────────
-    async def _do_move(item_id: int, title: str, customer: str, source_col: str, target_col: str,
-                       by_state: bool = False, category: str | None = None):
-        """Persist a column change — a state change on the task level and on
-        the combined board (`category`: the new state's): local DB write →
-        ADO API call → df reload."""
-        if DO is None:
-            return
-
-        local = ({"state": target_col} if by_state
-                 else {"board_column": target_col, "board_column_done": 0})
-        await DO.query_engine.function_db(
-            "update_devops_item_fields",
-            work_item_id=item_id,
-            fields=local,
-            customer_name=customer,
-        )
-
-        if DO.manager:
-            try:
-                if by_state:
-                    ok, api_msg = await asyncio.to_thread(
-                        DO.manager.update_work_item_fields, customer, item_id,
-                        {"System.State": target_col})
-                else:
-                    ok, api_msg = await asyncio.to_thread(
-                        DO.manager.set_board_column, customer, item_id, target_col
-                    )
-            except Exception as exc:
-                ok, api_msg = False, str(exc)
-
-            if ok:
-                core.logger.info(
-                    f"[BOARD] #{item_id} '{title}' ({customer}): '{source_col}' → '{target_col}'"
-                )
-            else:
-                core.logger.warning(f"[BOARD] ADO sync failed for #{item_id}: {api_msg}")
-                ui.notify(
-                    f"ADO sync failed: {api_msg}",
-                    type="warning",
-                    position="bottom-right",
-                    timeout=6000,
-                )
-
-        # Optimistic in-memory update, then reload from DB.
-        # Scoped by customer — work item IDs are only unique per organization.
-        if DO.df is not None:
-            row_mask = (DO.df["id"] == item_id) & (DO.df["customer_name"] == customer)
-            for field, value in local.items():
-                DO.df.loc[row_mask, field] = value
-            if category is not None and "state_category" in DO.df.columns:
-                DO.df.loc[row_mask, "state_category"] = category
-        await _reload_board_data(show_notify=False)
+    # ── moves (src/work_items.py: the tracker first) ───────────────────────────
+    async def _move(card_data: dict, source_col: str, column: str | None = None,
+                    category: str | None = None):
+        """Move a dragged card — to a board column (its state on the task
+        level), or on the combined board to `category`'s first state —
+        through work_items.move: its own tracker first, the local cache only
+        once the tracker accepted (move logs either way). A refused move
+        changes nothing, so the redrawn board shows the card back where it
+        was, and the warning names the tracker and its message. An accepted
+        one always says so ("#id: from → to"): also when WorkTimer's copy
+        was not written, where the redrawn card stays put until the next
+        sync and the notice says so, so it is not taken for a failure. One
+        to where the card is already says nothing."""
+        item_id = int(card_data.get("id", 0))
+        customer = str(card_data.get("customer_name") or "")
+        result = await work_items.move(DO, customer, item_id, column=column, category=category)
+        if not result.ok:
+            ui.notify(
+                f"Couldn't move #{item_id}. {_sentence(result.message)} "
+                f"It stays in {source_col or board_data.UNASSIGNED_COLUMN}.",
+                type="warning",
+                position="bottom-right",
+                timeout=6000,
+            )
+        elif _moved(result):
+            ui.notify(result.message, type="info", position="bottom-right",
+                      timeout=3000 if result.fields else 6000)
+        render_board.refresh()
+        render_done_zone.refresh()
 
     # ── drag handlers ──────────────────────────────────────────────────────────
-    def _handle_dragstart(row: dict):
-        drag_state["card"] = row
+    def _handle_dragstart(item):
+        # The card's cached row, as the move reads it.
+        drag_state["card"] = _card_row(item)
 
     def _handle_dragend():
         drag_state["card"] = None
@@ -511,57 +293,27 @@ async def board_page():
         card_data = drag_state.get("card")
         if not card_data:
             return
-        by_state = _column_field(filter_state["board"], str(card_data.get("type"))) == "state"
+        by_state = _by_state(str(card_data.get("type")))
         source_col = str(card_data.get("state" if by_state else "board_column") or "")
         drag_state["card"] = None
 
         if source_col == target_col:
             return
-
-        item_id = int(card_data.get("id", 0))
-        title = str(card_data.get("title") or "")
-        customer = str(card_data.get("customer_name") or "")
-
-        ui.notify(
-            f"#{item_id}: {source_col} → {target_col}",
-            type="info",
-            position="bottom-right",
-            timeout=3000,
-        )
-        await _do_move(item_id, title, customer, source_col, target_col, by_state)
-        render_board.refresh()
+        await _move(card_data, source_col, column=target_col)
 
     async def _handle_combined_drop(target_col: str):
         """A drop on the combined board: the first state of the column's
         category for the card's type in its own project's process
-        (TrackerEngine.first_state), moved as any state drop."""
+        (work_items.move, through TrackerEngine.first_state)."""
         card_data = drag_state.get("card")
         drag_state["card"] = None
         category = COMBINED_TARGETS.get(target_col)
-        if not card_data or DO is None or category is None:
+        if not card_data or category is None:
             return
         source_col = str(card_data.get("state") or "")
         if combined_column(source_col, category_of(source_col, card_data.get("state_category"))) == target_col:
             return
-        item_id = int(card_data.get("id", 0))
-        customer, project = _row_scope(card_data)
-        wtype = str(card_data.get("type") or "")
-        target_state = await asyncio.to_thread(DO.first_state, customer, project, wtype, category)
-        if not target_state:
-            ui.notify(f"#{item_id}: its process has no {target_col} state for a {wtype}",
-                      type="warning", position="bottom-right")
-            return
-        if target_state == source_col:
-            return
-        ui.notify(
-            f"#{item_id}: {source_col} → {target_state}",
-            type="info",
-            position="bottom-right",
-            timeout=3000,
-        )
-        await _do_move(item_id, str(card_data.get("title") or ""), customer, source_col,
-                       target_state, by_state=True, category=category)
-        render_board.refresh()
+        await _move(card_data, source_col, category=category)
 
     # ── click-to-edit dialog (full update form) ──────────────────────────────────
     async def _on_card_click(row: dict):
@@ -601,61 +353,29 @@ async def board_page():
         )
 
     # ── children under a card ─────────────────────────────────────────────────
-    def _open_children() -> dict[tuple, list[dict]]:
-        """{(customer, parent id): its open children} among the tab's
-        customer's items (every customer's, combined) — not started or in
-        progress, never Resolved (the stop dialog's rule)."""
-        if DO is None or DO.df is None or DO.df.empty or "parent_id" not in DO.df.columns:
-            return {}
-        sub = (DO.df if filter_state["combined"]
-               else DO.df[DO.df["customer_name"] == filter_state["customer"]])
-        sub = sub[[is_open(st, c) for st, c in zip(sub["state"], categories(sub))]]
-        kids: dict[tuple, list[dict]] = {}
-        for _, r in sub.sort_values("id").iterrows():
-            pid = r.get("parent_id")
-            if pid is not None and not (isinstance(pid, float) and math.isnan(pid)):
-                kids.setdefault((str(r.get("customer_name") or ""), int(pid)), []).append(
-                    r.to_dict())
-        return kids
-
-    def _child_level(wtype: str, scope: tuple | None = None) -> tuple[str, str] | None:
-        """The level below `wtype` in the tab's project — `scope`'s (customer,
-        project) where given: (its name, its default type) — None on the
-        lowest level."""
-        if DO is None:
-            return None
-        customer, project = scope or (filter_state["customer"], filter_state["project"])
-        process = DO.process(customer, project)
-        if process is not None:
-            levels = [(lv.name, lv.types) for lv in process.levels]
-        else:
-            levels = [(t[:-1] + "ies" if t.endswith("y") else t + "s", lv)
-                      for lv in DO.levels(customer, project) for t in lv[:1]]
-        idx = next((i for i, (_, types) in enumerate(levels) if wtype in types), None)
-        if idx is None or idx + 1 >= len(levels):
-            return None
-        name, types = levels[idx + 1]
-        return name, types[0]
-
     def _toggle_kids(key) -> None:
         open_kids.symmetric_difference_update({key})
         render_board.refresh()
 
-    async def _add_child(row: dict, child_type: str) -> None:
+    async def _add_child(item, child_type: str) -> None:
         """＋ on a card: a new child under it — its list opens, so the child
         shows once it's made."""
-        open_kids.add((str(row.get("customer_name") or ""), int(row.get("id", 0))))
+        open_kids.add((item.customer, item.id))
+        row = _card_row(item)
         await _open_add_dialog(
             preset_type=child_type,
             preset_parent=str(row.get("display_name")
-                              or f"{row.get('type')}: {int(row.get('id', 0))} - {row.get('title')}"),
-            scope=_row_scope(row) if filter_state["combined"] else None,
+                              or f"{item.type}: {item.id} - {item.title}"),
+            scope=(item.customer, item.project) if filter_state["combined"] else None,
         )
 
-    def _render_children(key, kids: list[dict], level: tuple[str, str]):
-        """The count line ("▸ 3 Tasks") and, opened, one row per child."""
+    def _render_children(item):
+        """The count line ("▸ 3 Tasks") and, opened, one row per open child
+        (board_data's Card.children)."""
+        key = (item.customer, item.id)
+        kids = item.children
         is_open_now = key in open_kids
-        name, single = level
+        name, single = item.child_level.name, item.child_level.type
         with ui.row().classes("items-center gap-1 w-full cursor-pointer no-wrap").style(
             "margin-top:4px;"
         ).on("click.stop", lambda e, k=key: _toggle_kids(k)):
@@ -667,46 +387,37 @@ async def board_page():
             return
         with ui.column().classes("w-full").style("gap: 2px; padding-left: 0.6rem;"):
             for kid in kids:
-                async def _open_kid(e, r=kid):
-                    await _on_card_click(r)
+                async def _open_kid(e, k=kid):
+                    await _on_card_click(_row_of(item.customer, k.id, type=k.type,
+                                                 title=k.title, state=k.state))
 
                 with ui.row().classes("items-center gap-1 w-full no-wrap cursor-pointer").style(
                     "padding: 1px 2px; border-radius: 4px;"
                 ).on("click.stop", _open_kid):
-                    ui.label(f"#{int(kid['id'])}").classes(f"text-xs text-{muted} shrink-0")
-                    ui.label(str(kid.get("title") or "")).classes("text-xs flex-1").style(
+                    ui.label(f"#{kid.id}").classes(f"text-xs text-{muted} shrink-0")
+                    ui.label(kid.title).classes("text-xs flex-1").style(
                         "overflow:hidden; text-overflow:ellipsis; white-space:nowrap;")
-                    ui.badge(str(kid.get("state") or "")).props("color=grey-8 rounded").classes(
+                    ui.badge(kid.state).props("color=grey-8 rounded").classes(
                         "text-xs shrink-0")
 
     # ── card renderer ──────────────────────────────────────────────────────────
-    def _render_card(row: dict, kids: dict | None = None):
-        """One card; `kids` (the open children by customer and parent) adds
-        its list and its ＋ — left out where cards are only shown (the Done
-        popup)."""
-        item_id = int(row.get("id", 0))
-        title = str(row.get("title") or "Untitled")
-        priority = row.get("priority")
-        assigned = str(row.get("assigned_to") or "")
-        board_column_done = bool(row.get("board_column_done", 0))
-        parent_id = row.get("parent_id")
+    def _render_card(item, with_children: bool = False):
+        """One card (a board_data Card); `with_children` adds its open
+        children's list and its ＋ — left out where cards are only shown (the
+        Done popup)."""
+        item_id = item.id
+        title = item.title or "Untitled"
+        priority = item.priority  # None without one: no dot
+        assigned = item.assignee or ""
         p_color = PRIORITY_COLORS.get(priority, "grey-4")
         p_label = PRIORITY_LABELS.get(priority, "")
-
-        # Resolve parent display name from the df (cached to avoid repeated scans)
-        parent_label: str = ""
-        try:
-            # parent_id can arrive as pandas NaN (float), which cannot be converted to int.
-            if parent_id is not None and not (
-                isinstance(parent_id, float) and math.isnan(parent_id)
-            ):
-                parent_label = _parent_label(int(parent_id))
-        except (TypeError, ValueError):
-            parent_label = ""
+        # Its parent, matched by customer + id (board_data).
+        parent = item.parent
+        parent_label = (f"{parent.type}: {parent.id} – {parent.title[:30]}"
+                        if parent is not None else "")
 
         # Tint each card's left edge with the customer's indicator colour.
-        customer = str(row.get("customer_name") or "")
-        _ccolor = cust_colors.get(customer)
+        _ccolor = cust_colors.get(item.customer)
         _card_style = "padding: 0.5rem 0.65rem;"
         if _ccolor:
             _card_style += f" border-left: 3px solid {_ccolor};"
@@ -715,15 +426,15 @@ async def board_page():
             .classes("board-card w-full rounded-md")
             .style(_card_style)
             .props("flat draggable=true")
-        ) as card:
-            card.on("dragstart", lambda e, r=row: _handle_dragstart(r))
-            card.on("dragend", lambda e: _handle_dragend())
+        ) as card_el:
+            card_el.on("dragstart", lambda e, c=item: _handle_dragstart(c))
+            card_el.on("dragend", lambda e: _handle_dragend())
 
-            def _make_card_click(r):
+            def _make_card_click(c):
                 async def handler(e):
-                    await _on_card_click(r)
+                    await _on_card_click(_card_row(c))
                 return handler
-            card.on("click", _make_card_click(row))
+            card_el.on("click", _make_card_click(item))
 
             if filter_state["combined"]:
                 # Its customer's colour and name — cards of every board meet here.
@@ -733,11 +444,10 @@ async def board_page():
                             f"width:9px; height:9px; border-radius:50%;"
                             f" flex:0 0 auto; background:{_ccolor};"
                         )
-                    ui.label(_board_label(row)).classes("text-xs font-semibold truncate")
+                    ui.label(item.board).classes("text-xs font-semibold truncate")
                     ui.space()
                     # Its type — a level's chip holds several (User Story, Issue…).
-                    ui.label(str(row.get("type") or "")).classes(
-                        f"text-xs text-{muted} shrink-0")
+                    ui.label(item.type).classes(f"text-xs text-{muted} shrink-0")
 
             with ui.row().classes("items-center gap-1 w-full no-wrap"):
                 if priority:
@@ -747,17 +457,15 @@ async def board_page():
                 ui.label(f"#{item_id}").classes(f"text-xs text-{muted} shrink-0")
                 ui.space()
                 # Show a "Done" chip only when the item is in the done sub-state
-                if board_column_done:
+                if item.done_half:
                     ui.badge("✓ Done").props("color=positive rounded").classes("text-xs shrink-0")
-                level = (_child_level(str(row.get("type")),
-                                      _row_scope(row) if filter_state["combined"] else None)
-                         if kids is not None else None)
+                level = item.child_level if with_children else None
                 if level is not None:
-                    async def _on_add_child(e, r=row, t=level[1]):
-                        await _add_child(r, t)
+                    async def _on_add_child(e, c=item, t=level.type):
+                        await _add_child(c, t)
 
                     ui.button(icon="add").props("flat dense round size=xs color=grey-5").classes(
-                        "shrink-0").on("click.stop", _on_add_child).tooltip(f"Add a {level[1]} under #{item_id}")
+                        "shrink-0").on("click.stop", _on_add_child).tooltip(f"Add a {level.type} under #{item_id}")
 
             ui.label(title).classes("text-sm").style(
                 "word-break:break-word; white-space:normal; line-height:1.3; margin-top:2px;"
@@ -770,28 +478,8 @@ async def board_page():
                     )
             if assigned:
                 ui.label(f"👤 {assigned}").classes(f"text-xs text-{muted}").style("margin-top:3px;")
-            if level is not None and kids.get((customer, item_id)):
-                _render_children((customer, item_id), kids[(customer, item_id)], level)
-
-    parent_label_cache: dict[int, str] = {}
-
-    def _parent_label(parent_id: int) -> str:
-        if parent_id in parent_label_cache:
-            return parent_label_cache[parent_id]
-        if DO is None or DO.df is None:
-            return ""
-        try:
-            p_match = DO.df[DO.df["id"] == int(parent_id)]
-            if p_match.empty:
-                parent_label_cache[parent_id] = ""
-                return ""
-            pr = p_match.iloc[0]
-            label = f"{pr['type']}: {int(pr['id'])} – {str(pr['title'] or '')[:30]}"
-            parent_label_cache[parent_id] = label
-            return label
-        except Exception:
-            parent_label_cache[parent_id] = ""
-            return ""
+            if level is not None and item.children:
+                _render_children(item)
 
     # ── refreshable board ──────────────────────────────────────────────────────
     @ui.refreshable
@@ -824,13 +512,24 @@ async def board_page():
 
         if not cust:
             with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
-                ui.icon("view_kanban", size="xl").classes(f"text-{muted}")
-                ui.label("No customers with tracker data available.").classes(f"text-{muted} mt-2")
+                if _could_not_connect():
+                    ui.icon("cloud_off", size="xl").classes(f"text-{muted}")
+                    ui.label(COULD_NOT_CONNECT).classes(f"text-{muted} mt-2")
+                elif _connecting():
+                    ui.spinner(size="xl").classes(f"text-{muted}")
+                    ui.label("Connecting to your trackers…").classes(f"text-{muted} mt-2")
+                    ui.label(
+                        "Your work items show here once WorkTimer has connected and the "
+                        "first sync is done."
+                    ).classes(f"text-xs text-{muted}")
+                else:
+                    ui.icon("view_kanban", size="xl").classes(f"text-{muted}")
+                    ui.label("No customers with tracker data available.").classes(
+                        f"text-{muted} mt-2")
             return
 
-        data = _board_data()
-        kids = _open_children()
-        if not data:
+        items = _items()
+        if items is None or not items.columns:
             with ui.column().classes("items-center justify-center w-full").style("padding: 4rem;"):
                 ui.icon("inbox", size="xl").classes(f"text-{muted}")
                 ui.label(
@@ -839,7 +538,8 @@ async def board_page():
             return
 
         with ui.row().classes("gap-3 items-start flex-nowrap").style(COLUMNS_ROW_STYLE):
-            for col_name, cards in data.items():
+            for column in items.columns:
+                col_name, cards = column.name, column.cards
                 with (
                     ui.card()
                     .classes("board-col rounded-md gap-2")
@@ -854,30 +554,38 @@ async def board_page():
 
                     ui.separator().classes(helpers.UI_STYLES.get_layout_classes("divider_row"))
 
-                    # Drop zone on the column container
-                    col_el.on("dragover.prevent", lambda e: None)
-                    col_el.on("dragenter", lambda e, c=col_el: c.classes(add="wt-board-col-hover"))
-                    col_el.on("dragleave", lambda e, c=col_el: c.classes(remove="wt-board-col-hover"))
+                    # Drop zone on the column container — every column but
+                    # the Unassigned one, which holds the cards without a
+                    # column and is no column of the tracker's (work_items'
+                    # NOT_A_COLUMN; the new app's takes no drop either). Its
+                    # cards still drag out of it.
+                    if col_name != board_data.UNASSIGNED_COLUMN:
+                        col_el.on("dragover.prevent", lambda e: None)
+                        col_el.on("dragenter",
+                                  lambda e, c=col_el: c.classes(add="wt-board-col-hover"))
+                        col_el.on("dragleave",
+                                  lambda e, c=col_el: c.classes(remove="wt-board-col-hover"))
 
-                    def _make_drop_handler(cn, c):
-                        async def handler(e):
-                            await _handle_drop(cn, c)
-                        return handler
+                        def _make_drop_handler(cn, c):
+                            async def handler(e):
+                                await _handle_drop(cn, c)
+                            return handler
 
-                    col_el.on("drop", _make_drop_handler(col_name, col_el))
+                        col_el.on("drop", _make_drop_handler(col_name, col_el))
 
                     # Cards, with a faint hairline between them for separation.
                     with ui.column().classes("w-full").style("gap: 0.45rem;"):
-                        for idx, card_row in enumerate(cards):
+                        for idx, item in enumerate(cards):
                             if idx:
                                 ui.element("div").classes("w-full").style(
                                     "border-top: 1px solid rgba(255, 255, 255, 0.08);"
                                 )
-                            _render_card(card_row, kids)
+                            _render_card(item, with_children=True)
 
     # ── Done drop-zone (persistent, outside the scrollable column area) ────────
-    async def _open_done_popup(items: list[dict]):
-        """Read-only popup of the most recently completed items."""
+    async def _open_done_popup(items):
+        """The popup of the most recently completed items; each card opens its
+        update dialog, as on the board."""
         with ui.dialog() as dlg, ui.card().classes("rounded-lg").style(
             "min-width: 320px; max-width: 420px; max-height: 70vh;"
             "overflow-y: auto; padding: 0.75rem;"
@@ -894,25 +602,22 @@ async def board_page():
                 ui.label("No completed items yet.").classes(f"text-{muted} text-sm")
             else:
                 with ui.column().classes("w-full").style("gap: 0.45rem;"):
-                    for idx, row in enumerate(items):
+                    for idx, item in enumerate(items):
                         if idx:
                             ui.element("div").classes("w-full").style(
                                 "border-top: 1px solid rgba(255, 255, 255, 0.08);"
                             )
-                        _render_card(row)
+                        _render_card(item)
         dlg.open()
 
     @ui.refreshable
     def render_done_zone():
-        board = filter_state["board"]
-        wtype = filter_state["type"]
-        if filter_state["combined"]:
-            # Every board's finished items; a drop sets its first Completed state.
-            target_col = "Done" if DO is not None else None
-            recent, total = _combined_done_items(_level())
-        else:
-            target_col = _done_target_column(board, wtype)
-            recent, total = _done_items(board, wtype) if target_col else ([], 0)
+        # The tab's Done column, the column its done items sit in (board_data);
+        # combined: every board's done items, a drop setting the first
+        # Completed state.
+        items = _items(search=False)
+        zone_data = items.done if items is not None else board_data.NO_DONE_ZONE
+        target_col, recent, total = zone_data.column, list(zone_data.recent), zone_data.count
 
         with (
             ui.card()
@@ -969,7 +674,8 @@ async def board_page():
             return
         segmented_chips(
             core.theme,
-            [(t, t) for t in _work_item_types(filter_state["customer"], filter_state["project"])],
+            [(t, t) for t in board_data.tab_types(DO, filter_state["customer"],
+                                                  filter_state["project"])],
             filter_state["type"],
             _on_type_chip_click,
         )
@@ -1023,7 +729,9 @@ async def board_page():
         view_state["view"] = value
         app.storage.user[pref_key(core.user_key, "devops_view")] = value
         if value == "hierarchy":
-            hier.set_customer(filter_state["customer"])
+            # The tab's customer and its tracker project: the same tab keeps
+            # its tree's focus and open task lists.
+            hier.set_customer(filter_state["customer"], filter_state["project"])
         _apply_combined_ui()
         render_view_toggle.refresh()
         render_view_controls.refresh()
@@ -1120,7 +828,7 @@ async def board_page():
             ui.label("Board").classes(helpers.UI_STYLES.get_layout_classes("page_title"))
 
         if len(board_names) > 1:
-            with toolbar_group(core.theme, "Customer", divider_after=True):
+            with toolbar_group(core.theme, "Board", divider_after=True):
                 _combined_checkbox()
                 with (
                     ui.tabs(value=filter_state["board"])
@@ -1131,26 +839,26 @@ async def board_page():
                     .classes(helpers.UI_STYLES.get_layout_classes("tab_label"))
                 ) as cust_tabs:
                     for b in board_names:
-                        c = board_scope[b][0]
+                        color = tabs[b].color
                         with ui.tab(b, label=""):
                             with ui.row().classes("items-center gap-1.5 no-wrap"):
-                                if cust_colors.get(c):
+                                if color:
                                     ui.element("div").style(
                                         f"width:9px; height:9px; border-radius:50%;"
-                                        f" flex:0 0 auto; background:{cust_colors[c]};"
+                                        f" flex:0 0 auto; background:{color};"
                                     )
-                                ui.label(b)
+                                ui.label(tabs[b].label)
                 combined_ui["scope"].append(cust_tabs)
 
                 async def _on_customer_change(e):
                     filter_state["board"] = e.value
-                    customer, project = board_scope[e.value]
+                    customer, project = tabs[e.value].customer, tabs[e.value].project
                     filter_state["customer"], filter_state["project"] = customer, project
                     app.storage.user[pref_key(core.user_key, "devops_customer")] = e.value
                     # Trackers differ in type names (User Story vs Story) — a
                     # stale type from the previous customer would blank the
                     # board, so snap to the new tracker's preferred level.
-                    types = _work_item_types(customer, project)
+                    types = board_data.tab_types(DO, customer, project)
                     if filter_state["type"] not in types:
                         filter_state["type"] = (
                             DO.preferred_type(customer, project) if DO is not None else types[0]
@@ -1162,7 +870,7 @@ async def board_page():
 
                 cust_tabs.on_value_change(_on_customer_change)
         elif board_names:
-            with toolbar_group(core.theme, "Customer", divider_after=True):
+            with toolbar_group(core.theme, "Board", divider_after=True):
                 _combined_checkbox()
                 combined_ui["scope"].append(
                     ui.label(board_names[0]).classes("text-white text-sm shrink-0"))

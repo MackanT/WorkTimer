@@ -4,6 +4,80 @@
  */
 
 export interface paths {
+    "/api/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board
+         * @description The Board's tabs and the combined board's levels, once the user's
+         *     trackers are ready. Never waits: while they connect the state is
+         *     connecting, with no tabs, and they are started in the background;
+         *     within a minute after a start that did not connect it is not_connected,
+         *     with no tabs, and nothing is started. syncing says the first sync runs
+         *     with nothing cached yet.
+         */
+        get: operations["board"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/board/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board Items
+         * @description One tab's board for a type, or the combined board on a level: the
+         *     columns in board order with the cards the search finds, and the Done
+         *     zone with its 10 most recently changed items. Never waits: while the
+         *     trackers are not ready the state says so and nothing is listed. 404 for
+         *     a tab the user does not have, a type it doesn't have, or a level the
+         *     combined board doesn't have.
+         */
+        get: operations["board_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/board/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Board Tree
+         * @description One tab's Hierarchy: its tree as indented rows, the Focus choices,
+         *     the default focus and the board columns in view. Never waits: while the
+         *     trackers are not ready the state says so and nothing is listed. 404 for
+         *     a tab the user does not have, or a focus that is no item shown in its
+         *     tree (a done one while closed is off).
+         */
+        get: operations["board_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/bonus": {
         parameters: {
             query?: never;
@@ -1100,6 +1174,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracker/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Trackers
+         * @description Try again: when the user's trackers could not connect (not_connected,
+         *     the minute after a start that did not connect), end that pause and start
+         *     them again at once, in the background, and answer the status then,
+         *     connecting; poll GET /api/tracker/sync from there, as while they connect.
+         *     In any other state nothing more is started than GET /api/tracker/sync
+         *     starts, and the answer is its status: a ready engine is never restarted,
+         *     and a start under way is not replaced.
+         */
+        post: operations["connect_trackers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tracker/options": {
         parameters: {
             query?: never;
@@ -1139,8 +1239,9 @@ export interface paths {
          *     sync runs (whoever started it), when the last incremental and full
          *     syncs ended and how their last Sync now or Full sync ended, the times
          *     in the user's zone. Never waits: while the trackers are not connected
-         *     the answer is connecting, and they are started in the background (not
-         *     within a minute after a connect that failed).
+         *     the answer is connecting, and they are started in the background; within
+         *     a minute after a start that did not connect it is not_connected, and
+         *     nothing is started (POST /api/tracker/connect tries again at once).
          */
         get: operations["sync_status"];
         put?: never;
@@ -1151,8 +1252,9 @@ export interface paths {
          *     once, running, with the id its result will get (result_id): a full sync
          *     can take minutes. Poll GET /api/tracker/sync while it runs; once it has
          *     ended, the last_result with that id says how. 409 "A sync is already
-         *     running" while one runs, and "Your trackers are still connecting" while
-         *     the state is not ready.
+         *     running" while one runs, "Your trackers are still connecting" while
+         *     they connect, and "Could not connect to your trackers. …" within the
+         *     pause after a start that did not connect (not_connected).
          */
         post: operations["start_sync"];
         delete?: never;
@@ -1317,6 +1419,112 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/work-items/{customer_id}/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item
+         * @description The work item for the update drawer: its tracker's live values (the
+         *     cached ones, read-only, when it is not connected, with connected false),
+         *     and what its fields offer.
+         */
+        get: operations["work_item"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Work Item
+         * @description Save the keys present to the item's tracker, only those: the fields
+         *     in one call, then the column as a move. "" unassigns or empties the
+         *     description. 200 with the warning when Jira saved the fields but refused
+         *     the transition; 409 when the tracker refused (nothing saved, or the
+         *     fields saved and the column not, as its message says) or is not
+         *     connected.
+         */
+        patch: operations["update_work_item"];
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item Comments
+         * @description The item's comments, newest first, from its tracker: who wrote each,
+         *     when (in the user's zone) and its text as markdown. 409 when the tracker
+         *     is not connected or could not be read, with why.
+         */
+        get: operations["work_item_comments"];
+        put?: never;
+        /**
+         * Add Work Item Comment
+         * @description Post a comment to the item on its tracker, at once, and answer it as
+         *     the tracker then holds it. 409 with the tracker's message when it
+         *     refused, or "Not connected to <tracker>".
+         */
+        post: operations["add_work_item_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Work Item
+         * @description Move the card: to a tab's column, or on the combined board to a
+         *     category's first state for its type. The tracker first, WorkTimer's copy
+         *     only once it accepted; answers the card as the copy has it now, with a
+         *     note (the move's message) when the copy did not take the whole move. 409
+         *     with the tracker's message when it refused, or when it is not
+         *     connected.
+         */
+        post: operations["move_work_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-items/{customer_id}/{item_id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Open Work Item
+         * @description Open in tracker: 303 to the item's page in its customer's tracker, a
+         *     link the page opens in a new tab. 404 when its address can't be built,
+         *     as without a connection.
+         */
+        get: operations["open_work_item"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1377,6 +1585,18 @@ export interface components {
              * @description The data is imported, but writing the zip's notes and settings failed: "The data is imported, but its notes and settings failed: <error>"; null otherwise
              */
             warning?: string | null;
+        };
+        /**
+         * AddComment
+         * @description A comment to post (POST /api/work-items/{customer_id}/{item_id}/
+         *     comments).
+         */
+        AddComment: {
+            /**
+             * Text
+             * @description The comment, at most 10,000 characters; not empty (spaces around it dropped)
+             */
+            text: string;
         };
         /**
          * AddCustomer
@@ -1640,6 +1860,453 @@ export interface components {
              * @description before-import or before-restore: taken before an import or a restore replaced the account's data; null for any other backup
              */
             tag: ("before-import" | "before-restore") | null;
+        };
+        /**
+         * BoardCard
+         * @description One work item on the board, matched by its customer + id: ids repeat
+         *     across customers.
+         */
+        BoardCard: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Board
+             * @description Its board's label, as its tab reads: the customer, or "Customer · Project" (the combined board's card line)
+             */
+            board: string;
+            /**
+             * Changed
+             * @description When it last changed, as WorkTimer's copy has it, in the user's zone: "Recently completed" ends each row with it. Always sent; null when the copy has none
+             */
+            changed?: string | null;
+            /** @description The level below its type in its own tracker project; null on the lowest */
+            child_level: components["schemas"]["BoardChildLevel"] | null;
+            /**
+             * Children
+             * @description Its open children among its customer's cached items, by id
+             */
+            children: components["schemas"]["BoardChild"][];
+            /**
+             * Column
+             * @description Its board column; null without one (the task level, whose columns are the states)
+             */
+            column: string | null;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "✓ Done" on the card
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one (no dot)
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardChild
+         * @description One of a card's open children: not started or in progress (never
+         *     Resolved).
+         */
+        BoardChild: {
+            /**
+             * Id
+             * @description The child's work-item id, in the card's customer's tracker
+             */
+            id: number;
+            /**
+             * State
+             * @description Its state
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardChildLevel
+         * @description The level below a card's type in its own tracker project.
+         */
+        BoardChildLevel: {
+            /**
+             * Name
+             * @description The level's name: the children line's word ("3 Tasks")
+             */
+            name: string;
+            /**
+             * Type
+             * @description The level's default type (Task, Sub-task)
+             */
+            type: string;
+        };
+        /**
+         * BoardColumn
+         * @description One column of a board, with its cards.
+         */
+        BoardColumn: {
+            /**
+             * Cards
+             * @description Its cards, in the cache's order
+             */
+            cards: components["schemas"]["BoardCard"][];
+            /**
+             * Name
+             * @description The column's name: a board column, a state on the task level, or To do / In progress (and Done, with Incl. done and a search) on the combined board
+             */
+            name: string;
+            /**
+             * Split
+             * @description The tracker splits it into a Doing and a Done half: "Doing · Done" under its name
+             */
+            split: boolean;
+        };
+        /**
+         * BoardDoneZone
+         * @description A board's Done zone: its drop target and its recently completed items.
+         *     It is never searched.
+         */
+        BoardDoneZone: {
+            /**
+             * Column
+             * @description The board's Done column, where its done items sit (on the combined board: Done); null when the board has none: "No Done column found for this board"
+             */
+            column: string | null;
+            /**
+             * Count
+             * @description The board's done items of the type (on the combined board: the level's)
+             */
+            count: number;
+            /**
+             * Recent
+             * @description The 10 most recently changed of them, newest first: "Recently completed"
+             */
+            recent: components["schemas"]["BoardCard"][];
+        };
+        /**
+         * BoardFocusOption
+         * @description One of the Focus choices: an item above the working level.
+         */
+        BoardFocusOption: {
+            /**
+             * Id
+             * @description The item's id, as GET /api/board/tree takes it (focus=)
+             */
+            id: number;
+            /**
+             * Label
+             * @description What the choice reads: "<type> #<id>: <title>"
+             */
+            label: string;
+        };
+        /**
+         * BoardItems
+         * @description One tab's board for a type, or the combined board on a level (GET
+         *     /api/board/items): its columns with the cards the search finds, and its
+         *     Done zone.
+         */
+        BoardItems: {
+            /**
+             * Columns
+             * @description The columns in board order, the Done column only with Incl. done and a search
+             */
+            columns: components["schemas"]["BoardColumn"][];
+            /** @description The Done zone */
+            done: components["schemas"]["BoardDoneZone"];
+            /**
+             * State
+             * @description As GET /api/board's: ready, or none / connecting / not_connected with no columns and an empty Done zone
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "not_connected" | "ready";
+        };
+        /**
+         * BoardParent
+         * @description A card's parent, among its own customer's cached items.
+         */
+        BoardParent: {
+            /**
+             * Id
+             * @description The parent's work-item id, in the card's customer's tracker
+             */
+            id: number;
+            /**
+             * Title
+             * @description Its title
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardProgress
+         * @description An upper-level item's "N of M done": the working-level items of its
+         *     whole subtree, by level (not by the names Epic and Feature), every state
+         *     counted, shown or not, Removed left out.
+         */
+        BoardProgress: {
+            /**
+             * Done
+             * @description How many of them are done
+             */
+            done: number;
+            /**
+             * Total
+             * @description How many there are; may be 0 ("0 of 0 done")
+             */
+            total: number;
+        };
+        /**
+         * BoardTab
+         * @description One Board tab: a customer, or one of a customer's several tracker
+         *     projects, with its tracker and its types.
+         */
+        BoardTab: {
+            /**
+             * Color
+             * @description The customer's colour, #rrggbb in lower case: the tab's dot; null without one (no dot)
+             */
+            color: string | null;
+            /**
+             * Connected
+             * @description The customer's tracker is connected. False: the tab shows the items of its last sync, read-only, under the not-connected banner
+             */
+            connected: boolean;
+            /**
+             * Customer
+             * @description The customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /**
+             * Key
+             * @description The tab's key, as GET /api/board/items takes it (tab=): the customer, or "Customer · Project" for a customer with several tracker projects
+             */
+            key: string;
+            /**
+             * Kind
+             * @description That tracker's type ("Open in Azure DevOps / Jira / Demo"); null when the customer has none any more
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Label
+             * @description What the tab reads: its key, as NiceGUI's tab
+             */
+            label: string;
+            /**
+             * Last Sync
+             * @description When a sync last wrote any of the customer's cached items (a sync that found no changes writes none, so it is never later than the last sync), in the user's zone; null with nothing cached
+             */
+            last_sync: string | null;
+            /**
+             * Moves State
+             * @description The task level's types: their columns are their states, and a move changes the state. Any other type's move changes the board column. Empty for a tracker without a task level (Jira)
+             */
+            moves_state: string[];
+            /**
+             * Preferred Type
+             * @description The type it opens on: its working level's (User Story, Issue, Story)
+             */
+            preferred_type: string;
+            /**
+             * Project
+             * @description Its tracker project; null for a customer with one, whose tab is the customer
+             */
+            project: string | null;
+            /**
+             * Tracker
+             * @description The name of the customer's tracker (its row under Settings › Trackers), which the not-connected banner and the refusals name; null when the customer has none any more
+             */
+            tracker: string | null;
+            /**
+             * Types
+             * @description Its work-item types, leaf first with the task level first: the type chips
+             */
+            types: string[];
+        };
+        /**
+         * BoardTabs
+         * @description The Board's tabs (GET /api/board): where the user's trackers are, the
+         *     tabs and the combined board's levels.
+         */
+        BoardTabs: {
+            /**
+             * Combined Levels
+             * @description The combined board's level chips, root → leaf (Epics, Features, Working items, Tasks), as GET /api/board/items takes them (level=). Empty unless ready
+             */
+            combined_levels: string[];
+            /**
+             * State
+             * @description As GET /api/tracker/sync says it: none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them), with no tabs yet; not_connected: their last start did not connect, and for a minute after it none starts, with no tabs; ready: the tabs are listed
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "not_connected" | "ready";
+            /**
+             * Syncing
+             * @description The first sync since the trackers connected runs and nothing is cached yet: the Board says Syncing… until it ends
+             */
+            syncing: boolean;
+            /**
+             * Tabs
+             * @description The tabs by customer name, a customer's tracker projects main first: one per customer with cached items, or per tracker project where it has several; the user's own customers only. Empty unless ready
+             */
+            tabs: components["schemas"]["BoardTab"][];
+        };
+        /**
+         * BoardTree
+         * @description One tab's Hierarchy (GET /api/board/tree): its tree as indented rows,
+         *     the Focus choices and the board columns in view.
+         */
+        BoardTree: {
+            /**
+             * Columns
+             * @description The board columns of the rows in view and their tasks that are not done, sorted: one colour each (the BOARD COLUMN legend)
+             */
+            columns: string[];
+            /**
+             * Default Focus
+             * @description The item the tree opens focused on, without a focus asked for: the first root-level item by id when the whole tree has over 60 rows (folded tasks not counted); null: it opens whole
+             */
+            default_focus: number | null;
+            /**
+             * Focus Options
+             * @description Focus, after "Whole tree": every shown item above the working level, root level first, then by id
+             */
+            focus_options: components["schemas"]["BoardFocusOption"][];
+            /**
+             * Rows
+             * @description The rows in tree order: the focused item's subtree, or the whole tree; done and removed items only with closed
+             */
+            rows: components["schemas"]["BoardTreeRow"][];
+            /**
+             * State
+             * @description As GET /api/board's: ready, or none / connecting / not_connected with no rows, no Focus choices and no columns
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "not_connected" | "ready";
+        };
+        /**
+         * BoardTreeRow
+         * @description One work item of a tab's tree, in its customer's tracker project.
+         */
+        BoardTreeRow: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Column
+             * @description Its board column, the chip's colour; null without one (tasks: "No column")
+             */
+            column: string | null;
+            /**
+             * Depth
+             * @description How far it is indented: 0 for a root (also an item whose parent is not shown, and the focused item); a task one deeper than its working item
+             */
+            depth: number;
+            /**
+             * Done
+             * @description It is done, by the Board's one Done rule (shown only with closed)
+             */
+            done: boolean;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half; never on a tracker without a process (Jira)
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in the tab's customer's tracker
+             */
+            id: number;
+            /**
+             * Parent Id
+             * @description Its parent as the tracker says, also when that parent is not shown; null without one
+             */
+            parent_id: number | null;
+            /** @description On a level above the working one: "N of M done"; else null */
+            progress: components["schemas"]["BoardProgress"] | null;
+            /** @description On a working item when its tracker has a task level: its tasks, folded; null elsewhere and on a tracker without one (Jira's Sub-tasks are rows) */
+            tasks: components["schemas"]["BoardTreeTasks"] | null;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * BoardTreeTasks
+         * @description A working item's tasks, folded under it ("2 tasks").
+         */
+        BoardTreeTasks: {
+            /**
+             * Count
+             * @description How many are shown; may be 0
+             */
+            count: number;
+            /**
+             * Rows
+             * @description Their rows in tree order, one level deeper than the item
+             */
+            rows: components["schemas"]["BoardTreeRow"][];
         };
         /**
          * Bonus
@@ -2637,6 +3304,110 @@ export interface components {
              * @description WorkTimer's version (pyproject's project.version)
              */
             version: string;
+        };
+        /**
+         * MoveWorkItem
+         * @description A card's move (POST /api/work-items/{customer_id}/{item_id}/move):
+         *     a column on a tab, or a category on the combined board; exactly one.
+         */
+        MoveWorkItem: {
+            /**
+             * Category
+             * @description On the combined board, the column it is dropped in by its state category: the item gets that category's first state for its type
+             */
+            category?: ("Proposed" | "InProgress" | "Completed") | null;
+            /**
+             * Column
+             * @description A tab's column to move it to: its board column, or its state on the task level
+             */
+            column?: string | null;
+        };
+        /**
+         * MovedCard
+         * @description A moved card (POST /api/work-items/{customer_id}/{item_id}/move): the
+         *     card as WorkTimer's copy has it now, and a note when the copy did not
+         *     take the whole move.
+         */
+        MovedCard: {
+            /**
+             * Assignee
+             * @description Who it is assigned to; null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Board
+             * @description Its board's label, as its tab reads: the customer, or "Customer · Project" (the combined board's card line)
+             */
+            board: string;
+            /**
+             * Changed
+             * @description When it last changed, as WorkTimer's copy has it, in the user's zone: "Recently completed" ends each row with it. Always sent; null when the copy has none
+             */
+            changed?: string | null;
+            /** @description The level below its type in its own tracker project; null on the lowest */
+            child_level: components["schemas"]["BoardChildLevel"] | null;
+            /**
+             * Children
+             * @description Its open children among its customer's cached items, by id
+             */
+            children: components["schemas"]["BoardChild"][];
+            /**
+             * Column
+             * @description Its board column; null without one (the task level, whose columns are the states)
+             */
+            column: string | null;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "✓ Done" on the card
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /**
+             * Note
+             * @description The tracker moved it, but WorkTimer's copy did not take the whole move (not written, or the state without its board column), so this card still shows some of where it was: the move's message, "#<id>: <from> → <to> (… follows at the next sync)", for a warning toast in place of the moved one. Always sent; null when the copy took the whole move
+             */
+            note?: string | null;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one (no dot)
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
         };
         /**
          * PasteChecked
@@ -3815,10 +4586,10 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * SyncStatus
@@ -3845,10 +4616,10 @@ export interface components {
             running: boolean;
             /**
              * State
-             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting, or wait out a minute's pause after a connect that failed (asking starts them); ready: they can be synced
+             * @description none: no customer of the user's uses a tracker; connecting: the trackers are connecting (asking starts them); not_connected: their last start did not connect, and for a minute after it none starts (asking after that starts them again), unless POST /api/tracker/connect (Try again) ends that minute and starts them at once; ready: they can be synced
              * @enum {string}
              */
-            state: "none" | "connecting" | "ready";
+            state: "none" | "connecting" | "not_connected" | "ready";
         };
         /**
          * TimeCustomer
@@ -4276,6 +5047,39 @@ export interface components {
             token_expires: string | null;
         };
         /**
+         * UpdateWorkItem
+         * @description An update of one work item (PATCH /api/work-items/{customer_id}/
+         *     {item_id}): only the keys present are sent to the tracker, in one call
+         *     (the column last, as a move). A key left out, or null, leaves its field.
+         */
+        UpdateWorkItem: {
+            /**
+             * Assignee
+             * @description Who to assign it to; "" unassigns it
+             */
+            assignee?: string | null;
+            /**
+             * Column
+             * @description The board column to move it to: one of column_options. It takes it out of a split column's Done half
+             */
+            column?: string | null;
+            /**
+             * Description
+             * @description Its description as markdown; "" empties it
+             */
+            description?: string | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest
+             */
+            priority?: number | null;
+            /**
+             * State
+             * @description The new state (Jira: a status, moved to as a workflow transition)
+             */
+            state?: string | null;
+        };
+        /**
          * UpdatedCustomer
          * @description A customer an update saved, and what its rate change re-priced.
          */
@@ -4312,6 +5116,155 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /**
+         * WorkItemComment
+         * @description One comment on a work item, as its tracker holds it.
+         */
+        WorkItemComment: {
+            /**
+             * Author
+             * @description Who wrote it, as the tracker names them; null when it names nobody
+             */
+            author: string | null;
+            /**
+             * Created
+             * @description When it was written, in the user's zone; null when the tracker gives no time
+             */
+            created: string | null;
+            /**
+             * Text
+             * @description Its text as markdown (HTML converted, as NiceGUI's dialog shows it): render it without raw HTML
+             */
+            text: string;
+        };
+        /**
+         * WorkItemDetail
+         * @description One work item for the update drawer (GET /api/work-items/{customer_id}/
+         *     {item_id}): the tracker's live values where it answered, else the cached
+         *     ones, and what each field offers.
+         */
+        WorkItemDetail: {
+            /**
+             * Assignee
+             * @description Who it is assigned to, as the tracker takes it back (Azure: the uniqueName, as the contacts list holds them); null for nobody
+             */
+            assignee: string | null;
+            /**
+             * Assignee Options
+             * @description Assigned To's choices besides Unassigned: its customer's assignees and default from the user's contacts list (else the default's), then the current assignee
+             */
+            assignee_options: string[];
+            /**
+             * Column
+             * @description Its board column (Jira: its status); null without one (the task level)
+             */
+            column: string | null;
+            /**
+             * Column Options
+             * @description The board columns it can move to, as the Board shows its tab (then its Done column), its own among them; empty on the task level, whose states are its columns, and where the status is the column (Jira)
+             */
+            column_options: string[];
+            /**
+             * Connected
+             * @description Its customer's tracker is connected. False: the values are the last sync's, the drawer is read-only, and saves and comments are refused
+             */
+            connected: boolean;
+            /**
+             * Customer
+             * @description Its customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description Its customer's key
+             */
+            customer_id: number;
+            /**
+             * Description
+             * @description Its description as markdown; "" for none
+             */
+            description: string;
+            /**
+             * Done Half
+             * @description It sits in its split column's Done half: "In the Done half of <column>". An update that does not change the column keeps it there
+             */
+            done_half: boolean;
+            /**
+             * Id
+             * @description Its work-item id in its customer's tracker
+             */
+            id: number;
+            /**
+             * Kind
+             * @description That tracker's type ("Open in Azure DevOps / Jira / Demo"); null when the customer has none any more
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Message
+             * @description Why the values are the last sync's: "Not connected to <tracker>", or the tracker's error when reading it failed; null when they are live
+             */
+            message: string | null;
+            /** @description Its parent among its customer's cached items; null without one */
+            parent: components["schemas"]["BoardParent"] | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest; null without one
+             */
+            priority: number | null;
+            /**
+             * Project
+             * @description Its tracker project; null for an item cached without one (Jira's)
+             */
+            project: string | null;
+            /**
+             * State
+             * @description Its state (Jira: its status)
+             */
+            state: string;
+            /**
+             * State Options
+             * @description The states of its type in its own tracker project (Jira: its statuses), its own among them; not connected: its own alone
+             */
+            state_options: string[];
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Tracker
+             * @description The name of its customer's tracker (its row under Settings › Trackers), which the refusals name; null when the customer has none any more
+             */
+            tracker: string | null;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * WorkItemUpdated
+         * @description What an update saved, and the item as it is now.
+         */
+        WorkItemUpdated: {
+            /** @description The item as its tracker holds it now */
+            item: components["schemas"]["WorkItemDetail"];
+            /**
+             * Message
+             * @description What to show: "#<id> updated: State, Priority" (the fields by their labels), "#<id>: nothing to update", or the warning
+             */
+            message: string;
+            /**
+             * Sent
+             * @description The fields the tracker accepted, in the update's order, the column last; empty when nothing was to be sent
+             */
+            sent: ("state" | "column" | "assignee" | "priority" | "description")[];
+            /**
+             * Warning
+             * @description The tracker saved the fields but not all of it, in its words (Jira's refused transition: "Updated work item N — The workflow allows no move from …"): an orange toast; null otherwise
+             */
+            warning: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -4321,6 +5274,149 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    board: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTabs"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    board_items: {
+        parameters: {
+            query?: {
+                /** @description The tab's key (GET /api/board's tabs), unless combined */
+                tab?: string | null;
+                /** @description The tab's work-item type to show, one of its types */
+                type?: string | null;
+                /** @description The combined board, every board's items on one level, instead of a tab */
+                combined?: boolean;
+                /** @description With combined: the level, one of GET /api/board's combined_levels */
+                level?: string | null;
+                /** @description The search, case aside: in the title, assignee, state, board column, description, "#<id>" and the ancestors' "#<id> <title>" */
+                q?: string;
+                /** @description Incl. done: with a search, the done items show in their column too */
+                done?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardItems"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such tab, type on the tab, or combined level */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    board_tree: {
+        parameters: {
+            query: {
+                /** @description The tab's key (GET /api/board's tabs) */
+                tab: string;
+                /** @description The item whose subtree to show: one of the focus_options, or any item shown in the tree; 0: the whole tree; left out: the default focus (the whole tree when it has none) */
+                focus?: number | null;
+                /** @description Closed: show the done and removed items too */
+                closed?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTree"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such tab, or no such item shown in its tree to focus on */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     bonus: {
         parameters: {
             query?: never;
@@ -6978,6 +8074,35 @@ export interface operations {
             };
         };
     };
+    connect_trackers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     tracker_options: {
         parameters: {
             query: {
@@ -7456,6 +8581,376 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemDetail"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWorkItem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemUpdated"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    work_item_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemComment"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_work_item_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddComment"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemComment"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    move_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveWorkItem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MovedCard"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    open_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The item's page in its tracker */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer or item, or "Could not build the <tracker> address for #<id>" (not connected, or the tracker gave none) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

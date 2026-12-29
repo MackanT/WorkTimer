@@ -277,6 +277,120 @@ describe("the form drawer", () => {
     });
   });
 
+  describe("a form's own header lines", () => {
+    /** Whether `a` comes before `b` in the page. */
+    function before(a: Node, b: Node): boolean {
+      return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+
+    it("has its eyebrow above the title and its actions under the title and sub-line", async () => {
+      const user = userEvent.setup();
+      const open = vi.fn();
+      renderDrawer({
+        eyebrow: <span>#103 · User Story</span>,
+        actions: <Button onClick={open}>Open in Demo</Button>,
+      });
+      const drawer = await findOverlay("Add project");
+
+      const header = drawer.querySelector(".fui-DrawerHeader") as HTMLElement;
+      const eyebrow = within(header).getByText("#103 · User Story");
+      const title = within(header).getByRole("heading", { name: "Add project", hidden: true });
+      const sub = within(header).getByText("Acme");
+      const action = inside(header).button("Open in Demo");
+      expect(before(eyebrow, title)).toBe(true);
+      expect(before(title, sub)).toBe(true);
+      expect(before(sub, action)).toBe(true);
+      // Beside ✕, which comes last.
+      expect(before(action, inside(header).button("Close"))).toBe(true);
+      // The drawer's name stays its title.
+      expect(drawer).toHaveAccessibleName("Add project");
+
+      await user.click(action);
+      expect(open).toHaveBeenCalledOnce();
+    });
+
+    it("has neither without them: the title and the sub-line alone", async () => {
+      renderDrawer();
+      const drawer = await findOverlay("Add project");
+
+      const header = drawer.querySelector(".fui-DrawerHeader") as HTMLElement;
+      expect(header).toHaveTextContent(/^Add projectAcme$/);
+      expect(within(header).getAllByRole("button", { hidden: true })).toHaveLength(1);
+    });
+  });
+
+  describe("the form's own discard question", () => {
+    const words = {
+      title: "Discard unsaved changes?",
+      text: "Your changes to this work item aren’t saved.",
+    };
+
+    it("asks it in the footer on ✕, with its line, Keep editing keeping the form", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderDrawer({ dirty: true, discard: words });
+      const drawer = await findOverlay("Add project");
+
+      await user.click(inside(drawer).button("Close"));
+
+      const question = inside(drawer).question()!;
+      expect(question).toHaveAccessibleName("Discard unsaved changes?");
+      expect(question).toHaveTextContent("Your changes to this work item aren’t saved.");
+      expect(question).not.toHaveTextContent("Discard your changes?");
+      expect(within(question).getByRole("button", { name: "Keep editing", hidden: true }))
+        .toHaveFocus();
+      await user.click(within(question).getByRole("button", { name: "Keep editing", hidden: true }));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(inside(drawer).button("Save")).toBeInTheDocument();
+    });
+
+    it("asks it on Esc, a click beside it and the back arrow too, and Discard leaves", async () => {
+      const user = userEvent.setup();
+      const onBack = vi.fn();
+      const { onClose } = renderDrawer({ dirty: true, discard: words, onBack });
+      const drawer = await findOverlay("Add project");
+      inside(drawer).button("Close").focus();
+
+      await user.keyboard("{Escape}");
+      expect(inside(drawer).question()).toHaveAccessibleName("Discard unsaved changes?");
+      await user.click(inside(drawer).button("Keep editing"));
+      fireEvent.click(document.querySelector(".fui-OverlayDrawer__backdrop")!);
+      expect(inside(drawer).question()).toHaveAccessibleName("Discard unsaved changes?");
+      await user.click(inside(drawer).button("Keep editing"));
+      await user.click(inside(drawer).button("Back"));
+      expect(inside(drawer).question()).toHaveAccessibleName("Discard unsaved changes?");
+      expect(onBack).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.click(inside(drawer).button("Discard"));
+      expect(onBack).toHaveBeenCalledOnce();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("asks only its title when it has no line", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderDrawer({ dirty: true, discard: { title: "Leave the import?" } });
+      const drawer = await findOverlay("Add project");
+
+      await user.click(inside(drawer).button("Close"));
+
+      const question = inside(drawer).question()!;
+      expect(question).toHaveAccessibleName("Leave the import?");
+      expect(question).toHaveTextContent(/^Leave the import\?Keep editingDiscard$/);
+      await user.click(within(question).getByRole("button", { name: "Discard", hidden: true }));
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(anyOverlay()).toBeNull();
+    });
+
+    it("is never asked without changes", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderDrawer({ discard: words });
+
+      await user.click(inside(await findOverlay("Add project")).button("Close"));
+
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+  });
+
   describe("the cursor", () => {
     /** Two fields, the first one disabled while `loading`. */
     function Fields({ loading = false }: { loading?: boolean }) {

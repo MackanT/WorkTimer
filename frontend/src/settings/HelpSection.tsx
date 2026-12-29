@@ -16,8 +16,9 @@
  *   at /next/settings/help), and the open one rendered under them, with the
  *   note that they still describe the old pages.
  *
- * The docs are rendered with react-markdown and remark-gfm (tables,
- * strikethrough), raw HTML dropped. Their headings sit under the section's
+ * The docs are rendered by shell/Markdown.tsx (react-markdown and remark-gfm:
+ * tables, strikethrough; raw HTML dropped), which the update drawer's Preview
+ * shares (spec next-ui-build-7 D13). Their headings sit under the section's
  * h2 in the page's outline (a doc's # is an h3, ## an h4 and so on, h6 at
  * most; spec next-ui-build-6 D6) and carry GitHub's ids, and
  * their links go where markdown.ts says: a `#…` link scrolls to its heading,
@@ -40,16 +41,15 @@ import {
 } from "@fluentui/react-components";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, type ComponentProps } from "react";
-import Markdown, { type Components, type ExtraProps } from "react-markdown";
+import type { Components } from "react-markdown";
 import { Link, useLocation, useParams } from "react-router";
-import remarkGfm from "remark-gfm";
 import { ApiError, api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
+import { Markdown } from "../shell/Markdown";
 import { NOT_FOUND_TEXT } from "../shell/nav";
-import { slate } from "../theme";
-import { docLink, hashId, headingLevel, remarkHeadingIds } from "./markdown";
+import { docLink, hashId, remarkHeadingIds } from "./markdown";
 
 type HelpDoc = components["schemas"]["HelpDoc"];
 
@@ -70,8 +70,8 @@ export const DOCS_NOTE =
 /** As UpdateBadge: the server checks GitHub once a day, so asking within the hour is enough. */
 const UPDATE_STALE_MS = 60 * 60 * 1000;
 
-/** The plugins every doc is rendered with: GitHub's tables and strikethrough, and its heading ids. */
-const REMARK_PLUGINS = [remarkGfm, remarkHeadingIds];
+/** The plugin every doc is rendered with, after Markdown.tsx's GitHub ones: its heading ids. */
+const REMARK_PLUGINS = [remarkHeadingIds];
 
 const useStyles = makeStyles({
   cards: {
@@ -191,120 +191,8 @@ const useStyles = makeStyles({
     },
   },
 
-  // The doc, as the mockup's `.md`, its tables and code blocks scrolling
-  // sideways inside it.
-  doc: {
-    maxWidth: "760px",
-    minWidth: 0,
-    color: tokens.colorNeutralForeground1,
-    // A heading scrolled to keeps a little room above it.
-    "& [id]": { scrollMarginTop: "16px" },
-    "& p": { margin: "0 0 12px", lineHeight: "22px", overflowWrap: "anywhere" },
-    "& ul": { margin: "0 0 12px", paddingLeft: "22px", lineHeight: "22px" },
-    "& ol": { margin: "0 0 12px", paddingLeft: "22px", lineHeight: "22px" },
-    "& li": { margin: "2px 0", overflowWrap: "anywhere" },
-    "& li > ul": { margin: "2px 0 0" },
-    "& li > ol": { margin: "2px 0 0" },
-    "& li > p": { margin: "0 0 4px" },
-    "& hr": {
-      height: 0,
-      margin: "16px 0",
-      borderTopStyle: "solid",
-      borderRightStyle: "none",
-      borderBottomStyle: "none",
-      borderLeftStyle: "none",
-      borderTopWidth: tokens.strokeWidthThin,
-      borderTopColor: tokens.colorNeutralStroke2,
-    },
-    "& blockquote": {
-      margin: "0 0 12px",
-      padding: "0 0 0 12px",
-      borderLeft: `3px solid ${tokens.colorNeutralStroke1}`,
-      color: tokens.colorNeutralForeground2,
-    },
-    "& code": {
-      padding: "1px 5px",
-      borderRadius: "4px",
-      backgroundColor: slate[950],
-      fontFamily: tokens.fontFamilyMonospace,
-      fontSize: "12.5px",
-    },
-    "& pre": {
-      margin: "0 0 12px",
-      padding: "12px",
-      overflowX: "auto",
-      border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
-      borderRadius: "6px",
-      backgroundColor: slate[950],
-      lineHeight: "20px",
-    },
-    "& pre code": { padding: 0, backgroundColor: "transparent" },
-    "& a": {
-      color: tokens.colorBrandForegroundLink,
-      textDecorationLine: "underline",
-      textUnderlineOffset: "2px",
-      borderRadius: tokens.borderRadiusSmall,
-      ":hover": { color: tokens.colorBrandForegroundLinkHover },
-      ":focus-visible": {
-        outlineWidth: tokens.strokeWidthThick,
-        outlineStyle: "solid",
-        outlineColor: tokens.colorStrokeFocus2,
-      },
-    },
-    "& img": { maxWidth: "100%" },
-  },
-  // A doc's headings, sized by their depth in the doc (# is its title).
-  depth1: {
-    margin: "0 0 12px",
-    fontSize: "22px",
-    lineHeight: "30px",
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  depth2: {
-    margin: "22px 0 8px",
-    fontSize: "18px",
-    lineHeight: "26px",
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  depth3: {
-    margin: "16px 0 6px",
-    fontSize: "15px",
-    lineHeight: "22px",
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  depthMore: {
-    margin: "14px 0 6px",
-    fontSize: tokens.fontSizeBase300,
-    lineHeight: "20px",
-    fontWeight: tokens.fontWeightSemibold,
-  },
-  // A table: as wide as it needs, scrolling sideways inside the doc.
-  tableScroll: {
-    maxWidth: "100%",
-    overflowX: "auto",
-    marginBottom: "12px",
-  },
-  table: {
-    minWidth: "460px",
-    borderCollapse: "separate",
-    borderSpacing: 0,
-    border: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: "6px",
-    "& th": {
-      height: "36px",
-      padding: "4px 12px",
-      textAlign: "left",
-      fontWeight: tokens.fontWeightSemibold,
-      borderBottom: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
-    },
-    "& td": {
-      height: "36px",
-      padding: "4px 12px",
-      verticalAlign: "top",
-      borderBottom: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
-    },
-    "& tbody tr:last-child td": { borderBottomStyle: "none" },
-  },
+  // The doc: Markdown.tsx's look (the mockup's `.md`), at a reading width.
+  doc: { maxWidth: "760px" },
 });
 
 export function HelpSection() {
@@ -523,11 +411,17 @@ function Doc({ docKey }: { docKey: string }) {
     return <QueryError error={doc.error} />;
   }
   return (
-    <article ref={ref} aria-label={doc.data.label} className={styles.doc}>
-      <Markdown remarkPlugins={REMARK_PLUGINS} skipHtml components={DOC_COMPONENTS}>
-        {doc.data.markdown}
-      </Markdown>
-    </article>
+    <Markdown
+      as="article"
+      ref={ref}
+      aria-label={doc.data.label}
+      className={styles.doc}
+      under={SECTION_HEADING_LEVEL}
+      remarkPlugins={REMARK_PLUGINS}
+      components={DOC_COMPONENTS}
+    >
+      {doc.data.markdown}
+    </Markdown>
   );
 }
 
@@ -564,16 +458,6 @@ function DocAnchor({ href = "", title, children }: ComponentProps<"a">) {
   }
 }
 
-/** A table, in a box that scrolls sideways when it is wider than the doc. */
-function DocTable({ children }: ComponentProps<"table">) {
-  const styles = useStyles();
-  return (
-    <div className={styles.tableScroll} data-table-scroll="">
-      <table className={styles.table}>{children}</table>
-    </div>
-  );
-}
-
 /**
  * The level of the heading the docs sit under in the page's outline: the open
  * section's title, SettingsPage.tsx's h2 ("Help"). A doc's # is one level
@@ -581,34 +465,5 @@ function DocTable({ children }: ComponentProps<"table">) {
  */
 const SECTION_HEADING_LEVEL = 2;
 
-/** HTML's heading elements, h1 to h6. */
-const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
-
-/**
- * A doc's heading, with its GitHub id, at the level markdown.ts's
- * headingLevel gives it under the section's heading, sized by its depth in
- * the doc.
- */
-function DocHeading({ node, id, children }: ComponentProps<"h1"> & ExtraProps) {
-  const styles = useStyles();
-  const depth = Math.min(Math.max(Number(node?.tagName.slice(1)) || 1, 1), 6);
-  const Tag = HEADING_TAGS[headingLevel(depth, SECTION_HEADING_LEVEL) - 1];
-  const size = [styles.depth1, styles.depth2, styles.depth3][depth - 1] ?? styles.depthMore;
-  return (
-    <Tag id={id} className={size} data-depth={depth}>
-      {children}
-    </Tag>
-  );
-}
-
-/** How a doc's headings, links and tables are drawn. */
-const DOC_COMPONENTS: Components = {
-  h1: DocHeading,
-  h2: DocHeading,
-  h3: DocHeading,
-  h4: DocHeading,
-  h5: DocHeading,
-  h6: DocHeading,
-  a: DocAnchor,
-  table: DocTable,
-};
+/** How a doc's links are drawn (Markdown.tsx draws its headings and tables). */
+const DOC_COMPONENTS: Components = { a: DocAnchor };

@@ -12,13 +12,39 @@ starts from the same 30 items; comments, field updates and board moves change
 its own copy and are gone when it is.
 
 Field updates speak the Azure field names the handler layer sends
-(System.State, System.AssignedTo, Microsoft.VSTS.Common.Priority, ...). Each
-board's columns are its states in workflow order, Removed left out, so a
-board move also sets the state and a state change moves the card.
+(System.State, System.AssignedTo, Microsoft.VSTS.Common.Priority, ...): None
+leaves a field, and "" clears the assignee and the description, as on the
+real trackers. Each board's columns are its states in workflow order, Removed
+left out, so a board move also sets the state and a state change moves the
+card.
+
+What only real trackers did before (spec next-ui-build-7, D1):
+- **A split column:** Agile's working board (Stories) splits its Active
+  column into Doing and Done (split_columns). DONE_HALF's two stories sit in
+  its Done half: board_column_done 1. A move clears it, as Azure's does, and
+  so does a state change that takes the card to another column.
+- **Open in tracker:** get_work_item_url gives the item's page under SITE, a
+  host no one can register (.invalid, RFC 2606).
+- **A refused item:** REFUSED_ID refuses every move and every state change
+  with REFUSED_MESSAGE, as Azure's rule texts read, and an update that asks
+  for one saves nothing (one update, as Azure's is one PATCH). An update of
+  its other fields saves.
+- **A Jira-like Demo:** a customer whose tracker_project is HELPDESK gets a
+  DemoJiraProvider, under the same provider key, so the tracker types stay
+  as they are. It is built as jira.py builds a Jira project: no process,
+  Epic → Story → Sub-task, the statuses are every type's columns, a move is
+  a workflow transition and the titles carry a key. Its own 12 items' ids
+  start at 101, so they repeat the Webshop's.
+- **After a move** (spec next-ui-build-7 D17's Q28, Q32): move_to_column
+  tells the item's state after it, as Azure's answer does (the column's
+  state; the Helpdesk's status), and the Helpdesk names its Done category's
+  statuses (done_statuses: DONE_STATUSES), as jira.py does; the Azure-like
+  Demo names none.
 """
 
 import threading
 import time
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -27,6 +53,13 @@ from .process import AGILE, COMPLETED, IN_PROGRESS, PROPOSED, REMOVED, Level, Pr
 from .registry import register_provider
 
 WEBSHOP, DATA_PLATFORM = "Webshop", "Data Platform"
+
+HELPDESK = "Helpdesk"
+"""The Jira-like Demo's one project: a customer whose tracker_project names it
+gets a DemoJiraProvider."""
+
+SITE = "https://demo.invalid"
+"""Where the items' pages would be (get_work_item_url)."""
 
 _BASIC_STATES = {"To Do": PROPOSED, "Doing": IN_PROGRESS, "Done": COMPLETED}
 
@@ -63,15 +96,15 @@ _ITEMS = (
      "Robin Demo", 2, "2026-11-27T11:30:00Z"),
     (108, WEBSHOP, "Feature", "Payment options", "New", 101, "", 2,
      "2026-10-12T09:40:00Z"),
-    (109, WEBSHOP, "User Story", "Pay by invoice", "New", 108, "", 2,
+    (109, WEBSHOP, "User Story", "Pay by invoice", "Active", 108, "", 2,
      "2026-10-30T14:15:00Z"),
     (110, WEBSHOP, "User Story", "Remember the last payment method", "Closed", 108,
      "Robin Demo", 3, "2026-11-06T16:50:00Z"),
     (111, WEBSHOP, "Epic", "Product search", "New", None, "", 2, "2026-10-07T08:00:00Z"),
     (112, WEBSHOP, "Feature", "Search suggestions", "New", 111, "", 2,
      "2026-10-14T10:30:00Z"),
-    (113, WEBSHOP, "User Story", "Suggest products while typing", "New", 112, "", 2,
-     "2026-11-03T09:00:00Z"),
+    (113, WEBSHOP, "User Story", "Suggest products while typing", "Active", 112,
+     "Sam Demo", 2, "2026-11-03T09:00:00Z"),
     (114, WEBSHOP, "User Story", "Highlight the matched words", "Removed", 112, "", 4,
      "2026-11-10T12:00:00Z"),
     (115, WEBSHOP, "Epic", "Faster product pages", "Closed", None, "Sam Demo", 2,
@@ -108,6 +141,20 @@ _ITEMS = (
      "Sam Demo", 3, "2026-10-27T15:10:00Z"),
 )
 
+SPLIT_COLUMNS = frozenset({"Active"})
+"""The columns of Agile's working board (Stories) split into Doing and Done;
+no other board splits one."""
+
+DONE_HALF = frozenset({109, 113})
+"""The Webshop stories in the Done half of Active (board_column_done 1), till
+a move takes them out."""
+
+REFUSED_ID = 107
+"""The Webshop story that refuses every move and every state change."""
+
+REFUSED_MESSAGE = "The field Acceptance Criteria must have a value."
+"""What it answers then, as Azure DevOps words a rule that a save breaks."""
+
 # The Azure field names the handler layer writes → the item's keys.
 _FIELDS = {
     "System.Title": "title",
@@ -117,6 +164,17 @@ _FIELDS = {
     "Microsoft.VSTS.Common.Priority": "priority",
     "System.Tags": "tags",
 }
+
+_CLEARABLE = frozenset({"System.AssignedTo", "System.Description"})
+"""The fields "" clears, as Azure's and Jira's updates clear them (spec
+next-ui-build-7, D6 c): unassigned, an empty description."""
+
+
+def _changes(fields) -> dict:
+    """The fields an update writes: None leaves a field, and so does "",
+    except in _CLEARABLE, where it clears the field."""
+    return {name: value for name, value in (fields or {}).items()
+            if value is not None and (value != "" or name in _CLEARABLE)}
 
 
 def _now() -> str:
@@ -151,6 +209,7 @@ def _new_items() -> dict:
             "changed_date": changed, "tags": "",
             "description": f"{title}. A made-up work item of the Demo tracker.",
             "board_column": _column_for(PROCESSES[project], wtype, state),
+            "board_column_done": int(wid in DONE_HALF),
             "comments": [],
         }
         for wid, project, wtype, title, state, parent, assigned, priority, changed in _ITEMS
@@ -185,7 +244,11 @@ class DemoProvider(TrackerProvider):
         self.projects: list = []
         self.available_projects: list = []
         self._lock = threading.RLock()  # syncs and edits run in worker threads
-        self._items = _new_items()
+        self._items = self._made_up_items()
+
+    def _made_up_items(self) -> dict:
+        """The items this provider starts from, by id."""
+        return _new_items()
 
     @classmethod
     def type_hierarchy(cls) -> tuple:
@@ -200,8 +263,11 @@ class DemoProvider(TrackerProvider):
     @classmethod
     def from_customer_row(cls, row, log):
         """Build from a customers row: no credentials needed, so never None.
-        `tracker_project` names the main project (default: WEBSHOP)."""
-        provider = cls(log, project_name=row.get("tracker_project"))
+        `tracker_project` names the main project (default: WEBSHOP); HELPDESK
+        gives the Jira-like Demo, a DemoJiraProvider."""
+        project = _project_name(row.get("tracker_project"))
+        kind = DemoJiraProvider if project == HELPDESK else DemoProvider
+        provider = kind(log, project_name=project)
         provider.customer_name = str(row.get("customer_name") or "")
         return provider
 
@@ -235,6 +301,17 @@ class DemoProvider(TrackerProvider):
     def state_options(self) -> list:
         return self.process().state_options()
 
+    def split_columns(self, board_type, project=None) -> set:
+        """The columns of a board split into Doing and Done: SPLIT_COLUMNS on
+        Agile's working board (Stories), none on any other. `board_type`
+        names the board, as get_board_columns_via_team_autodetect takes it
+        (none: the working level's), in `project` (default: the main one)."""
+        process = self.process(project)
+        name = board_type or process.board(process.working_type)
+        if process is AGILE and name == AGILE.board(AGILE.working_type):
+            return set(SPLIT_COLUMNS)
+        return set()
+
     def list_members(self):
         return (True, sorted(PEOPLE))
 
@@ -261,7 +338,7 @@ class DemoProvider(TrackerProvider):
                     "state": item["state"],
                     "parent_id": item["parent_id"],
                     "board_column": item["board_column"],
-                    "board_column_done": 0,
+                    "board_column_done": item["board_column_done"],
                     "assigned_to": item["assigned_to"],
                     "changed_date": item["changed_date"],
                     "priority": item["priority"],
@@ -289,7 +366,7 @@ class DemoProvider(TrackerProvider):
                 return (False, self._missing(work_item_id), "markdown", {})
             live = {
                 "board_column": item["board_column"],
-                "board_column_done": 0,
+                "board_column_done": item["board_column_done"],
                 "state": item["state"],
                 "assigned_to": item["assigned_to"],
                 "priority": item["priority"],
@@ -298,8 +375,13 @@ class DemoProvider(TrackerProvider):
             return (True, item["description"], "markdown", live)
 
     def get_work_item_url(self, work_item_id):
-        """None: the Demo tracker has no web pages."""
-        return None
+        """The item's page under SITE, built as Azure DevOps' is:
+        <site>/<project>/_workitems/edit/<id>, the project URL-quoted. None
+        for an id that is not a number."""
+        wid = self._id(work_item_id)
+        if wid is None:
+            return None
+        return f"{SITE}/{quote(self.project_for(wid), safe='')}/_workitems/edit/{wid}"
 
     # ── mutations ─────────────────────────────────────────────────────────
     def create_item(
@@ -332,6 +414,7 @@ class DemoProvider(TrackerProvider):
                 "changed_date": _now(), "tags": str(fields.get("System.Tags") or ""),
                 "description": str(description or ""),
                 "board_column": _column_for(process, type_key, state),
+                "board_column_done": 0,
                 "comments": [],
             }
         self.log.info(f"Demo tracker: created {type_key} {wid} in {target}")
@@ -342,10 +425,12 @@ class DemoProvider(TrackerProvider):
         return None if value in (None, "") else int(value)
 
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
-        """Update an item from Azure field names; empty values are skipped,
-        as Azure's client skips them. A new state moves the card to its
-        column."""
-        changes = {k: v for k, v in (fields or {}).items() if v is not None and v != ""}
+        """Update an item from Azure field names. None leaves a field, and ""
+        clears the assignee and the description, as Azure's client does; ""
+        in any other field leaves it too (_changes). A new state moves the
+        card to its column (out of a Done half, when that is another column).
+        REFUSED_ID refuses a new state, and then saves nothing."""
+        changes = _changes(fields)
         unknown = sorted(set(changes) - set(_FIELDS))
         if unknown:
             return (False, f"The Demo tracker has no field {', '.join(unknown)}")
@@ -359,16 +444,22 @@ class DemoProvider(TrackerProvider):
             state = changes.get("System.State")
             if state is not None and state not in process.states.get(item["type"], {}):
                 return (False, f"'{state}' is not a state of {item['type']}")
+            if state is not None and state != item["state"] and item["id"] == REFUSED_ID:
+                return (False, REFUSED_MESSAGE)
             for name, value in changes.items():
                 key = _FIELDS[name]
                 item[key] = self._priority(value) if key == "priority" else str(value)
             if state is not None:
-                item["board_column"] = _column_for(process, item["type"], state)
+                column = _column_for(process, item["type"], state)
+                if column != item["board_column"]:
+                    item["board_column"], item["board_column_done"] = column, 0
             item["changed_date"] = _now()
         return (True, f"Updated work item {work_item_id} successfully")
 
     def set_board_column(self, work_item_id, column_name):
-        """Move an item's card; the column is a state, so the state follows."""
+        """Move an item's card; the column is a state, so the state follows.
+        The card leaves a Done half: Azure's move sets the column's Done
+        field false. REFUSED_ID refuses a move to another column."""
         with self._lock:
             item = self._items.get(self._id(work_item_id))
             if item is None:
@@ -379,9 +470,21 @@ class DemoProvider(TrackerProvider):
                 return (False, f"{item['type']} {work_item_id} has no board column")
             if column_name not in _columns(process, item["type"]):
                 return (False, f"No column '{column_name}' on the {board} board")
+            if column_name != item["board_column"] and item["id"] == REFUSED_ID:
+                return (False, REFUSED_MESSAGE)
             item["board_column"] = item["state"] = column_name
+            item["board_column_done"] = 0
             item["changed_date"] = _now()
         return (True, f"Moved work item {work_item_id} to '{column_name}'")
+
+    def move_to_column(self, work_item_id, column_name) -> tuple:
+        """set_board_column's move, telling the item's state after it, as
+        Azure's answer tells it: the column's state here, the status on the
+        Helpdesk (DemoJiraProvider). None when the move was refused."""
+        with self._lock:
+            ok, message = self.set_board_column(work_item_id, column_name)
+            item = self._items.get(self._id(work_item_id))
+            return (ok, message, item["state"] if ok and item is not None else None)
 
     def get_board_columns_via_team_autodetect(self, board_type: str = None,
                                               project: str = None) -> tuple:
@@ -423,3 +526,275 @@ class DemoProvider(TrackerProvider):
 
     def fetch_attachment(self, url):
         return None
+
+
+# ── the Jira-like Demo ────────────────────────────────────────────────────
+
+JIRA_TYPES = ("Epic", "Story", "Sub-task")
+"""Its levels root → leaf, as jira.py names Jira's issue types. Story is the
+level people work at; with no process there is no task level."""
+
+STATUSES = ("To Do", "In Progress", "In Review", "Done")
+"""Every type's statuses in workflow order, which are also its board's
+columns, as on Jira's (the status is the column)."""
+
+DONE_STATUSES = frozenset({"Done"})
+"""The statuses in Jira's done category: board_column_done 1, as jira.py's
+fetch reads it from the status category."""
+
+WORKFLOW = {"In Review": ("In Progress", "Done")}
+"""The statuses a status may move to, where its workflow limits them. From
+any other status every other one can be reached."""
+
+HELP_KEY, KEY_OFFSET = "HELP", 17
+"""An item's key is HELP-<id + KEY_OFFSET> (HELP-118 for 101): numbered apart
+from its id, as a Jira issue's key is from its internal id."""
+
+# (id, type, summary, status, parent, assigned to, priority, changed)
+_HELPDESK_ITEMS = (
+    (101, "Epic", "Customer portal", "In Progress", None, "Alex Demo", 2,
+     "2026-10-09T08:20:00Z"),
+    (102, "Story", "Reset a password without calling support", "In Review", 101,
+     "Robin Demo", 2, "2026-11-26T14:10:00Z"),
+    (103, "Sub-task", "Send the reset link by email", "Done", 102, "Robin Demo", 3,
+     "2026-11-19T10:30:00Z"),
+    (104, "Sub-task", "Expire the link after an hour", "In Progress", 102, "Robin Demo", 3,
+     "2026-11-25T09:15:00Z"),
+    (105, "Story", "Show open tickets on the start page", "To Do", 101, "", 3,
+     "2026-10-21T13:00:00Z"),
+    (106, "Story", "Attach files to a ticket", "In Progress", 101, "Sam Demo", 2,
+     "2026-11-27T11:45:00Z"),
+    (107, "Sub-task", "Limit the size of an attached file", "To Do", 106, "", None,
+     "2026-11-27T11:50:00Z"),
+    (108, "Epic", "Faster first answers", "To Do", None, "", 2, "2026-10-13T09:00:00Z"),
+    (109, "Story", "Suggest help articles while typing", "To Do", 108, "Alex Demo", 3,
+     "2026-11-05T15:30:00Z"),
+    (110, "Story", "Reply automatically outside office hours", "Done", 108, "Sam Demo", 4,
+     "2026-11-13T16:00:00Z"),
+    (111, "Epic", "Ticket tags", "Done", None, "Sam Demo", 3, "2026-10-30T12:20:00Z"),
+    (112, "Story", "Tag tickets by product", "Done", 111, "Sam Demo", 3,
+     "2026-10-30T12:00:00Z"),
+)
+
+
+def _key(work_item_id) -> str:
+    """An item's key: HELP-118 for 101."""
+    return f"{HELP_KEY}-{int(work_item_id) + KEY_OFFSET}"
+
+
+def _new_helpdesk_items() -> dict:
+    """A fresh copy of the Helpdesk's made-up items, by id."""
+    return {
+        wid: {
+            "id": wid, "project": HELPDESK, "type": wtype, "title": summary, "state": status,
+            "parent_id": parent, "assigned_to": assigned, "priority": priority,
+            "changed_date": changed, "tags": "",
+            "description": f"{summary}. A made-up issue of the Jira-like Demo.",
+            "board_column": status, "board_column_done": int(status in DONE_STATUSES),
+            "comments": [],
+        }
+        for wid, wtype, summary, status, parent, assigned, priority, changed in _HELPDESK_ITEMS
+    }
+
+
+class DemoJiraProvider(DemoProvider):
+    """One customer's connection to the Jira-like Demo: the Helpdesk project,
+    as jira.py builds a Jira project. Not registered: DemoProvider's
+    from_customer_row makes it, under the same provider key."""
+
+    @classmethod
+    def type_hierarchy(cls) -> tuple:
+        return JIRA_TYPES
+
+    @classmethod
+    def preferred_type(cls) -> str:
+        # Sub-task is the leaf, but Story is the level people work at (as Jira's).
+        return "Story"
+
+    @classmethod
+    def capabilities(cls) -> TrackerCapabilities:
+        return TrackerCapabilities(
+            board_columns=True, hierarchy=True, comments=True, attachments=False,
+            distinct_board_column=False)  # the status is the board column
+
+    def _made_up_items(self) -> dict:
+        return _new_helpdesk_items()
+
+    # ── connection ────────────────────────────────────────────────────────
+    def connect(self):
+        """Always works: its one project, which its items do not name (as a
+        Jira customer's, one project each). It lists every project the Demo
+        tracker has, as a Jira connection lists its site's: the customer
+        form offers one connection's list for all its tracker's customers
+        (GET /api/trackers/{name}/projects)."""
+        self.available_projects = [*PROCESSES, HELPDESK]
+        self.project_name = HELPDESK
+        self.projects = []
+
+    def _target_project(self, project=None) -> str:
+        return HELPDESK
+
+    def process(self, project=None):
+        """None: Jira has no process to read (levels from type_hierarchy)."""
+        return None
+
+    def project_for(self, work_item_id=None) -> str:
+        return HELPDESK
+
+    def state_options(self) -> list:
+        return list(STATUSES)
+
+    def split_columns(self, board_type, project=None) -> set:
+        """None: Jira's columns are its statuses, none split."""
+        return set()
+
+    def done_statuses(self, project=None):
+        """DONE_STATUSES: its statuses in Jira's Done category, as jira.py's
+        done_statuses names a project's."""
+        return DONE_STATUSES
+
+    def get_board_columns_via_team_autodetect(self, board_type: str = None,
+                                              project: str = None) -> tuple:
+        """(True, STATUSES): every type's board has the statuses as columns."""
+        return (True, list(STATUSES))
+
+    # ── data ──────────────────────────────────────────────────────────────
+    def fetch_work_items(self, min_id=None, min_changed_date=None):
+        """The items as jira.py's fetch builds them: the key before the
+        summary in the title, the status as the column, board_column_done
+        from its category, no project. Incremental by the changed date only:
+        `min_id` is ignored, as Jira's fetch ignores it."""
+        since = _stamp(min_changed_date) if min_changed_date else None
+        with self._lock:
+            rows = [
+                {
+                    "customer_name": self.customer_name,
+                    "type": item["type"],
+                    "id": item["id"],
+                    "title": f"{_key(item['id'])} {item['title']}".strip(),
+                    "state": item["state"],
+                    "parent_id": item["parent_id"],
+                    "board_column": item["state"],
+                    "board_column_done": int(item["state"] in DONE_STATUSES),
+                    "assigned_to": item["assigned_to"],
+                    "changed_date": item["changed_date"],
+                    "priority": item["priority"],
+                    "description": item["description"][:2000],
+                    "project": None,
+                }
+                for item in self._items.values()
+                if since is None or _stamp(item["changed_date"]) > since
+            ]
+        return pd.DataFrame(rows, columns=WORK_ITEM_COLUMNS)
+
+    def get_work_item_description(self, work_item_id):
+        """The description and the live fields jira.py reads: the status,
+        the assignee and the priority."""
+        with self._lock:
+            item = self._items.get(self._id(work_item_id))
+            if item is None:
+                return (False, self._missing(work_item_id), "markdown", {})
+            live = {"state": item["state"], "assigned_to": item["assigned_to"],
+                    "priority": item["priority"]}
+            return (True, item["description"], "markdown", live)
+
+    # ── mutations ─────────────────────────────────────────────────────────
+    def _transition(self, item, status_name) -> tuple:
+        """Move `item` to the named status when its status's workflow allows
+        it (WORKFLOW): (ok, message), worded as jira.py's _transition_to
+        words them. With the lock held."""
+        target = str(status_name or "").strip()
+        current = item["state"]
+        if current.lower() == target.lower():
+            return (True, f"Already in '{current}'")
+        allowed = WORKFLOW.get(current, tuple(s for s in STATUSES if s != current))
+        match = next((s for s in allowed if s.lower() == target.lower()), None)
+        if match is None:
+            names = ", ".join(sorted(allowed))
+            return (False,
+                    f"The workflow allows no move from '{current}' to '{target}'"
+                    + (f" (allowed: {names})" if names else ""))
+        item["state"] = item["board_column"] = match
+        item["board_column_done"] = int(match in DONE_STATUSES)
+        item["changed_date"] = _now()
+        return (True, f"Moved to '{target}'")
+
+    def create_item(
+        self, type_key, title, description=None, additional_fields=None,
+        markdown=False, parent=None, project=None,
+    ):
+        """Create an issue of `type_key` in To Do, as jira.py does: a parent
+        where given (none on an Epic), then a requested state as a transition,
+        which, refused, is a warning in the message."""
+        if type_key not in JIRA_TYPES:
+            return (False, f"Jira create failed: Project {HELPDESK} has no issue type at "
+                           f"the '{type_key}' level")
+        fields = additional_fields or {}
+        warnings = []
+        with self._lock:
+            if type_key == JIRA_TYPES[0]:
+                parent = None
+            elif parent is not None and self._id(parent) not in self._items:
+                return (False, f"Jira create failed: Parent work item {parent} does not exist.")
+            wid = max(self._items) + 1
+            item = self._items[wid] = {
+                "id": wid, "project": HELPDESK, "type": type_key, "title": str(title).strip(),
+                "state": STATUSES[0], "parent_id": self._id(parent),
+                "assigned_to": str(fields.get("System.AssignedTo") or ""),
+                "priority": self._priority(fields.get("Microsoft.VSTS.Common.Priority")),
+                "changed_date": _now(), "tags": str(fields.get("System.Tags") or ""),
+                "description": str(description or ""),
+                "board_column": STATUSES[0], "board_column_done": 0,
+                "comments": [],
+            }
+            state = fields.get("System.State")
+            if state:
+                ok, msg = self._transition(item, str(state))
+                if not ok:
+                    warnings.append(msg)
+        msg = f"Created {type_key} with ID {wid} ({_key(wid)})"
+        if warnings:
+            msg += " — " + "; ".join(warnings)
+        self.log.info(f"Demo tracker: {msg}")
+        return (True, msg)
+
+    def update_work_item_fields(self, work_item_id, fields, markdown=False):
+        """Update an issue as jira.py does: the fields first, then a new state
+        as a workflow transition. A transition the workflow refuses leaves
+        the fields written and comes back as a warning in the message. None
+        leaves a field, and "" clears the assignee and the description, as
+        jira.py's update does (_changes)."""
+        changes = _changes(fields)
+        unknown = sorted(set(changes) - set(_FIELDS))
+        if unknown:
+            return (False, f"The Demo tracker has no field {', '.join(unknown)}")
+        warnings = []
+        with self._lock:
+            item = self._items.get(self._id(work_item_id))
+            if item is None:
+                return (False, self._missing(work_item_id))
+            state = changes.pop("System.State", None)
+            if not changes and state is None:
+                return (True, f"No changes needed for work item {work_item_id}")
+            for name, value in changes.items():
+                key = _FIELDS[name]
+                item[key] = self._priority(value) if key == "priority" else str(value)
+            if changes:
+                item["changed_date"] = _now()
+            if state is not None:
+                ok, msg = self._transition(item, str(state))
+                if not ok:
+                    warnings.append(msg)
+        msg = f"Updated work item {work_item_id}"
+        if warnings:
+            msg += " — " + "; ".join(warnings)
+        self.log.info(f"Demo tracker: {msg}")
+        return (True, msg)
+
+    def set_board_column(self, work_item_id, column_name):
+        """A board move is a workflow transition: the column is the status."""
+        with self._lock:
+            item = self._items.get(self._id(work_item_id))
+            if item is None:
+                return (False, self._missing(work_item_id))
+            return self._transition(item, column_name)

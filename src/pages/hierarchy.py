@@ -1,13 +1,20 @@
 """
-DevOps Hierarchy page — the Epic → Feature → User Story tree as a Mermaid graph.
+The Board's Hierarchy view — one tab's Epic → Feature → User Story tree as a
+Mermaid graph, behind the Board page's Board / Hierarchy toggle (its own page
+was retired).
 
-Reads the same locally-cached DevOps dataframe the board uses (parent_id gives
-the hierarchy) and renders it top-down. Read-only. Supports zoom/pan (the graph
-renders at natural size in a scrollable viewport) and a Focus selector to drill
-into a single Epic or Feature's subtree.
+Reads the same locally-cached work items the board uses (parent_id gives the
+hierarchy), for the board's tab: its customer, in its tracker project, and
+renders them top-down or left-right. A click on an item opens its update
+dialog (src/ui/work_item_forms.py), as a card's does on the board. A working
+item's tasks fold into one count node ("3 tasks ▸") that a click opens, closed
+by a "＋ task" node that opens the add form for a task under it. Supports
+zoom/pan (the graph renders at natural size in a scrollable viewport), Closed
+(closed and removed items) and a Focus selector to drill into a single Epic or
+Feature's subtree. The progress on the upper levels and the default focus come
+from src/work_tree.py, by level, as the new app's tree.
 """
 
-import asyncio
 import re
 from collections import deque
 from types import SimpleNamespace
@@ -15,11 +22,11 @@ from types import SimpleNamespace
 import pandas as pd
 from nicegui import app, ui
 
-from ..core.app import AppCore
+from .. import work_tree
 from ..helpers import UI_STYLES
 from ..ui.work_item_forms import open_work_item_dialog
-from ..ui.elements import page_card, segmented_chips, toolbar, toolbar_group
-from ..trackers.process import REMOVED, categories, category_of, is_closed, is_open
+from ..ui.elements import segmented_chips, toolbar_group
+from ..trackers.process import categories, category_of, is_closed
 
 # Per-client node-click handler, keyed by client id. A module dict (not
 # app.storage.client, which copies) so the JS-emitted click routes to the
@@ -41,49 +48,10 @@ _COLUMN_PALETTE = (
     "#4f46e5",  # indigo
     "#ea580c",  # orange
 )
-_DONE_COLUMN_TOKENS = {"done", "closed", "resolved", "completed"}
 _DONE_COLOR = "#334155"
 _NO_COLUMN_COLOR = "#475569"
 _TASKS_COLOR = "#1e293b"
 
-
-def _story_progress_map(
-    df: pd.DataFrame, customer: str, count_type: str = "User Story"
-) -> dict:
-    """Map each work item id -> (done_stories, total_stories) over its whole
-    subtree, computed from ALL states (so rollups count hidden/closed items too).
-    `count_type` is the tracker's working level (Azure: User Story, Jira: Story).
-    """
-    full = df[df["customer_name"] == customer]
-    children: dict[int, list[int]] = {}
-    info: dict[int, tuple] = {}
-    for (_, r), category in zip(full.iterrows(), categories(full)):
-        rid = int(r["id"])
-        info[rid] = (str(r.get("type") or ""), str(r.get("state") or ""), category)
-        pid = r.get("parent_id")
-        if pid is not None and not pd.isna(pid):
-            children.setdefault(int(pid), []).append(rid)
-
-    progress: dict[int, tuple] = {}
-    for node_id in info:
-        done = total = 0
-        stack = list(children.get(node_id, []))
-        seen = set()
-        while stack:
-            cur = stack.pop()
-            if cur in seen:
-                continue
-            seen.add(cur)
-            typ, st, category = info.get(cur, ("", "", None))
-            if typ == count_type and category != REMOVED:
-                total += 1
-                # Done by state category OR by done-token status (Jira's
-                # state IS its board column, e.g. "Done").
-                if not is_open(st, category) or st.strip().lower() in _DONE_COLUMN_TOKENS:
-                    done += 1
-            stack.extend(children.get(cur, []))
-        progress[node_id] = (done, total)
-    return progress
 
 # Passed to ui.mermaid:
 #  - useMaxWidth:false -> render at natural (readable) size in the scroll viewport
@@ -166,22 +134,27 @@ def _visible_sub(df, customer, include_closed, focus_id):
     return sub
 
 
-def _is_done_row(r) -> bool:
-    """Grey-out rule: no longer open (by state category) OR sitting in a
-    done-token board column."""
-    if not is_open(r.get("state"), category_of(r.get("state"), r.get("state_category"))):
-        return True
-    return str(r.get("board_column") or "").strip().lower() in _DONE_COLUMN_TOKENS
+def _is_done_row(r, flag_done: bool = False) -> bool:
+    """Grey-out rule: the one Done rule (work_tree.is_done), the rule the
+    progress counts by — so a Resolved item is not done. `flag_done`: the
+    customer's tracker has no process (work_tree.no_process: Jira), so the
+    row's `board_column_done` says whether it is done ("Won't Do" is)."""
+    column = r.get("board_column")
+    return work_tree.is_done(
+        r.get("state"), category_of(r.get("state"), r.get("state_category")),
+        (column.strip() or None) if isinstance(column, str) else None,
+        r.get("board_column_done") if flag_done else None)
 
 
-def column_styles(sub: pd.DataFrame) -> dict:
+def column_styles(sub: pd.DataFrame, flag_done: bool = False) -> dict:
     """Ordered {board-column display name: fill colour} for the non-done columns
-    present in `sub` — drives both the graph classDefs and the legend."""
+    present in `sub` — drives both the graph classDefs and the legend.
+    `flag_done` as _is_done_row's."""
     if sub is None or sub.empty:
         return {}
     seen: dict = {}  # normalised name -> display casing (first seen)
     for _, r in sub.iterrows():
-        if _is_done_row(r):
+        if _is_done_row(r, flag_done):
             continue
         col = str(r.get("board_column") or "").strip()
         if col:
@@ -218,18 +191,23 @@ def build_mermaid(
     include_closed: bool = False,
     focus_id: int | None = None,
     direction: str = "TD",
-    count_type: str = "User Story",
+    progress: dict | None = None,
     task_types: tuple = (),
     open_tasks=frozenset(),
     task_parents: tuple = (),
+    flag_done: bool = False,
 ) -> str:
     """Return a Mermaid flowchart of one customer's work-item hierarchy.
 
     Nodes are coloured by their board column (done items greyed out; items with
-    no column in a neutral slate). An item whose parent isn't in the rendered set
+    no column in a neutral slate). Done is the one Done rule (_is_done_row),
+    `flag_done` where the customer's tracker has no process (work_tree's
+    Levels.flag_done). An item whose parent isn't in the rendered set
     (filtered out, or a non-Epic/Feature/Story parent) becomes a root. When
     focus_id is given, only that item and its descendants are shown. `direction`
-    is a Mermaid flowchart direction (TD = top-down, LR = left-right). Tasks
+    is a Mermaid flowchart direction (TD = top-down, LR = left-right).
+    `progress` is work_tree.progress_map's {id: Progress} for the levels above
+    the working one: those nodes say "2 of 5 done" (none at 0 of 0). Tasks
     (`task_types`) hang off their parent as one count node t<id> ("3 tasks ▸")
     that a click opens — `open_tasks` holds the open parents — the list closed
     by a "＋ task" node a<id>; a `task_parents` item without tasks gets just
@@ -243,10 +221,10 @@ def build_mermaid(
         return ""
 
     present = {int(r["id"]) for _, r in sub.iterrows()}
-    progress = _story_progress_map(df, customer, count_type)
+    progress = progress or {}
 
     # Board-column colouring: one class per column present in this view.
-    col_colors = column_styles(sub)
+    col_colors = column_styles(sub, flag_done)
     col_class = {name.lower(): f"bc{i}" for i, name in enumerate(col_colors)}
 
     header = [f"flowchart {direction}"]
@@ -270,17 +248,16 @@ def build_mermaid(
         wid = int(r["id"])
         title = _sanitize_label(r.get("title"))
         label = f"#{wid}: {title}" if title else f"#{wid}"
-        item_type = str(r.get("type"))
-        # Progress rollup on Epics/Features ("2 of 5 done"). No / or ( ) — those
-        # break Mermaid labels; only whitelist-safe characters here.
-        if item_type in ("Epic", "Feature"):
-            done, total = progress.get(wid, (0, 0))
-            if total:
-                label += f"  {done} of {total} done"
+        # Progress rollup on the levels above the working one ("2 of 5
+        # done"). No / or ( ) — those break Mermaid labels; only
+        # whitelist-safe characters here.
+        rollup = progress.get(wid)
+        if rollup is not None and rollup.total:
+            label += f"  {rollup.done} of {rollup.total} done"
         # Round-edge shape n("..") — softer, matches the app's rounded cards.
         node_lines.append(f'n{wid}("{label}")')
         # Done items grey out; everything else is coloured by its board column.
-        if _is_done_row(r):
+        if _is_done_row(r, flag_done):
             cls = "done"
         else:
             cls = col_class.get(
@@ -324,23 +301,6 @@ def build_mermaid(
         # Thicker, lighter links (belt-and-suspenders with themeVariables.lineColor).
         lines.append("linkStyle default stroke:#94a3b8,stroke-width:2px;")
     return "\n".join(lines)
-
-
-def default_focus_id(
-    df: pd.DataFrame, customer: str, include_closed: bool = False, threshold: int = 60
-) -> int | None:
-    """For a large tree, open focused on the first Epic instead of the whole
-    scatter of every node. Small trees (<= threshold nodes) open whole (None).
-    """
-    if df is None or df.empty or not customer:
-        return None
-    sub = _filtered(df, customer, include_closed)
-    if len(sub) <= threshold:
-        return None
-    epics = sub[sub["type"] == "Epic"].sort_values("id")
-    if epics.empty:
-        return None
-    return int(epics.iloc[0]["id"])
 
 
 def focus_options(
@@ -401,8 +361,11 @@ def create_hierarchy_view(core, get_customer, get_project=lambda: None, on_add=N
         return df[(df["customer_name"] != state["customer"])
                   | DO.project_mask(df, state["customer"], state["project"])]
 
-    if DO is not None and _items() is not None and state["customer"]:
-        state["focus_id"] = default_focus_id(_items(), state["customer"], state["show_closed"])
+    def _default_focus(customer, project):
+        """work_tree's: the tab's first root-level item in a big tree."""
+        return work_tree.tree(DO, customer, project, closed=state["show_closed"]).default_focus
+
+    state["focus_id"] = _default_focus(state["customer"], state["project"])
 
     def _apply_zoom():
         ui.run_javascript(
@@ -421,17 +384,19 @@ def create_hierarchy_view(core, get_customer, get_project=lambda: None, on_add=N
             return
 
         customer, project = state["customer"], state["project"]
-        working = DO.preferred_type(customer, project)
+        levels = work_tree.levels_of(DO, customer, project)
         code = build_mermaid(
             _items(),
             customer,
             include_closed=state["show_closed"],
             focus_id=state["focus_id"],
             direction=state["direction"],
-            count_type=working,
-            task_types=DO.task_types(customer, project),
+            progress=work_tree.progress_map(
+                work_tree.items_of(DO, customer, project), levels),
+            task_types=levels.tasks,
             open_tasks=state["open_tasks"],
-            task_parents=next((lv for lv in DO.levels(customer, project) if working in lv), ()),
+            task_parents=levels.working_types,
+            flag_done=levels.flag_done,
         )
         if not code:
             with ui.column().classes("items-center justify-center w-full").style(
@@ -463,14 +428,15 @@ def create_hierarchy_view(core, get_customer, get_project=lambda: None, on_add=N
             if (DO is not None and _items() is not None)
             else pd.DataFrame()
         )
-        entries = list(column_styles(sub).items())
+        flag_done = work_tree.no_process(DO, state["customer"])
+        entries = list(column_styles(sub, flag_done).items())
         if not sub.empty:
             if any(
-                not _is_done_row(r) and not str(r.get("board_column") or "").strip()
+                not _is_done_row(r, flag_done) and not str(r.get("board_column") or "").strip()
                 for _, r in sub.iterrows()
             ):
                 entries.append(("No column", _NO_COLUMN_COLOR))
-            if any(_is_done_row(r) for _, r in sub.iterrows()):
+            if any(_is_done_row(r, flag_done) for _, r in sub.iterrows()):
                 entries.append(("Done", _DONE_COLOR))
         with ui.row().classes("items-center gap-4 px-1 pb-1 shrink-0"):
             for lbl, color in entries:
@@ -651,14 +617,15 @@ def create_hierarchy_view(core, get_customer, get_project=lambda: None, on_add=N
         _ensure_client_js()
 
     def set_customer(customer, project=None):
-        state["customer"] = customer
-        state["project"] = project
-        state["open_tasks"] = set()
-        state["focus_id"] = (
-            default_focus_id(_items(), customer, state["show_closed"])
-            if (DO is not None and _items() is not None and customer)
-            else None
-        )
+        """Show the tab of `customer`, in its tracker `project` (None for a
+        customer with one). Another tab's tree opens on its default focus
+        with its task lists closed; the same tab's (the Board / Hierarchy
+        toggle) keeps its focus and open task lists, and is drawn again."""
+        if (customer, project) != (state["customer"], state["project"]):
+            state["customer"] = customer
+            state["project"] = project
+            state["open_tasks"] = set()
+            state["focus_id"] = _default_focus(customer, project)
         render_focus_select.refresh()
         _refresh_views()
 

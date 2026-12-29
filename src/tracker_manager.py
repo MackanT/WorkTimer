@@ -13,6 +13,10 @@ from urllib.parse import quote
 
 from .trackers.process import AGILE, from_azure
 
+CLEARABLE_FIELDS = frozenset({"System.AssignedTo", "System.Description"})
+"""The fields an update clears when it gets "" (spec next-ui-build-7, D6 c):
+unassigned, an empty description. None, or a key left out, leaves a field."""
+
 
 def _branch_artifact_url(project_id, repo_id, branch_name) -> str:
     """The vstfs artifact URL that links a git branch to a work item (what
@@ -207,7 +211,10 @@ class TrackerManager:
     def update_work_item_fields(
         self, customer_name, work_item_id, fields, markdown=False
     ):
-        """Update multiple fields of a work item. Returns (True, msg) or (False, msg)."""
+        """Update multiple fields of a work item. Returns (True, msg) or (False, msg).
+
+        In `fields`, None (or a key left out) leaves a field and "" clears the
+        assignee or the description, on every tracker (CLEARABLE_FIELDS)."""
         client = self._get_client(customer_name)
         if not client:
             return (False, f"No tracker connection for {customer_name}")
@@ -327,6 +334,17 @@ class TrackerManager:
             return (False, f"No tracker connection for {customer_name}")
         return client.set_board_column(work_item_id, column_name)
 
+    def move_to_column(
+        self, customer_name: str, work_item_id: int, column_name: str
+    ) -> tuple:
+        """Move a work item to a board column, as set_board_column, and tell
+        the state the move gave it: (status, msg, state or None) — None when
+        refused or not told (TrackerProvider.move_to_column)."""
+        client = self._get_client(customer_name)
+        if not client:
+            return (False, f"No tracker connection for {customer_name}", None)
+        return client.move_to_column(work_item_id, column_name)
+
 
 class AzureDevOpsClient:
     def __init__(
@@ -354,6 +372,9 @@ class AzureDevOpsClient:
         self._repos_cache: dict = {}
         # Each covered project's process (levels, boards, states), at connect().
         self._processes: dict = {}
+        # (project, board) → its split columns' names, recorded with the
+        # columns (get_board_columns_via_team_autodetect).
+        self._split_columns: dict = {}
 
     def connect(self):
         # Create a connection to the Azure DevOps organization
@@ -950,27 +971,39 @@ class AzureDevOpsClient:
 
         Args:
             work_item_id: ID of the work item to update
-            fields: Dictionary of field names to values (e.g., {"System.State": "Active"})
+            fields: Dictionary of field names to values (e.g., {"System.State": "Active"}).
+                None, or a key left out, leaves a field as it is. "" clears the
+                fields in CLEARABLE_FIELDS (unassigns, empties the description)
+                and leaves any other field, which can't be empty (a state).
             markdown: Whether to format System.Description as markdown
 
         Returns (True, message) on success; (False, message) on failure.
         """
         try:
             patch_document = []
+            sent = []
 
             # Add each field to the patch document
-            for field_name, value in fields.items():
-                if value is not None and value != "":
-                    patch_document.append(
-                        {
-                            "op": "add",
-                            "path": f"/fields/{field_name}",
-                            "value": value,
-                        }
-                    )
+            for field_name, value in (fields or {}).items():
+                if value is None:
+                    continue
+                if value == "" and field_name not in CLEARABLE_FIELDS:
+                    continue
+                # "add" sets the field, to "" as well: that is how Azure DevOps
+                # clears one (Work Items - Update's "Reset an identity field"
+                # example is {"op": "add", "path": "/fields/System.AssignedTo",
+                # "value": ""}), whether or not the field has a value now.
+                patch_document.append(
+                    {
+                        "op": "add",
+                        "path": f"/fields/{field_name}",
+                        "value": value,
+                    }
+                )
+                sent.append(field_name)
 
             # If updating description and markdown is True, set the format
-            if markdown and "System.Description" in fields:
+            if markdown and "System.Description" in sent:
                 patch_document.append(
                     {
                         "op": "add",
@@ -987,8 +1020,7 @@ class AzureDevOpsClient:
                 patch_document, int(work_item_id), project=self.project_for(work_item_id)
             )
 
-            field_names = list(fields.keys())
-            self.log.info(f"Updated fields {field_names} for work item {work_item_id}")
+            self.log.info(f"Updated fields {sent} for work item {work_item_id}")
             return (True, f"Updated work item {work_item_id} successfully")
 
         except AzureDevOpsServiceError as e:
@@ -1038,6 +1070,16 @@ class AzureDevOpsClient:
 
         Returns (True, message) or (False, message).
         """
+        ok, message, _state = self.move_to_column(work_item_id, column_name)
+        return (ok, message)
+
+    def move_to_column(self, work_item_id: int, column_name: str) -> tuple:
+        """set_board_column's move (one GET, one PATCH), also telling the
+        state the column gave the item: Azure maps each board column to a
+        state, so a move can change it (spec next-ui-build-7 D17's Q32). The
+        state is the PATCH answer's System.State, the answer set_board_column
+        reads System.BoardColumn from. Returns (True, message, state or None)
+        or (False, message, None)."""
         try:
             token = base64.b64encode(
                 f":{self.personal_access_token}".encode("ascii")
@@ -1051,7 +1093,7 @@ class AzureDevOpsClient:
             )
             get_resp = requests.get(get_url, headers=headers, timeout=30)
             if get_resp.status_code != 200:
-                return (False, f"Could not fetch work item: {get_resp.text}")
+                return (False, f"Could not fetch work item: {get_resp.text}", None)
 
             fields = get_resp.json().get("fields", {})
 
@@ -1072,6 +1114,7 @@ class AzureDevOpsClient:
                     f"#{work_item_id} isn't on a team board yet (new items get "
                     "board fields when the board next loads) — open the board "
                     "in Azure DevOps once, or check the item's area path",
+                    None,
                 )
 
             # Step 2 — patch the Kanban.Column field
@@ -1103,23 +1146,25 @@ class AzureDevOpsClient:
             )
 
             if patch_resp.status_code in (200, 201):
-                actual = patch_resp.json().get("fields", {}).get("System.BoardColumn")
+                answered = patch_resp.json().get("fields", {}) or {}
+                actual = answered.get("System.BoardColumn")
+                state = str(answered.get("System.State") or "").strip() or None
                 self.log.info(
                     f"Moved work item {work_item_id} to '{column_name}' "
-                    f"(board confirms: '{actual}')"
+                    f"(board confirms: '{actual}', state '{state}')"
                 )
-                return (True, f"Moved work item {work_item_id} to '{column_name}'")
+                return (True, f"Moved work item {work_item_id} to '{column_name}'", state)
             else:
                 try:
                     error_msg = patch_resp.json().get("message", patch_resp.text)
                 except Exception:
                     error_msg = patch_resp.text or f"HTTP {patch_resp.status_code}"
                 self.log.error(f"Board column update failed: {error_msg}")
-                return (False, f"Error: {error_msg}")
+                return (False, f"Error: {error_msg}", None)
 
         except Exception as e:
             self.log.error(f"Error moving work item to board column: {e}")
-            return (False, f"Error: {e}")
+            return (False, f"Error: {e}", None)
 
     def get_board_columns_via_team_autodetect(self, board_type: str = None,
                                               project: str = None) -> tuple:
@@ -1139,11 +1184,21 @@ class AzureDevOpsClient:
                     continue
                 board_detail = work_client.get_board(team_context, stories_board.id)
                 columns = [c.name for c in board_detail.columns]
+                self._split_columns[project, board_type] = {
+                    c.name for c in board_detail.columns if getattr(c, "is_split", False)}
                 return (True, columns)
 
             return (False, f"No board '{board_type}' found in any team")
         except Exception as e:
             self.log.error(f"Fallback board column fetch failed: {e}")
             return (False, f"Error: {e}")
+
+    def split_columns(self, board_type: str, project: str = None) -> set:
+        """The split columns (Azure's isSplit: a Doing and a Done half) of
+        the board `board_type` in `project`, one of this customer's (default:
+        the main one), as the last read of its columns found them — none
+        before its columns are read. No network call."""
+        known = getattr(self, "_split_columns", {})
+        return set(known.get((self._target_project(project), board_type), ()))
 
     # TrackerManager should not itself implement update logic; calls go to AzureDevOpsClient

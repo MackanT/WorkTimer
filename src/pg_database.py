@@ -3646,6 +3646,23 @@ class PgDatabase:
             order by c.customer_name collate "C"
             """)
 
+    def get_work_items_last_synced(self) -> pd.DataFrame:
+        """Per customer_name: when a sync last wrote any of its cached items
+        (last_synced, ISO, UTC), the latest synced_at. Every insert and
+        upsert of update_devops_data sets it, and a sync that found no
+        changes writes nothing, so it is never later than the last sync. The
+        Board's tabs show it (spec next-ui-build-7 D17's Q30); the watermark
+        stays the incremental sync's starting point."""
+        return self.fetch_query(
+            """
+            select c.customer_name,
+                   to_char(max(w.synced_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+                       as last_synced
+            from work_items w join customers c on c.key_customer = w.fk_customer
+            group by c.key_customer, c.customer_name
+            order by c.customer_name collate "C"
+            """)
+
     def update_devops_data(self, df: pd.DataFrame, mode: str = "replace"):
         """Write synced work items. 'replace' swaps the whole cache (a full
         sync); 'append' and 'merge' upsert by customer and id. Rows of a

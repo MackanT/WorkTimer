@@ -10,12 +10,16 @@
  * FormOpener, and the form goes when another page is shown. The token warning
  * (TokenWarning.tsx) sits here too, over every page, and its Update tracker
  * opens the tracker's form on whichever page is shown.
+ *
+ * The Toaster sits in a top-level element of its own, which an open modal
+ * never hides from screen readers (Notifications says why).
  */
 import {
   Link,
   makeStyles,
   mergeClasses,
   OverlayDrawer,
+  PortalMountNodeProvider,
   Toast,
   Toaster,
   ToastTitle,
@@ -24,6 +28,7 @@ import {
   useToastController,
 } from "@fluentui/react-components";
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router";
 import { FormHost, FormOpener } from "../forms/FormHost";
 import { TokenWarning } from "../time/TokenWarning";
@@ -55,6 +60,15 @@ const useStyles = makeStyles({
     width: "272px",
     maxWidth: "85vw",
     backgroundColor: tokens.colorNeutralBackground3,
+  },
+  // The Toaster's own element (Notifications), over every modal's layer: each
+  // of Fluent's portals takes z-index 1000000, and this element comes before
+  // a drawer opened later. No size of its own: the toasts are fixed.
+  toasts: {
+    position: "fixed",
+    top: 0,
+    left: 0,
+    zIndex: 1000001,
   },
 });
 
@@ -106,9 +120,40 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The one Toaster: notify() shows its notifications here. */
+/**
+ * The attribute that keeps a top-level element readable while a modal is
+ * open. Tabster has no name for it: Fluent's modals give it a check for this
+ * attribute (DangerousNeverHiddenAttribute in @fluentui/react-tabster, which
+ * useDangerousNeverHidden_unstable sets; react-components does not export it).
+ */
+const NEVER_HIDDEN = "data-tabster-never-hide";
+
+/**
+ * The one Toaster: notify() shows its notifications here.
+ *
+ * It lives in a child of the body of its own, marked NEVER_HIDDEN (spec
+ * next-ui-build-7, ticket 36). While a modal is open (a FormDrawer, a
+ * dialog), Fluent's focus manager, Tabster, marks every other child of the
+ * body aria-hidden within 250 ms of any change: the page's root, which held
+ * the Toaster's live region, and the toasts' own portal. A toast posted from
+ * an open drawer ("Comment added") was then neither read out nor reachable.
+ * Now the live region is rendered into this element, and the toasts' portal
+ * inside it (PortalMountNodeProvider), so both stay readable.
+ */
 function Notifications({ phone }: { phone: boolean }) {
   const { dispatchToast } = useToastController(TOASTER_ID);
+  const styles = useStyles();
+  const [host] = useState(() => {
+    const element = document.createElement("div");
+    element.className = styles.toasts;
+    element.setAttribute(NEVER_HIDDEN, "");
+    return element;
+  });
+  useEffect(() => {
+    document.body.appendChild(host);
+    return () => host.remove();
+  }, [host]);
+  // After the Toaster's own effects (a child's run first), so it listens already.
   useEffect(
     () =>
       setNotifier(({ text, intent, sticky }) => {
@@ -126,5 +171,10 @@ function Notifications({ phone }: { phone: boolean }) {
       }),
     [dispatchToast],
   );
-  return <Toaster toasterId={TOASTER_ID} position={phone ? "bottom" : "bottom-end"} />;
+  return createPortal(
+    <PortalMountNodeProvider value={host}>
+      <Toaster toasterId={TOASTER_ID} position={phone ? "bottom" : "bottom-end"} />
+    </PortalMountNodeProvider>,
+    host,
+  );
 }

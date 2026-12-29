@@ -11,9 +11,24 @@ Cloud REST API (v3). Scope of this first iteration:
           Microsoft.VSTS.Common.Priority, System.Tags) — `_translate_fields`
           maps them. Board moves and state changes are workflow *transitions*
           in Jira; when the workflow forbids one, the move fails with the
-          allowed targets listed. Descriptions are written as minimal ADF
-          (paragraphs + line breaks) — saving over a richly-formatted Jira
-          description flattens it. Attachments remain unsupported.
+          allowed targets listed. Descriptions are written from markdown as
+          ADF (_text_to_adf): paragraphs with line breaks, headings, bullet,
+          numbered and task lists, quotes, fenced code blocks, rules,
+          tables, bold / italic / inline code / links, and an image on a
+          line of its own as external media. Saving over a richly formatted
+          Jira description (an update sends it only when it was edited) can
+          still lose what that does not write: nested lists flatten to one
+          level, panels, mentions, emoji, colours and other marks to their
+          text, and images uploaded in Jira itself (file media) go. In an
+          update, None or a key left out leaves a field, and "" clears the
+          description and the assignee (both set to null).
+  ATTACHMENTS — per issue, as Jira keeps them (attachments_require_item):
+          upload_attachment needs the issue and returns its authenticated
+          content URL, which the description embeds as external media and
+          the app's preview fetches through fetch_attachment. On the add form
+          the issue doesn't exist yet, so its images are staged, uploaded to
+          it right after the create, and the description saved again with
+          their URLs.
 
 Credentials (v1 — reuses the existing customer columns, no schema change):
   pat_token = "email:api-token"   (Jira basic auth needs both, packed)
@@ -26,6 +41,8 @@ Field mapping notes:
   - `board_column` is the status name and `board_column_done` comes from the
     status category — Jira boards group statuses into columns, and
     status-as-column is the faithful v1 without the Agile board-config API.
+    `done_statuses` names the statuses in the Done category, so a move
+    records done in WorkTimer's copy as the next sync would.
   - `id` is Jira's internal numeric issue id (satisfies the integer git_id
     contract); the human key (ABC-123) appears in titles/URLs.
 """
@@ -51,10 +68,16 @@ _SEARCH_FIELDS = (
 def _adf_text(node, limit: int = 2000) -> str:
     """ADF (Atlassian Document Format) → markdown-ish text — the read-side
     counterpart of _text_to_adf, so a Jira description survives a WorkTimer
-    edit round trip (headings, lists, quotes, code, bold/italic/links,
-    attachment images). Feeds the search cache, the description editor and
-    comment display. Still lossy for constructs outside that set (tables,
-    panels, file-type media) — those flatten to their text."""
+    edit round trip: paragraphs, headings, bullet and numbered lists, task
+    lists (`- [ ]` / `- [x]`), quotes, code blocks, rules, tables (markdown
+    table lines, a `| --- |` line under a first row of tableHeader cells,
+    each cell's text on one line), bold/italic/inline code/links and external
+    images (the attachment URLs). Feeds the search cache, the description
+    editor and comment display. Lossy only outside that set: panels,
+    mentions, emoji and other nodes flatten to their text, a nested list
+    keeps its indent here but flattens when written back, and file-type
+    media (images uploaded in Jira itself, which carry no URL) are left
+    out."""
 
     def _inline(n) -> str:
         t = n.get("type")
@@ -305,11 +328,15 @@ def _md_paragraph(lines: list) -> dict:
 
 def _text_to_adf(text) -> dict:
     """Markdown → ADF (Jira Cloud's only write format). Covers what the
-    app's editor toolbar produces — headings, bullet/numbered lists, quotes,
-    fenced code blocks, rules, bold/italic/inline code/links — plus
-    standalone image lines, which become EXTERNAL media (e.g. the
-    authenticated issue-attachment URLs upload_attachment returns). Unknown
-    constructs survive as literal text; nothing is dropped."""
+    app's editor toolbar produces — paragraphs with line breaks, headings,
+    bullet/numbered lists (a nested one flattens to one level), task lists
+    (`- [ ]` / `- [x]` lines → a taskList of TODO / DONE items), quotes,
+    fenced code blocks, rules, tables (`| a | b |` lines; a second row of
+    `| --- |` cells makes the first a header row, its alignment dropped),
+    bold/italic/inline code/links — plus standalone image lines, which
+    become EXTERNAL media (e.g. the authenticated issue-attachment URLs
+    upload_attachment returns). Unknown constructs survive as literal text;
+    no text is dropped."""
     lines = str(text or "").splitlines()
     content: list = []
     para: list = []
@@ -550,6 +577,9 @@ class JiraProvider(TrackerProvider):
         # column / state dropdowns) — each fetched once, per provider.
         self._issue_types_cache: list | None = None
         self._statuses_cache: list | None = None
+        # Each status's category key ("new", "indeterminate", "done"), from
+        # the same call as the names and cached beside them: done_statuses.
+        self._status_categories: dict | None = None
 
     # ── identity / classification ─────────────────────────────────────────
     @classmethod
@@ -755,6 +785,7 @@ class JiraProvider(TrackerProvider):
             # category by first appearance.
             category_order = {"new": 0, "indeterminate": 1, "done": 2}
             seen: dict = {}
+            categories: dict = {}
             for itype in data if isinstance(data, list) else []:
                 for st in itype.get("statuses") or []:
                     nm = st.get("name")
@@ -764,8 +795,10 @@ class JiraProvider(TrackerProvider):
                     seen[nm.lower()] = (
                         category_order.get(cat, 1), len(seen), nm
                     )
+                    categories[nm] = cat
             if seen:
                 names = [nm for _, _, nm in sorted(seen.values())]
+                self._status_categories = categories
                 self._statuses_cache = names
                 return (True, list(names))
             return (False, "No statuses found for the project")
@@ -778,6 +811,19 @@ class JiraProvider(TrackerProvider):
         offer the project's statuses, not Azure's New/Active/... names."""
         ok, cols = self.get_board_columns_via_team_autodetect()
         return list(cols) if ok else super().state_options()
+
+    def done_statuses(self, project=None):
+        """The project's statuses in Jira's Done category (statusCategory
+        "done": a "Won't Do" counts, a "Closed" in another category does
+        not), as fetch_work_items sets board_column_done. From the statuses
+        call the board columns make, its categories cached beside the names:
+        no second call once the columns are read. Its names as Jira writes
+        them, compared case aside (`project` aside: one project per
+        customer). None when the statuses can't be read."""
+        ok, _names = self.get_board_columns_via_team_autodetect()
+        if not ok or self._status_categories is None:
+            return None
+        return frozenset(nm for nm, cat in self._status_categories.items() if cat == "done")
 
     # ── comments ──────────────────────────────────────────────────────────
     def get_work_item_comments(self, work_item_id):
@@ -904,16 +950,23 @@ class JiraProvider(TrackerProvider):
         )
         return (True, f"Moved to '{target}'")
 
-    def _translate_fields(self, azure_fields: dict) -> tuple:
+    def _translate_fields(self, azure_fields: dict, clear: bool = False) -> tuple:
         """(jira_fields, warnings) from the handler layer's Azure-era field
         names. System.State is NOT handled here — a status change is a
-        workflow transition, not a field write."""
+        workflow transition, not a field write.
+
+        None, or a key left out, sends nothing. With `clear` (an update), ""
+        clears the description and the assignee: each is sent as null, which
+        Jira's edit takes for an empty field. Without it (a create, whose
+        form sends "" for "no assignee") "" sends nothing, as before."""
         out: dict = {}
         warnings: list = []
         src = azure_fields or {}
         desc = src.get("System.Description")
         if desc:
             out["description"] = _text_to_adf(desc)
+        elif clear and desc == "":
+            out["description"] = None
         pr = src.get("Microsoft.VSTS.Common.Priority")
         if pr:
             try:
@@ -929,6 +982,8 @@ class JiraProvider(TrackerProvider):
                 out["assignee"] = {"accountId": account_id}
             else:
                 warnings.append(f"no Jira user found for '{assignee}'")
+        elif clear and assignee == "":
+            out["assignee"] = None  # unassigned
         tags = src.get("System.Tags")
         if tags:
             labels = [  # Jira labels can't contain spaces
@@ -944,7 +999,9 @@ class JiraProvider(TrackerProvider):
                     additional_fields=None, markdown=False, parent=None,
                     project=None):
         """Create an issue at the given hierarchy level. `markdown` is
-        accepted for signature parity — text becomes minimal ADF either way.
+        accepted for signature parity — the text is markdown either way,
+        written as ADF by _text_to_adf (what it writes and what it can't:
+        the module header).
         The success message keeps the Azure-era 'ID <n>' shape the handler
         layer regexes for the initial board-column move."""
         try:
@@ -1037,10 +1094,12 @@ class JiraProvider(TrackerProvider):
     def update_work_item_fields(self, work_item_id, fields, markdown=False):
         """Update an issue from Azure-era field names. Field writes that
         succeed stay written even when a requested state transition is
-        forbidden — that comes back as a warning in the message."""
+        forbidden — that comes back as a warning in the message. None, or a
+        key left out, leaves a field; "" clears the description and the
+        assignee (_translate_fields)."""
         try:
             issue_id = int(work_item_id)
-            payload, warnings = self._translate_fields(fields)
+            payload, warnings = self._translate_fields(fields, clear=True)
             if payload:
                 self._request(
                     "PUT", f"/rest/api/3/issue/{issue_id}",

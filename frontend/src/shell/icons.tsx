@@ -55,6 +55,9 @@ const PATHS = {
   pause: "M8 5v14M16 5v14",
   play: "M7 5l12 7l-12 7z",
   search: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-4-4",
+  // Spec next-ui-build-7, ticket 13: the mockup's path for the Board page's
+  // Hierarchy toggle (a tree; the Board button has `board`).
+  tree: "M4 4h6v4H4zM14 10h6v4h-6zM14 17h6v4h-6zM7 8v11h7M7 12h7",
 } as const;
 
 export type IconName = keyof typeof PATHS;

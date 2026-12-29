@@ -10,7 +10,7 @@ from .trackers.base import DEFAULT_STATE_OPTIONS, DEFAULT_TYPE_HIERARCHY, board_
 from .trackers.process import (AGILE, TASK_LEVEL, WORKING_LEVEL, Level, Process, categories,
                                 combined_column, combined_level, combined_levels, first_state,
                                 from_types, guess_category, is_open)
-from .trackers.registry import available_providers, get_provider_class
+from .trackers.registry import available_providers, create_provider_for_row, get_provider_class
 from collections import defaultdict
 from dataclasses import dataclass
 import asyncio
@@ -83,6 +83,28 @@ def _default_processes() -> tuple:
     Epic, Story, Sub-task) — where a type's name says its level."""
     classes = [get_provider_class(key) for key in available_providers()]
     return (AGILE, *(from_types(cls.type_hierarchy(), cls.preferred_type()) for cls in classes))
+
+
+# The log of the providers _has_process builds only to look at: TrackerManager
+# builds each again, and logs what it finds (an unknown tracker, a malformed
+# token) once.
+_UNCONNECTED_LOG = logging.getLogger(__name__ + ".unconnected")
+_UNCONNECTED_LOG.addHandler(logging.NullHandler())
+_UNCONNECTED_LOG.propagate = False
+
+
+def _has_process(row) -> bool | None:
+    """Whether the tracker a customers row uses has a process to read (Azure
+    DevOps, the Demo's Webshop) or none (Jira, the Demo's Helpdesk: a
+    DemoJiraProvider), told without connecting: its provider as the registry
+    and from_customer_row build it for TrackerManager, asked before it
+    connects (an unconnected Azure DevOps one answers Agile). None when the
+    row builds no provider: no credentials, or an unknown tracker."""
+    try:
+        provider = create_provider_for_row(row, _UNCONNECTED_LOG)
+        return None if provider is None else provider.process() is not None
+    except Exception:
+        return None
 
 
 @dataclass
@@ -225,6 +247,13 @@ class TrackerEngine:
         self._first_sync_task: asyncio.Task | None = None
         # refresh_tracker_data() calls under way, waiting for their turn included.
         self._syncs_under_way = 0
+        # {customer: its tracker row's name}, read at setup_manager — every
+        # enabled customer with a tracker, connected or not.
+        self._tracker_names: dict = {}
+        # {customer: whether its tracker has a process (_has_process)}, read
+        # at setup_manager from the rows TrackerManager connects, before it
+        # does: task_types() of a customer that is not connected.
+        self._has_process: dict = {}
 
     @property
     def sync_running(self) -> bool:
@@ -312,6 +341,20 @@ class TrackerEngine:
             True if customer has active DevOps connection
         """
         return bool(self.manager and customer_name in self.manager.clients)
+
+    def connected(self, customer_name: str) -> bool:
+        """The customer has a live connection to its own tracker — False
+        while the trackers connect, when its connection failed, or when it
+        has no tracker."""
+        return bool(customer_name) and self._client(customer_name) is not None
+
+    def tracker_name(self, customer_name: str) -> str | None:
+        """The name of the customer's tracker row ("Granvik DevOps"), which
+        refusals and the not-connected banner name — known also when its
+        connection failed or its token is missing, from the rows
+        setup_manager read. None for a customer without a tracker, or before
+        setup_manager ran."""
+        return getattr(self, "_tracker_names", {}).get(customer_name)
 
     def projects(self, customer_name: str) -> list:
         """The customer's tracker projects, main first: its connection's —
@@ -427,7 +470,11 @@ class TrackerEngine:
             by_chip.setdefault(chip(wtype), []).append(wtype)
         above = dict.fromkeys(lv.name for p in known for lv in p.portfolio)
         levels = [Level(name, tuple(by_chip[name])) for name in above if name in by_chip]
-        levels.append(Level(WORKING_LEVEL, tuple(by_chip.get(WORKING_LEVEL, ()))
+        # The working level's default first (preferred_type): a type some
+        # tracker works at (User Story, Story), whatever the cache's order.
+        working = {p.working_type for p in known}
+        levels.append(Level(WORKING_LEVEL, tuple(sorted(by_chip.get(WORKING_LEVEL, ()),
+                                                        key=lambda t: t not in working))
                             or (DEFAULT_TYPE_HIERARCHY[-1],)))
         if TASK_LEVEL in by_chip:
             levels.append(Level(TASK_LEVEL, tuple(by_chip[TASK_LEVEL]), tasks=True))
@@ -531,6 +578,14 @@ class TrackerEngine:
             self.log.error(f"Error starting DevOps scheduled tasks: {e}")
 
     async def setup_manager(self):
+        # Each customer's tracker name first, for tracker_name(): also those
+        # whose token is missing or unreadable, or whose connection fails. A
+        # label, so a failed read never stops the trackers connecting.
+        try:
+            names = await self.query_engine.function_db("get_customer_tracker_names")
+            self._tracker_names = dict(names or {})
+        except Exception as e:
+            self.log.warning(f"Could not read the customers' tracker names: {e}")
         # A customer's connection comes from its linked tracker; the legacy
         # per-customer columns remain the fallback for unlinked customers
         # (pre-migration rows, or an unfinished setup).
@@ -545,6 +600,11 @@ class TrackerEngine:
                 lambda v: decrypt_pat(v, self.query_engine.file_name, self.log)
             )
             df = df[df["pat_token"] != ""]
+        # Which trackers have a process, read before connecting: a customer
+        # whose connection then fails, or is still being made, gets its own
+        # tracker's task level (task_types).
+        self._has_process = {row["customer_name"]: has for _, row in df.iterrows()
+                             if (has := _has_process(row)) is not None}
         # TrackerManager.__init__ connects to every org (network I/O) — keep it
         # off the event loop so the UI stays responsive during startup.
         self.manager = await asyncio.to_thread(TrackerManager, df, self.log)
@@ -620,6 +680,37 @@ class TrackerEngine:
         client = self._client(customer_name)
         return client.process(project) if client is not None else None
 
+    def has_process(self, customer_name: str) -> bool | None:
+        """Whether the customer's tracker has a process to read (Azure
+        DevOps, the Demo's Webshop) or none (Jira, the Demo's Helpdesk):
+        connected, its connection's; not connected, the tracker its customers
+        row names, as setup_manager read it before connecting (_has_process).
+        None when not known: no tracker, or before the trackers were read."""
+        if not customer_name:
+            return None
+        client = self._client(customer_name)
+        if client is not None:
+            return client.process() is not None
+        return getattr(self, "_has_process", {}).get(customer_name)
+
+    def done_statuses(self, customer_name: str, project: str | None = None):
+        """The statuses in the Done category of the customer's tracker (Jira's
+        statusCategory "done"), for a tracker whose status is its column
+        (TrackerProvider.done_statuses); None when not connected, or when the
+        tracker names none or can't read them. May do one blocking HTTP call
+        (Jira's statuses, on a cache miss) — call via to_thread from async
+        code."""
+        client = self._client(customer_name) if customer_name else None
+        done = getattr(client, "done_statuses", None)
+        if done is None:
+            return None
+        try:
+            statuses = done(project)
+        except Exception as e:
+            self.log.error(f"Done statuses failed for {customer_name}: {e}")
+            return None
+        return frozenset(statuses) if statuses is not None else None
+
     def state_options(self, customer_name: str | None = None, project: str | None = None,
                       wtype: str | None = None) -> list:
         """State names for a customer's tracker — of one type, in one of its
@@ -637,52 +728,87 @@ class TrackerEngine:
                 self.log.error(f"State options failed for {customer_name}: {e}")
         return list(DEFAULT_STATE_OPTIONS)
 
+    # preferred_type, type_hierarchy, levels and task_types ask the customer's
+    # own connection only (spec next-ui-build-7 D3): a customer that is not
+    # connected has its own cached items' levels (_cached_levels), never
+    # another customer's tracker's — but no task level where its tracker has
+    # no process (Jira), as when it is connected. Without a customer: any
+    # connection, as before (the command palette's presets), else the
+    # default hierarchy.
+
     def preferred_type(self, customer_name: str | None = None, project: str | None = None) -> str:
         """The default board level for a customer's tracker project (User
         Story on Agile, Issue on Basic, Story for Jira — its Sub-task leaf is
-        auxiliary)."""
-        client = self._client(customer_name) or self._client()
+        auxiliary); not connected: its cached working level's."""
+        client = self._client(customer_name)
         if client is None:
-            return DEFAULT_TYPE_HIERARCHY[-1]
+            return self._cached_levels(customer_name, project).working_type
         process = client.process(project)
         return process.working_type if process else client.preferred_type()
 
     def type_hierarchy(self, customer_name: str | None = None, project: str | None = None) -> tuple:
         """Work-item types root → the working level for a customer's tracker
-        project (falls back to the default hierarchy when no provider is
-        connected) — the task level apart: task_types(). UI code should
-        consume this instead of hard-coding Epic/Feature/User Story."""
-        client = self._client(customer_name) or self._client()
+        project — not connected: its cached items' (the default hierarchy
+        when none is cached) — the task level apart: task_types(). UI code
+        should consume this instead of hard-coding Epic/Feature/User Story."""
+        client = self._client(customer_name)
         if client is None:
-            return DEFAULT_TYPE_HIERARCHY
+            return self._cached_levels(customer_name, project).types
         process = client.process(project)
         return process.types if process else client.type_hierarchy()
 
     def levels(self, customer_name: str | None = None, project: str | None = None) -> list:
         """Each work-item level's types root → leaf, the task level included —
-        one type per level for a tracker without a process."""
-        client = self._client(customer_name) or self._client()
-        process = client.process(project) if client is not None else None
+        one type per level for a tracker without a process; not connected:
+        its cached items' levels."""
+        client = self._client(customer_name)
+        if client is None:
+            return [level.types for level in self._cached_levels(customer_name, project).levels]
+        process = client.process(project)
         if process is None:
             return [(t,) for t in self.type_hierarchy(customer_name)]
         return [level.types for level in process.levels]
 
+    def split_columns(self, customer_name: str, project: str | None, wtype: str) -> set[str]:
+        """The split columns (a Doing and a Done half) of the board `wtype`'s
+        cards live on, in the customer's `project` — as its tracker read
+        them with the columns. Empty when the customer is not connected, on
+        the task level (no board), or for a tracker without them (Jira)."""
+        client = self._client(customer_name) if customer_name else None
+        split = getattr(client, "split_columns", None)
+        if split is None:
+            return set()
+        process = self.process(customer_name, project)
+        board = process.board(wtype) if process else wtype
+        if not board:
+            return set()
+        return set(split(board, project) or ())
+
     def task_types(self, customer_name: str | None = None, project: str | None = None) -> tuple:
         """The types on the level below the working one (Task; Bug where a
-        team tracks bugs with tasks) — none for a tracker without one."""
+        team tracks bugs with tasks) — none for a tracker without a process
+        (Jira), connected or not; not connected: its cached items' task
+        level (_cached_levels), never another customer's, unless the tracker
+        its row names has no process (setup_manager)."""
+        if self._client(customer_name) is None:
+            if customer_name and getattr(self, "_has_process", {}).get(customer_name) is False:
+                return ()
+            return self._cached_levels(customer_name, project).task_types
         process = self.process(customer_name, project)
         return process.task_types if process else ()
 
     def _state_categories(self, df: pd.DataFrame) -> pd.Series:
         """Each item's state category (Proposed, InProgress, Resolved,
         Completed, Removed) from its project's process — guessed from the
-        state's name where there is none."""
+        state's name where there is none: a tracker without one (Jira), or a
+        customer that is not connected, never from another customer's."""
         def category(row):
-            process = self.process(row["customer_name"], row.get("project"))
+            customer = row["customer_name"]
+            process = self.process(customer, row.get("project")) if customer else None
             return (process.category(row["type"], row["state"]) if process
                     else guess_category(row["state"]))
 
-        if self._client() is None:
+        if self._client() is None:  # nothing connected
             return df["state"].map(guess_category)
         return df.apply(category, axis=1)
 

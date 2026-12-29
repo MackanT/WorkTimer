@@ -30,6 +30,7 @@ export const ACCENT_KEY = "worktimer.accent";
 // Each page is its own chunk, loaded when it is first shown: the shell comes
 // up at once, and no chunk of the build grows past Vite's warning size.
 const TimePage = lazy(() => import("./pages/TimePage").then((m) => ({ default: m.TimePage })));
+const BoardPage = lazy(() => import("./pages/BoardPage").then((m) => ({ default: m.BoardPage })));
 const ReportsPage = lazy(() =>
   import("./pages/ReportsPage").then((m) => ({ default: m.ReportsPage })),
 );
@@ -126,6 +127,10 @@ function AppRoot() {
             <Routes>
               <Route index element={<Navigate to="/time" replace />} />
               <Route path="time" element={<TimePage />} />
+              {/* The Board and its Hierarchy, one page whose view follows the
+                  address (spec next-ui-build-7 D9). */}
+              <Route path="board" element={<BoardPage />} />
+              <Route path="board/hierarchy" element={<BoardPage />} />
               <Route path="reports" element={<ReportsPage />} />
               {/* Settings, a section of it, and a doc of Help (spec next-ui-build-5
                   D10): SettingsPage reads the section and says when there is none

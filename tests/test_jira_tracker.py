@@ -258,6 +258,71 @@ def test_board_columns_come_from_project_statuses(monkeypatch):
     assert columns == ["To Do", "In Progress", "Done"]
 
 
+_STATUSES_WITH_WONT_DO = [  # a workflow whose Done category holds Won't Do, not Closed
+    {"name": "Story", "statuses": [
+        {"name": "To Do", "statusCategory": {"key": "new"}},
+        {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        {"name": "Closed", "statusCategory": {"key": "indeterminate"}},
+        {"name": "Done", "statusCategory": {"key": "done"}},
+        {"name": "Won't Do", "statusCategory": {"key": "done"}},
+    ]},
+    {"name": "Sub-task", "statuses": [
+        {"name": "done", "statusCategory": {"key": "done"}},  # Done again, case aside
+        {"name": "To Do", "statusCategory": {"key": "new"}},
+    ]},
+]
+
+
+def _statuses_provider(monkeypatch, payload) -> tuple:
+    """(a provider whose /statuses call answers `payload`, the paths it asked)."""
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    calls = []
+
+    def _fake_request(method, path, **kw):
+        calls.append(path)
+        return payload
+    monkeypatch.setattr(p, "_request", _fake_request)
+    return p, calls
+
+
+def test_done_statuses_are_the_done_category_from_the_column_listing(monkeypatch):
+    """Jira's Done category (spec next-ui-build-7 D17's Q28): a "Won't Do" in
+    it is done, a "Closed" outside it is not, as fetch_work_items sets
+    board_column_done. The columns' statuses call gives both: no second one."""
+    p, calls = _statuses_provider(monkeypatch, _STATUSES_WITH_WONT_DO)
+
+    status, columns = p.get_board_columns_via_team_autodetect()
+    assert status is True
+    assert columns == ["To Do", "In Progress", "Closed", "Done", "Won't Do"]
+    assert p.done_statuses() == {"Done", "Won't Do"}
+    assert p.done_statuses("ABC") == {"Done", "Won't Do"}  # one project per customer
+    assert "Closed" not in p.done_statuses()
+    assert calls == ["/rest/api/3/project/ABC/statuses"]  # one call for all of it
+
+
+def test_done_statuses_first_read_the_statuses_once(monkeypatch):
+    p, calls = _statuses_provider(monkeypatch, _STATUSES_WITH_WONT_DO)
+
+    assert p.done_statuses() == {"Done", "Won't Do"}
+    assert p.get_board_columns_via_team_autodetect()[0] is True
+    assert p.state_options() == ["To Do", "In Progress", "Closed", "Done", "Won't Do"]
+    assert len(calls) == 1
+
+
+def test_done_statuses_are_not_known_when_the_statuses_cannot_be_read(monkeypatch):
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+
+    def _boom(method, path, **kw):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(p, "_request", _boom)
+    assert p.done_statuses() is None
+
+    monkeypatch.setattr(p, "_request", lambda m, path, **kw: [])  # no statuses
+    assert p.done_statuses() is None
+
+
 def test_capabilities_mark_state_as_the_board_column():
     caps = JiraProvider.capabilities()
     assert caps.distinct_board_column is False  # status IS the column
@@ -467,6 +532,28 @@ def test_create_item_resolves_issue_type_parent_and_priority(monkeypatch):
     assert fields["description"]["type"] == "doc"
 
 
+def test_create_item_sends_nothing_for_an_empty_assignee_or_description(monkeypatch):
+    """Only an update clears with "": the add form's "" means no value."""
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    p._issue_types_cache = _ISSUE_TYPES
+    posted = {}
+
+    def _fake(method, path, **kw):
+        assert method == "POST" and path == "/rest/api/3/issue"
+        posted.update(kw["json"])
+        return {"id": "10052", "key": "ABC-52"}
+
+    monkeypatch.setattr(p, "_request", _fake)
+    ok, _ = p.create_item(
+        "Story", "Empty", description="",
+        additional_fields={"System.AssignedTo": "", "System.Description": "",
+                           "System.Tags": ""},
+    )
+    assert ok is True
+    assert not {"assignee", "description", "labels"} & set(posted["fields"])
+
+
 def test_create_item_retries_without_rejected_fields(monkeypatch):
     p = create_provider_for_row(_row(), _log)
     p.project_key = "ABC"
@@ -585,7 +672,9 @@ def test_update_fields_unknown_state_warns_but_succeeds(monkeypatch):
     assert ok is True and "Active" in msg
 
 
-def test_attachments_remain_stubbed():
+def test_attachments_need_an_issue_and_the_sites_own_url():
+    """Attachments are per issue: none without one, and only the site's own
+    attachment URLs are owned and fetched."""
     p = create_provider_for_row(_row(), _log)
     assert p.upload_attachment("a.png", b"x") is None
     assert p.owns_attachment_url("https://x.atlassian.net/whatever") is False
