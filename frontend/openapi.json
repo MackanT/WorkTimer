@@ -2529,6 +2529,21 @@
         "title": "HelpDocText",
         "type": "object"
       },
+      "ImageUploaded": {
+        "description": "An image taken for a description (POST /api/work-item-images).",
+        "properties": {
+          "url": {
+            "description": "What to put in the description as ![image](<url>): the tracker's attachment URL, or for a staged image (an add on Jira) /api/work-item-images/staged/<token>, which the create swaps for the tracker's once the item exists",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "ImageUploaded",
+        "type": "object"
+      },
       "ImportPaste": {
         "description": "Import the paste's ticked customers (POST /api/data/paste/import). The\npaste is read and checked again, as for a check.",
         "properties": {
@@ -10680,6 +10695,416 @@
         "summary": "Update",
         "tags": [
           "shell"
+        ]
+      }
+    },
+    "/api/work-item-images": {
+      "post": {
+        "description": "Take an image for a description: staged until the item exists (stage,\nno item_id), else uploaded to the customer's own tracker at once.\nAnswers the URL to put in the description as ![image](<url>).",
+        "operationId": "upload_work_item_image",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "query",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A new item's tracker project (the customer's main one when it is not one of the customer's)",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A new item's tracker project (the customer's main one when it is not one of the customer's)",
+              "title": "Project"
+            }
+          },
+          {
+            "description": "The work item it goes on, in the customer's tracker; none on an add",
+            "in": "query",
+            "name": "item_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9223372036854775807,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The work item it goes on, in the customer's tracker; none on an add",
+              "title": "Item Id"
+            }
+          },
+          {
+            "description": "Hold it until the item exists (an add on a tracker that keeps images on a work item, Jira); only without item_id",
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Hold it until the item exists (an add on a tracker that keeps images on a work item, Jira); only without item_id",
+              "title": "Stage",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "The file's name for the tracker; image.<type> without one",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The file's name for the tracker; image.<type> without one",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/bmp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/gif": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "The image itself as the body, its type in Content-Type: PNG, JPEG, GIF, WebP or BMP; at most 10 MB",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageUploaded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's (\"No such customer\"), or no such item in its cache (\"No such work item\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was taken: the trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\") or it has none, the tracker takes no images or did not take this one, or the user has 30 staged images waiting (\"Too many images waiting — save the work item first\")"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Over 10 MB, not kept: \"Image too large (10 MB at most)\""
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not a PNG, JPEG, GIF, WebP or BMP, or empty: \"Only images (PNG, JPEG, GIF, WebP, BMP) can be attached here\" or \"The image is empty\""
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Work Item Image",
+        "tags": [
+          "work item images"
+        ]
+      }
+    },
+    "/api/work-item-images/attachment": {
+      "get": {
+        "description": "A tracker's attachment (an image in a description or comment), through\nthe user's own connection that owns its URL.",
+        "operationId": "work_item_attachment",
+        "parameters": [
+          {
+            "description": "The attachment's URL, as the description or comment has it",
+            "in": "query",
+            "name": "url",
+            "required": true,
+            "schema": {
+              "description": "The attachment's URL, as the description or comment has it",
+              "maxLength": 4096,
+              "minLength": 1,
+              "title": "Url",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/bmp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, with http_safety's file headers: an image inline, anything else as a download"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "None of the user's tracker connections owns the URL (\"No tracker of yours holds this attachment\"): it was not fetched"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Your trackers are still connecting\") or could not connect (\"Could not connect to your trackers. Check their tokens under Settings › Trackers.\"), or the tracker that owns it did not give it (\"Could not fetch the attachment from <tracker>\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Work Item Attachment",
+        "tags": [
+          "work item images"
+        ]
+      }
+    },
+    "/api/work-item-images/staged/{token}": {
+      "get": {
+        "description": "A staged image of the user's, for the description's Preview.",
+        "operationId": "staged_work_item_image",
+        "parameters": [
+          {
+            "description": "The staged image's token",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "description": "The staged image's token",
+              "maxLength": 64,
+              "title": "Token",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/bmp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, with http_safety's file headers: an image inline, anything else as a download"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No staged image of the user's by that token (\"No such image\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Staged Work Item Image",
+        "tags": [
+          "work item images"
         ]
       }
     },

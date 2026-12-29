@@ -8,68 +8,27 @@ board can own the full DevOps workflow.
 import asyncio
 import copy
 import math
-import re as _re
-import time
-import uuid
 
 from nicegui import ui, app
 from fastapi import UploadFile, File, Request, Response
 
 from .. import helpers
+from .. import work_item_images
 from ..ui.dynamic_widgets import WIDGET_CLASSES
 from ..ui.work_item_handlers import LoadedItem, WorkItemHandlers
 from ..http_safety import file_response
 
-
-# Images inserted on the ADD form for item-scoped attachment stores (Jira):
-# the item doesn't exist yet, so the bytes are STAGED here, previewed via
-# /staged_image/<token>, and uploaded + swapped for the real attachment URL
-# right after the item is created (see WorkItemHandlers.add_work_item).
-_STAGED_IMAGES: dict = {}  # token -> (filename, bytes, monotonic timestamp, user key)
-_STAGED_URL_RE = _re.compile(r"/staged_image/([0-9a-f]{32})")
-
-
-STAGED_MAX_BYTES = 10 * 1024 * 1024  # per image, staged or uploaded (/upload_devops_image)
-STAGED_MAX_PER_USER = 30
-
-
-def _prune_staged(max_age: float = 3600.0) -> None:
-    now = time.monotonic()
-    for token in [
-        t for t, v in _STAGED_IMAGES.items() if now - v[2] > max_age
-    ]:
-        _STAGED_IMAGES.pop(token, None)
-
-
-def stage_image(file_name: str, content: bytes, user_key: int) -> str:
-    """Hold the user's image bytes until the work item exists; returns the
-    preview URL. Raster images only, size-capped, a few per user at a time
-    (ValueError otherwise)."""
-    from ..http_safety import image_type
-
-    _prune_staged()
-    if image_type(file_name) is None:
-        raise ValueError("Only images (PNG, JPEG, GIF, WebP, BMP) can be attached here")
-    if len(content) > STAGED_MAX_BYTES:
-        raise ValueError("Image too large (10 MB at most)")
-    if sum(1 for v in _STAGED_IMAGES.values() if v[3] == user_key) >= STAGED_MAX_PER_USER:
-        raise ValueError("Too many images waiting — save the work item first")
-    token = uuid.uuid4().hex
-    _STAGED_IMAGES[token] = (file_name or "image.png", content, time.monotonic(), user_key)
-    return f"/staged_image/{token}"
-
-
-def take_staged_images(markdown_text: str, user_key: int) -> list:
-    """[(url_in_text, filename, bytes)] for the user's staged refs in the
-    text — the entries are CONSUMED, so call only when the upload is about
-    to happen."""
-    out = []
-    for token in _STAGED_URL_RE.findall(markdown_text or ""):
-        item = _STAGED_IMAGES.get(token)
-        if item and item[3] == user_key:
-            del _STAGED_IMAGES[token]
-            out.append((f"/staged_image/{token}", item[0], item[1]))
-    return out
+# Images inserted on the ADD form for item-scoped attachment stores (Jira)
+# are staged until the item exists, previewed via /staged_image/<token>,
+# and uploaded right after the create: the store, the image check and the
+# upload live in src/work_item_images.py, shared with the API (spec
+# next-ui-build-8 D5). work_item_handlers.add_work_item and
+# tests/test_sign_in_pages_pg.py still take these from here.
+from ..work_item_images import (  # noqa: F401
+    stage_image,
+    strip_staged_image_lines,
+    take_staged_images,
+)
 
 
 async def _request_user(request: Request):
@@ -79,32 +38,24 @@ async def _request_user(request: Request):
     return await signed_in_user(request)
 
 
-def strip_staged_image_lines(markdown_text: str) -> str:
-    """The text minus staged-image lines — the initial create must not send
-    the temporary relative URLs to the tracker."""
-    return _re.sub(
-        r"^\s*!\[[^\]]*\]\(/staged_image/[0-9a-f]{32}\)\s*$",
-        "",
-        markdown_text or "",
-        flags=_re.M,
-    )
-
-
 @app.get("/staged_image/{token}")
 async def staged_image(token: str, request: Request):
+    """A staged image's preview: the signed-in user's own only."""
     user_key = await _request_user(request)
     if user_key is None:
         return Response(status_code=401)
-    item = _STAGED_IMAGES.get(token)
-    if not item or item[3] != user_key:
+    item = work_item_images.staged(token, user_key)
+    if item is None:
         return Response(status_code=404)
-    return file_response(item[1], filename=item[0])
+    return file_response(item.content, filename=item.name, content_type=item.content_type)
 
 
 @app.post("/upload_devops_image")
 async def upload_devops_image(request: Request, file: UploadFile = File(...)):
     """Upload a pasted/picked image as a DevOps attachment for a customer and
-    return {path: url} so it can be embedded in a work-item description."""
+    return {path: url} so it can be embedded in a work-item description;
+    {error} (200) when it is refused (work_item_images.upload: over 10 MB,
+    not an image, too many staged, no connection, the tracker's refusal)."""
     # The signed-in user's engine, looked up directly: this is a plain HTTP
     # endpoint with no NiceGUI client context, so AppCore can't be used.
     from ..core.app import get_tracker_engine
@@ -120,28 +71,21 @@ async def upload_devops_image(request: Request, file: UploadFile = File(...)):
     work_item_id = form.get("work_item_id")
     # One byte past the cap tells a too-large image apart without reading
     # (or holding) the rest of it — staged or sent on, the same limit.
-    content = await file.read(STAGED_MAX_BYTES + 1)
-    if len(content) > STAGED_MAX_BYTES:
-        return {"error": "Image too large (10 MB at most)"}
-    # Add-form paste for an item-scoped store: no item exists yet — stage
-    # the bytes; add_work_item uploads them right after the create.
-    if form.get("stage") and not work_item_id:
-        try:
-            return {"path": stage_image(file.filename or "paste.png", content, user_key)}
-        except ValueError as e:
-            return {"error": str(e)}
-    engine = get_tracker_engine(user_key)
-    if engine is None:
-        return {"error": "No DevOps connection"}
-    url = await asyncio.to_thread(
-        engine.upload_attachment,
-        customer,
-        file.filename or "paste.png",
-        content,
-        int(work_item_id) if work_item_id else None,
-        project=form.get("project") or None,
-    )
-    return {"path": url} if url else {"error": "Upload failed"}
+    content = await file.read(work_item_images.MAX_BYTES + 1)
+    try:
+        # Add-form paste for an item-scoped store: no item exists yet — the
+        # bytes are staged; add_work_item uploads them right after the create.
+        url = await work_item_images.upload(
+            get_tracker_engine(user_key), user_key, customer,
+            file.filename or "paste.png", content,
+            content_type=file.content_type,
+            work_item_id=int(work_item_id) if work_item_id else None,
+            project=form.get("project") or None,
+            stage=bool(form.get("stage")),
+        )
+    except work_item_images.ImageRefused as e:
+        return {"error": str(e)}
+    return {"path": url}
 
 
 @app.get("/devops_attachment")
@@ -155,16 +99,29 @@ async def devops_attachment(url: str, request: Request):
     user_key = await _request_user(request)
     if user_key is None:
         return Response(status_code=401)
-    engine = get_tracker_engine(user_key)
-    manager = getattr(engine, "manager", None) if engine else None
-    if manager is None:
-        return Response(status_code=404)
-    result = await asyncio.to_thread(manager.fetch_attachment, url)
+    result = await work_item_images.fetch_attachment(get_tracker_engine(user_key), url)
     if not result:
         return Response(status_code=404)
     content, content_type = result
     # Images render; anything else (an SVG or HTML someone attached) downloads.
     return file_response(content, content_type=content_type or "application/octet-stream")
+
+
+async def _button_upload(core, customer, name, content, **kwargs):
+    """An Insert-image button's upload, through work_item_images.upload (the
+    image check and its 10 MB, staged or sent to the tracker): the URL;
+    False after a warning toast with the refusal's words (refused and
+    explained); None when the tracker did not take it, which the button
+    reports itself ("Image upload failed")."""
+    try:
+        return await work_item_images.upload(
+            core.tracker_engine, core.user_key, customer, name, content, **kwargs
+        )
+    except work_item_images.NotUploaded:
+        return None
+    except work_item_images.ImageRefused as e:
+        ui.notify(str(e), type="warning")
+        return False
 
 
 def _with_loading(button, handler):
@@ -488,9 +445,8 @@ async def open_work_item_dialog(
                         async def _devops_image_uploader(
                             name, content, _cust=customer, _wid=item_id
                         ):
-                            return await asyncio.to_thread(
-                                core.tracker_engine.upload_attachment,
-                                _cust, name, content, _wid,
+                            return await _button_upload(
+                                core, _cust, name, content, work_item_id=_wid
                             )
 
                         desc.enable_image_upload(
@@ -959,14 +915,12 @@ async def open_add_work_item_dialog(
                                 type="warning",
                             )
                             return False
-                        if caps.attachments_require_item:
-                            # Item-scoped store (Jira): no item yet — stage
-                            # now, upload right after the create.
-                            return stage_image(name, content, core.user_key)
-                        return await asyncio.to_thread(
-                            core.tracker_engine.upload_attachment,
-                            cust_now, name, content, None,
+                        # Item-scoped store (Jira): no item yet — staged
+                        # now, uploaded right after the create.
+                        return await _button_upload(
+                            core, cust_now, name, content,
                             project=_add_project(),
+                            stage=caps.attachments_require_item,
                         )
 
                     desc.enable_image_upload(

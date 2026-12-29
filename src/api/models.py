@@ -2174,3 +2174,24 @@ class AddComment(BaseModel):
                                            max_length=MAX_COMMENT_CHARS)] = Field(
         description="The comment, at most 10,000 characters; not empty (spaces around it "
                     "dropped)")
+
+
+# ── Work-item images (/api/work-item-images; next-ui-build-8 D9) ─────────────
+# From src/work_item_images.py, the plain module NiceGUI's image endpoints use
+# too.
+
+MAX_IMAGE_NAME_CHARS = 255
+"""The longest file name an image upload takes."""
+
+MAX_ATTACHMENT_URL_CHARS = 4096
+"""The longest attachment URL the proxy takes."""
+
+
+class ImageUploaded(BaseModel):
+    """An image taken for a description (POST /api/work-item-images)."""
+
+    url: str = Field(
+        description="What to put in the description as ![image](<url>): the tracker's "
+                    "attachment URL, or for a staged image (an add on Jira) "
+                    "/api/work-item-images/staged/<token>, which the create swaps for the "
+                    "tracker's once the item exists")

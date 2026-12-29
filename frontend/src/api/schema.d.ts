@@ -1419,6 +1419,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/work-item-images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Work Item Image
+         * @description Take an image for a description: staged until the item exists (stage,
+         *     no item_id), else uploaded to the customer's own tracker at once.
+         *     Answers the URL to put in the description as ![image](<url>).
+         */
+        post: operations["upload_work_item_image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-item-images/attachment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item Attachment
+         * @description A tracker's attachment (an image in a description or comment), through
+         *     the user's own connection that owns its URL.
+         */
+        get: operations["work_item_attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-item-images/staged/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Staged Work Item Image
+         * @description A staged image of the user's, for the description's Preview.
+         */
+        get: operations["staged_work_item_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/work-items/{customer_id}/{item_id}": {
         parameters: {
             query?: never;
@@ -3059,6 +3122,17 @@ export interface components {
              * @description The doc's Markdown, from docs/ as written
              */
             markdown: string;
+        };
+        /**
+         * ImageUploaded
+         * @description An image taken for a description (POST /api/work-item-images).
+         */
+        ImageUploaded: {
+            /**
+             * Url
+             * @description What to put in the description as ![image](<url>): the tracker's attachment URL, or for a staged image (an add on Jira) /api/work-item-images/staged/<token>, which the create swaps for the tracker's once the item exists
+             */
+            url: string;
         };
         /**
          * ImportPaste
@@ -8581,6 +8655,219 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upload_work_item_image: {
+        parameters: {
+            query: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description A new item's tracker project (the customer's main one when it is not one of the customer's) */
+                project?: string | null;
+                /** @description The work item it goes on, in the customer's tracker; none on an add */
+                item_id?: number | null;
+                /** @description Hold it until the item exists (an add on a tracker that keeps images on a work item, Jira); only without item_id */
+                stage?: boolean;
+                /** @description The file's name for the tracker; image.<type> without one */
+                name?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The image itself as the body, its type in Content-Type: PNG, JPEG, GIF, WebP or BMP; at most 10 MB */
+        requestBody: {
+            content: {
+                "image/bmp": string;
+                "image/gif": string;
+                "image/jpeg": string;
+                "image/png": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageUploaded"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's ("No such customer"), or no such item in its cache ("No such work item") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was taken: the trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>") or it has none, the tracker takes no images or did not take this one, or the user has 30 staged images waiting ("Too many images waiting — save the work item first") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Over 10 MB, not kept: "Image too large (10 MB at most)" */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Not a PNG, JPEG, GIF, WebP or BMP, or empty: "Only images (PNG, JPEG, GIF, WebP, BMP) can be attached here" or "The image is empty" */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    work_item_attachment: {
+        parameters: {
+            query: {
+                /** @description The attachment's URL, as the description or comment has it */
+                url: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file, with http_safety's file headers: an image inline, anything else as a download */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/bmp": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description None of the user's tracker connections owns the URL ("No tracker of yours holds this attachment"): it was not fetched */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Your trackers are still connecting") or could not connect ("Could not connect to your trackers. Check their tokens under Settings › Trackers."), or the tracker that owns it did not give it ("Could not fetch the attachment from <tracker>") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    staged_work_item_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The staged image's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file, with http_safety's file headers: an image inline, anything else as a download */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/bmp": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No staged image of the user's by that token ("No such image") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
