@@ -154,6 +154,8 @@ function choicesFor(
       staging: customerId === ACME,
       branches: azure,
     },
+    status_is_column: !azure,
+    repository: null,
   };
 }
 
