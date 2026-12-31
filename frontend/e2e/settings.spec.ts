@@ -19,6 +19,7 @@ import { discardRunningTimers, noUpdateBadge } from "./global-setup";
 const SECTIONS = [
   ["general", "General", "Time zone, targets and the accent colour"],
   ["trackers", "Trackers", "Tracker connections and sync"],
+  ["work-items", "Work items", "Form defaults, templates, contacts"],
   ["data", "Data", "Backups and imports"],
   ["log", "Log", "What WorkTimer did for you, live"],
   ["help", "Help", "Guides, shortcuts, changelog and version"],
@@ -118,6 +119,7 @@ test("each section opens from the list, in a chunk of its own", async ({ page })
     "SettingsPage",
     "GeneralSection",
     "TrackersSection",
+    "WorkItemsSection",
     "DataSection",
     "LogSection",
     "HelpSection",

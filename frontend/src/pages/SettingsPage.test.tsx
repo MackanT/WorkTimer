@@ -18,6 +18,7 @@ function json(body: unknown, status = 200): Response {
 const SECTIONS = [
   ["general", "General", "Time zone, targets and the accent colour", "tune"],
   ["trackers", "Trackers", "Tracker connections and sync", "sync"],
+  ["work-items", "Work items", "Form defaults, templates, contacts", "form"],
   ["data", "Data", "Backups and imports", "data"],
   ["log", "Log", "What WorkTimer did for you, live", "terminal"],
   ["help", "Help", "Guides, shortcuts, changelog and version", "book"],

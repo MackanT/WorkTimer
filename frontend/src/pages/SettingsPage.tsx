@@ -5,8 +5,8 @@
  * (Log, and Help's docs).
  *
  * - The routes (App.tsx): /next/settings, /next/settings/<section> for the
- *   five sections below, and /next/settings/help/<doc> (Help, which reads
- *   the doc from the address itself). Another section's name shows the app's
+ *   sections below, and /next/settings/help/<doc> (Help, which reads the doc
+ *   from the address itself). Another section's name shows the app's
  *   "This page does not exist.".
  * - Desktop: the list, 210 px, with each section's name alone in rows of
  *   40 px and the open one marked, and the open section beside it.
@@ -63,6 +63,15 @@ const SECTIONS: readonly Section[] = [
     icon: "sync",
     Body: lazy(() =>
       import("../settings/TrackersSection").then((m) => ({ default: m.TrackersSection })),
+    ),
+  },
+  {
+    key: "work-items",
+    name: "Work items",
+    description: "Form defaults, templates, contacts",
+    icon: "form",
+    Body: lazy(() =>
+      import("../settings/WorkItemsSection").then((m) => ({ default: m.WorkItemsSection })),
     ),
   },
   {
