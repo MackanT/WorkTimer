@@ -121,7 +121,9 @@ test("a branch is made for the story, and the same name is refused", async ({ pa
   expect(await optionsOf(repository)).toEqual(["webshop", "webshop-infra"]);
   await expect(repository.locator("option:checked")).toHaveText("webshop");
   await expect(name).toHaveValue(SUGGESTED);
-  expect(await optionsOf(source)).toEqual(["main", "develop"]);
+  // The Demo keeps every branch made earlier in the run (board-add makes one in webshop), so the
+  // seeded ones come first, the default at the top, and others may follow.
+  expect((await optionsOf(source)).slice(0, 2)).toEqual(["main", "develop"]);
   await expect(source).toHaveValue("main");
   await expect(dialog).toContainText(HELP);
 
