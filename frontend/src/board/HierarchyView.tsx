@@ -36,6 +36,23 @@
  *
  * In this view the toolbar shows the tabs and not Combined (ticket 13): the
  * tree is one tab's.
+ *
+ * **Adding** (spec next-ui-build-8 D12, ticket 13), with the page's `onAdd`
+ * and while the tab's tracker is connected (none of it otherwise; the
+ * not-connected notice explains):
+ * - **"＋ Task"**, a row under each item that takes tasks (a working item of
+ *   a tracker with a task level: its `tasks` is not null), named "Add Task
+ *   under #103": the add form for one of the tab's task type (its
+ *   `moves_state`, the task level's types, the first), the item its parent.
+ *   It sits where the tasks fold would end: after the unfolded tasks, or one
+ *   level deeper than the item when it has none to fold. Not on a Jira-like
+ *   tree, which folds nothing.
+ * - **"Add under #<id>"**: with an item focused, `onAddUnder` hands the page
+ *   (the toolbar's Add work item, BoardToolbar.tsx) the add under it: the
+ *   focused item its parent, the level below its type the type. That level
+ *   is its board's cards' `child_level` (GET /api/board/items for the tab and
+ *   the item's type, as the Board view asks for it): null meanwhile, without a
+ *   focus, on the lowest level, and once the view is gone.
  */
 import {
   Checkbox,
@@ -51,15 +68,17 @@ import {
   useId,
 } from "@fluentui/react-components";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type FunctionComponent } from "react";
+import { useEffect, useMemo, useState, type FunctionComponent } from "react";
 import { api, ApiError, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { slate } from "../theme";
-import { TABS_KEY, treeKey } from "./boardKeys";
-import type { BoardViewProps, WorkItemRef } from "./types";
+import { itemsKey, TABS_KEY, treeKey } from "./boardKeys";
+import type { NewItem } from "./Card";
+import { START_FILTERS, type BoardFilters, type BoardViewProps, type WorkItemRef } from "./types";
+import type { BoardTab } from "./useBoard";
 
 type BoardTree = components["schemas"]["BoardTree"];
 type TreeRow = components["schemas"]["BoardTreeRow"];
@@ -127,11 +146,18 @@ function tasksText(count: number): string {
   return `${count} ${count === 1 ? "task" : "tasks"}`;
 }
 
+/** The "＋ Task" row's name: "Add Task under #103". */
+function addTaskText(type: string, id: number): string {
+  return `Add ${type} under ${idText(id)}`;
+}
+
 /** One row with the rows under it, and its folded tasks (null: it folds none). */
 interface TreeNode {
   row: TreeRow;
   children: TreeNode[];
   tasks: { count: number; nodes: TreeNode[] } | null;
+  /** It takes tasks (a working item of a tracker with a task level), folded or none. */
+  takesTasks: boolean;
 }
 
 /** The API's rows in tree order, nested by their depth. */
@@ -146,6 +172,7 @@ function nest(rows: readonly TreeRow[]): TreeNode[] {
         row.tasks && row.tasks.count > 0
           ? { count: row.tasks.count, nodes: nest(row.tasks.rows) }
           : null,
+      takesTasks: row.tasks !== null,
     };
     while (open.length > 0 && open[open.length - 1].row.depth >= row.depth) open.pop();
     (open.length > 0 ? open[open.length - 1].children : roots).push(node);
@@ -413,6 +440,27 @@ const useStyles = makeStyles({
     },
     ...createFocusOutlineStyle(),
   },
+  // "＋ Task": the fold's shape, dashed in the accent (the mockup's amber).
+  addTask: {
+    height: "28px",
+    display: "flex",
+    alignItems: "center",
+    gap: "4px",
+    padding: "0 10px 0 6px",
+    border: `${tokens.strokeWidthThin} dashed ${tokens.colorBrandStroke1}`,
+    borderRadius: "14px",
+    backgroundColor: "transparent",
+    color: tokens.colorBrandForeground1,
+    fontFamily: "inherit",
+    fontSize: tokens.fontSizeBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    cursor: "pointer",
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+      color: tokens.colorBrandForeground2,
+    },
+    ...createFocusOutlineStyle(),
+  },
   empty: {
     margin: 0,
     padding: "28px 16px",
@@ -421,8 +469,23 @@ const useStyles = makeStyles({
   },
 });
 
+export interface HierarchyViewProps extends BoardViewProps {
+  /** Open the add form: a "＋ Task" row's add; none, no such rows. */
+  onAdd?: (item: NewItem) => void;
+  /**
+   * Told where the toolbar's "Add under #<id>" adds: the focused item its
+   * parent, its next level the type; null without one (and once the view is gone).
+   */
+  onAddUnder?: (item: NewItem | null) => void;
+}
+
 /** The view's region; with a tab, that tab's tree. */
-export const HierarchyView: FunctionComponent<BoardViewProps> = ({ filters, onOpen }) => {
+export const HierarchyView: FunctionComponent<HierarchyViewProps> = ({
+  filters,
+  onOpen,
+  onAdd,
+  onAddUnder,
+}) => {
   const styles = useStyles();
   // Closed stays as it is when the tab changes; the rest is the tab's own.
   const [closed, setClosed] = useState(false);
@@ -435,21 +498,68 @@ export const HierarchyView: FunctionComponent<BoardViewProps> = ({ filters, onOp
           closed={closed}
           onClosed={setClosed}
           onOpen={onOpen}
+          onAdd={onAdd}
+          onAddUnder={onAddUnder}
         />
       )}
     </section>
   );
 };
 
+/**
+ * Where "Add under #<id>" adds, for `row` focused on `tab`: the row its
+ * parent, the level below its type the type (its board's cards' child_level,
+ * GET /api/board/items as the Board view asks for it, asked only when
+ * `wanted` and the tab's tracker is connected). Null without a row, while the
+ * level is not known, and on the lowest level.
+ */
+function useAddUnder(
+  tab: BoardTab | undefined,
+  row: TreeRow | undefined,
+  wanted: boolean,
+): NewItem | null {
+  const filters: BoardFilters = {
+    ...START_FILTERS,
+    tab: tab?.key ?? null,
+    type: row?.type ?? null,
+  };
+  const items = useQuery({
+    queryKey: itemsKey(filters),
+    queryFn: ({ signal }) =>
+      api.get("/api/board/items", { query: { tab: filters.tab, type: filters.type }, signal }),
+    enabled: wanted && tab !== undefined && tab.connected && row !== undefined,
+  });
+  const data = items.data;
+  let type: string | null = null;
+  if (row !== undefined && data?.state === "ready") {
+    // Every card of the board is the row's type: the row's own card, else any.
+    const cards = [...data.columns.flatMap((column) => column.cards), ...data.done.recent];
+    const card = cards.find((each) => each.id === row.id) ?? cards[0];
+    type = card?.child_level?.type ?? null;
+  }
+  const customerId = tab?.customer_id;
+  const project = tab?.project ?? undefined;
+  const parent = row?.id;
+  return useMemo(
+    () =>
+      type === null || customerId === undefined || parent === undefined
+        ? null
+        : { customerId, project, type, parent },
+    [customerId, project, type, parent],
+  );
+}
+
 interface TabTreeProps {
   tabKey: string;
   closed: boolean;
   onClosed: (on: boolean) => void;
   onOpen: (item: WorkItemRef) => void;
+  onAdd?: (item: NewItem) => void;
+  onAddUnder?: (item: NewItem | null) => void;
 }
 
 /** One tab's tree, with its Focus, Closed and legend. */
-function TabTree({ tabKey, closed, onClosed, onOpen }: TabTreeProps) {
+function TabTree({ tabKey, closed, onClosed, onOpen, onAdd, onAddUnder }: TabTreeProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
   // The page has the tabs already: their customer and label, never asked
@@ -482,6 +592,16 @@ function TabTree({ tabKey, closed, onClosed, onOpen }: TabTreeProps) {
   const colours = useMemo(() => columnColours(columns ?? []), [columns]);
   const focusId = useId("focus");
 
+  // The focus applied (0: the whole tree) and its row; the add under it, told to the page.
+  const ready = data?.state === "ready";
+  const applied = focus ?? (ready ? data.default_focus : null) ?? 0;
+  const focused = applied === 0 || !ready ? undefined : data.rows.find((row) => row.id === applied);
+  const under = useAddUnder(tab, focused, onAddUnder !== undefined);
+  useEffect(() => {
+    onAddUnder?.(under);
+    return () => onAddUnder?.(null);
+  }, [onAddUnder, under]);
+
   if (data === undefined) {
     if (error instanceof SignedOutError) return null; // its banner says so
     if (error) {
@@ -496,18 +616,29 @@ function TabTree({ tabKey, closed, onClosed, onOpen }: TabTreeProps) {
   // Not ready: the toolbar's notice says why.
   if (data.state !== "ready") return null;
 
-  const applied = focus ?? data.default_focus ?? 0;
-  const focused = applied === 0 ? undefined : data.rows.find((row) => row.id === applied);
   const label = tab?.label ?? tabKey;
+  // "＋ Task": with the page's add, on a connected tracker with a task level.
+  const taskType =
+    onAdd !== undefined && tab !== undefined && tab.connected ? (tab.moves_state[0] ?? null) : null;
   const context: TreeContext = {
     phone,
     colours,
     shut,
     unfolded,
+    taskType,
     onShut: (id) => setShut((before) => flip(before, id)),
     onFold: (id) => setUnfolded((before) => flip(before, id)),
     onOpen: (id) => {
       if (tab !== undefined) onOpen({ customerId: tab.customer_id, id });
+    },
+    onAddTask: (id) => {
+      if (tab === undefined || taskType === null) return;
+      onAdd?.({
+        customerId: tab.customer_id,
+        project: tab.project ?? undefined,
+        type: taskType,
+        parent: id,
+      });
     },
   };
 
@@ -591,9 +722,13 @@ interface TreeContext {
   shut: ReadonlySet<number>;
   /** The working items whose tasks are unfolded (they start folded). */
   unfolded: ReadonlySet<number>;
+  /** The task type "＋ Task" adds; null: no such rows. */
+  taskType: string | null;
   onShut: (id: number) => void;
   onFold: (id: number) => void;
   onOpen: (id: number) => void;
+  /** "＋ Task" under the item `id`. */
+  onAddTask: (id: number) => void;
 }
 
 interface BranchProps {
@@ -617,17 +752,29 @@ function Branch({ nodes, offset, context, label }: BranchProps) {
   );
 }
 
-/** A row, the rows under it while it is open, and its task fold. */
+/** A row, the rows under it while it is open, its task fold and its "＋ Task". */
 function Item({ node, offset, context }: { node: TreeNode; offset: number; context: TreeContext }) {
   const styles = useStyles();
   const { row, children, tasks } = node;
   const open = !context.shut.has(row.id);
   const unfolded = context.unfolded.has(row.id);
   const depth = row.depth + offset;
+  const taskType = node.takesTasks ? context.taskType : null;
+  // Where the tasks end: after the unfolded ones, or where the fold would be.
+  const addTask = (at: number) =>
+    taskType !== null && (
+      <AddTaskRow
+        type={taskType}
+        id={row.id}
+        depth={at}
+        phone={context.phone}
+        onAdd={() => context.onAddTask(row.id)}
+      />
+    );
   return (
     <li>
       <Row node={node} depth={depth} open={open} context={context} />
-      {open && (children.length > 0 || tasks !== null) && (
+      {open && (children.length > 0 || tasks !== null || taskType !== null) && (
         <ul className={styles.list}>
           {children.map((child) => (
             <Item key={child.row.id} node={child} offset={offset} context={context} />
@@ -648,11 +795,41 @@ function Item({ node, offset, context }: { node: TreeNode; offset: number; conte
                 </button>
               </div>
               {unfolded && <Branch nodes={tasks.nodes} offset={offset + 1} context={context} />}
+              {unfolded && addTask(depth + 2)}
             </li>
           )}
+          {tasks === null && taskType !== null && <li>{addTask(depth + 1)}</li>}
         </ul>
       )}
     </li>
+  );
+}
+
+interface AddTaskRowProps {
+  type: string;
+  /** The item it adds under. */
+  id: number;
+  depth: number;
+  phone: boolean;
+  onAdd: () => void;
+}
+
+/** "＋ Task": a row whose button opens the add form for a task under the item. */
+function AddTaskRow({ type, id, depth, phone, onAdd }: AddTaskRowProps) {
+  const styles = useStyles();
+  return (
+    <div className={styles.row} style={{ paddingLeft: indent(depth, phone) }}>
+      <span className={styles.gap} />
+      <button
+        type="button"
+        className={styles.addTask}
+        aria-label={addTaskText(type, id)}
+        onClick={onAdd}
+      >
+        <Icon name="plus" size={14} strokeWidth={2} />
+        {type}
+      </button>
+    </div>
   );
 }
 

@@ -11,6 +11,7 @@ import {
   type BoardCard,
   type CardDrag,
   type CardProps,
+  type NewItem,
 } from "./Card";
 import type { MoveTarget } from "./useMove";
 
@@ -307,5 +308,92 @@ describe("a card that drags", () => {
     renderCard({ drag: dragParts(), refocus: "card" });
 
     expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
+  });
+});
+
+describe("adding under a card", () => {
+  it("has a ＋ beside the ⋮ for its child level, the card its parent", async () => {
+    const user = userEvent.setup();
+    const onAdd = vi.fn<(item: NewItem) => void>();
+    const { onOpen } = renderCard({ onAdd });
+
+    const add = screen.getByRole("button", { name: "Add Task under #103" });
+    expect(add).toHaveAttribute("title", "Add Task under #103");
+    // Right before the ⋮.
+    expect(add.nextElementSibling).toBe(screen.getByRole("button", { name: "More for #103" }));
+
+    await user.click(add);
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "Task",
+      parent: 103,
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("offers Add <type> in the ⋮ menu too, after Open in", async () => {
+    const user = userEvent.setup();
+    const onAdd = vi.fn<(item: NewItem) => void>();
+    renderCard({ moves: MOVES, onAdd });
+
+    await user.click(screen.getByRole("button", { name: "More for #103" }));
+
+    const add = await screen.findByRole("menuitem", { name: "Add Task" });
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "New",
+      "Resolved",
+      "Closed",
+      "Open in Demo",
+      "Add Task",
+    ]);
+    await user.click(add);
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "Task",
+      parent: 103,
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  });
+
+  it("adds a Helpdesk story's sub-task without a project", async () => {
+    const user = userEvent.setup();
+    const onAdd = vi.fn<(item: NewItem) => void>();
+    renderCard({ card: HELPDESK_STORY, onAdd });
+
+    await user.click(screen.getByRole("button", { name: "Add Sub-task under #102" }));
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 7,
+      project: undefined,
+      type: "Sub-task",
+      parent: 102,
+    });
+  });
+
+  it("has neither on the lowest level", async () => {
+    const user = userEvent.setup();
+    renderCard({
+      card: { ...STORY, id: 104, type: "Task", title: "Build it", child_level: null },
+      onAdd: vi.fn(),
+    });
+
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More for #104" }));
+    expect(await screen.findByRole("menuitem", { name: "Open in Demo" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^Add / })).not.toBeInTheDocument();
+  });
+
+  it("has neither without an add (a tracker not connected)", async () => {
+    const user = userEvent.setup();
+    renderCard();
+
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More for #103" }));
+    expect(await screen.findByRole("menuitem", { name: "Open in Demo" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^Add / })).not.toBeInTheDocument();
   });
 });

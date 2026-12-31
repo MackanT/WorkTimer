@@ -2,28 +2,61 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import type { BoardFilters, BoardViewProps } from "../board/types";
+import type { ColumnsProps } from "../board/Columns";
+import type { HierarchyViewProps } from "../board/HierarchyView";
+import type { BoardFilters } from "../board/types";
 import type { BoardTab, BoardTabs, SyncStatus } from "../board/useBoard";
+import { findOverlay } from "../test/overlays";
 
 // The views as stand-ins that show the filters they get: what each view
-// shows is its own tests' (tickets 14 and 16).
+// shows is its own tests' (tickets 14 and 16). Each has a button for the
+// add it hands the page (a card's ＋, the Hierarchy's "＋ Task"), and the
+// Hierarchy one that focuses #102, telling the page the add under it.
 vi.mock("../board/Columns", async () => {
   const { createElement } = await import("react");
   return {
     COLUMNS_NAME: "Board",
-    Columns: ({ filters }: BoardViewProps) =>
-      createElement("section", { "aria-label": "Board", "data-filters": JSON.stringify(filters) }),
+    Columns: ({ filters, onAdd }: ColumnsProps) =>
+      createElement(
+        "section",
+        { "aria-label": "Board", "data-filters": JSON.stringify(filters) },
+        createElement(
+          "button",
+          {
+            type: "button",
+            onClick: () => onAdd?.({ customerId: 6, project: "Webshop", type: "Task", parent: 103 }),
+          },
+          "A card's add",
+        ),
+      ),
   };
 });
 vi.mock("../board/HierarchyView", async () => {
   const { createElement } = await import("react");
   return {
     HIERARCHY_NAME: "Hierarchy",
-    HierarchyView: ({ filters }: BoardViewProps) =>
-      createElement("section", {
-        "aria-label": "Hierarchy",
-        "data-filters": JSON.stringify(filters),
-      }),
+    HierarchyView: ({ filters, onAdd, onAddUnder }: HierarchyViewProps) =>
+      createElement(
+        "section",
+        { "aria-label": "Hierarchy", "data-filters": JSON.stringify(filters) },
+        createElement(
+          "button",
+          {
+            type: "button",
+            onClick: () =>
+              onAddUnder?.({ customerId: 6, project: "Webshop", type: "User Story", parent: 102 }),
+          },
+          "Focus #102",
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            onClick: () => onAdd?.({ customerId: 6, project: "Webshop", type: "Task", parent: 106 }),
+          },
+          "A row's add",
+        ),
+      ),
   };
 });
 
@@ -36,6 +69,33 @@ function json(body: unknown, status = 200): Response {
 
 /** /api/time's answer, for the Time Tracker the rail test starts on. */
 const TIME_VIEW = { span: "Day", start: "2026-12-25", end: "2026-12-25", customers: [] };
+
+/**
+ * GET /api/work-items/new's answer: the customers the add form offers. Its
+ * choices are the form's own tests' (forms/AddWorkItemForm.test.tsx).
+ */
+const NEW_WORK_ITEM = {
+  state: "ready",
+  customers: [
+    {
+      customer_id: 7,
+      customer: "Demo Helpdesk",
+      color: "#a78bfa",
+      kind: "demo",
+      main_project: null,
+      projects: [],
+    },
+    {
+      customer_id: 6,
+      customer: "Demo Webshop",
+      color: "#a3e635",
+      kind: "demo",
+      main_project: "Webshop",
+      projects: ["Webshop", "Data Platform"],
+    },
+  ],
+  choices: null,
+};
 
 function tab(key: string, types: string[], preferred: string, more: Partial<BoardTab> = {}) {
   const [customer, project = null] = key.split(" · ");
@@ -107,6 +167,7 @@ function renderAt(path: string, { board = READY, status = STATUS }: Answers = {}
     },
     "/api/time": TIME_VIEW,
     "/api/tracker/sync": status,
+    "/api/work-items/new": NEW_WORK_ITEM,
   };
   vi.stubGlobal(
     "fetch",
@@ -161,6 +222,23 @@ function findTabs() {
 
 function tabNamed(name: string) {
   return screen.getByRole("tab", { name });
+}
+
+/** The presets the add form asked GET /api/work-items/new for (its choices' queries). */
+function addFormAsked(): Record<string, string>[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.map(([input]) => new URL(String(input), "http://localhost"))
+    .filter((url) => url.pathname === "/api/work-items/new" && url.search !== "")
+    .map((url) => Object.fromEntries(url.searchParams));
+}
+
+/** The add form's Customer, once the customers are in. */
+async function addFormCustomer(drawer: HTMLElement): Promise<HTMLSelectElement> {
+  return (await within(drawer).findByRole("combobox", {
+    name: "Customer",
+    hidden: true,
+  })) as HTMLSelectElement;
 }
 
 beforeEach(() => {
@@ -456,6 +534,104 @@ describe("the page's states", () => {
     expect(
       screen.getByText(/^These are the items from its last sync, 27 Nov 2026, 12:50\./),
     ).toBeInTheDocument();
+  });
+});
+
+describe("adding work items", () => {
+  it("Add work item, at the title row's end, opens the add form with the tab's presets", async () => {
+    const user = userEvent.setup();
+    renderAt("/next/board");
+    await findTabs();
+    await user.click(tabNamed("Demo Webshop · Webshop"));
+
+    const add = screen.getByRole("button", { name: "Add work item" });
+    // In the title row, after the sync line.
+    expect(add.previousElementSibling).toContainElement(
+      screen.getByRole("button", { name: "Sync now" }),
+    );
+    expect(add.closest("div")).toBe(
+      screen.getByRole("heading", { level: 1, name: "Board" }).parentElement,
+    );
+    await user.click(add);
+
+    const drawer = await findOverlay("New User Story");
+    expect((await addFormCustomer(drawer)).value).toBe("6");
+    await waitFor(() =>
+      expect(addFormAsked()).toEqual([
+        { customer_id: "6", project: "Webshop", type: "User Story" },
+      ]),
+    );
+  });
+
+  it("on the combined board opens it with Customer empty", async () => {
+    const user = userEvent.setup();
+    renderAt("/next/board");
+    await findTabs();
+    await user.click(screen.getByRole("checkbox", { name: "Combined" }));
+
+    await user.click(screen.getByRole("button", { name: "Add work item" }));
+
+    const drawer = await findOverlay("New work item");
+    const customer = await addFormCustomer(drawer);
+    expect(customer.value).toBe("");
+    expect(customer.selectedOptions[0]).toHaveTextContent("Pick a customer");
+    expect(addFormAsked()).toEqual([]);
+  });
+
+  it("opens it from a view's add (a card's ＋), with its presets", async () => {
+    const user = userEvent.setup();
+    renderAt("/next/board");
+    await findTabs();
+
+    await user.click(screen.getByRole("button", { name: "A card's add" }));
+
+    await findOverlay("New Task");
+    await waitFor(() =>
+      expect(addFormAsked()).toEqual([{ customer_id: "6", project: "Webshop", type: "Task" }]),
+    );
+  });
+
+  it("on the Hierarchy reads Add under #<id> once an item is focused, and adds under it", async () => {
+    const user = userEvent.setup();
+    renderAt("/next/board/hierarchy");
+    await findTabs();
+    expect(screen.getByRole("button", { name: "Add work item" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Focus #102" }));
+    await user.click(await screen.findByRole("button", { name: "Add under #102" }));
+
+    await findOverlay("New User Story");
+    await waitFor(() =>
+      expect(addFormAsked()).toEqual([
+        { customer_id: "6", project: "Webshop", type: "User Story" },
+      ]),
+    );
+  });
+
+  it("opens it from the Hierarchy's ＋ Task", async () => {
+    const user = userEvent.setup();
+    renderAt("/next/board/hierarchy");
+    await findTabs();
+
+    await user.click(screen.getByRole("button", { name: "A row's add" }));
+
+    await findOverlay("New Task");
+  });
+
+  it("has no Add work item while there is no board, nor on a tab not connected", async () => {
+    renderAt("/next/board", {
+      board: { state: "connecting", syncing: false, ...NO_TABS },
+      status: { ...STATUS, state: "connecting", last_sync: null, last_full_sync: null },
+    });
+    await screen.findByRole("status");
+    expect(screen.queryByRole("button", { name: "Add work item" })).not.toBeInTheDocument();
+    cleanup();
+
+    const down = { ...HELPDESK, connected: false };
+    renderAt("/next/board", { board: { ...READY, tabs: [down, WEBSHOP] } });
+    await findTabs();
+    expect(tabNamed("Demo Helpdesk Not connected")).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("button", { name: "Add work item" })).not.toBeInTheDocument();
   });
 });
 

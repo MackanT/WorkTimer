@@ -1,17 +1,21 @@
 import { FluentProvider, tabClassNames } from "@fluentui/react-components";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { theme } from "../theme";
 import {
+  ADD_WORK_ITEM,
+  AddWorkItemButton,
   BoardNotice,
   BoardToolbar,
   SyncLine,
+  type AddWorkItemButtonProps,
   type BoardToolbarProps,
   type SyncLineProps,
 } from "./BoardToolbar";
+import type { NewItem } from "./Card";
 import type { BoardFilters, BoardView } from "./types";
 import type { BoardTab, SyncStatus } from "./useBoard";
 
@@ -392,6 +396,127 @@ describe("the sync line", () => {
     line({ status: undefined, sync: { busy: false, ready: false, start: vi.fn() } });
 
     expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+  });
+});
+
+describe("Add work item", () => {
+  function button(more: Partial<AddWorkItemButtonProps> = {}) {
+    const given: AddWorkItemButtonProps = {
+      view: "board",
+      tabs: TABS,
+      tab: WEBSHOP,
+      filters: { ...FILTERS, tab: WEBSHOP.key, type: "User Story" },
+      under: null,
+      onAdd: vi.fn<(item: NewItem) => void>(),
+      ...more,
+    };
+    wrap(<AddWorkItemButton {...given} />);
+    return given;
+  }
+
+  /** Feature #102's add under it, as the Hierarchy tells it. */
+  const UNDER: NewItem = { customerId: 6, project: "Webshop", type: "User Story", parent: 102 };
+
+  it("presets the tab's customer, its tracker project and the type shown", async () => {
+    const user = userEvent.setup();
+    const given = button();
+
+    const add = screen.getByRole("button", { name: ADD_WORK_ITEM });
+    expect(add.querySelector("svg")).toHaveAttribute("data-icon", "plus");
+    await user.click(add);
+
+    expect(given.onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "User Story",
+    });
+  });
+
+  it("presets no project for a customer with one (its tab is the customer)", async () => {
+    const user = userEvent.setup();
+    const given = button({ tab: HELPDESK, filters: FILTERS });
+
+    await user.click(screen.getByRole("button", { name: ADD_WORK_ITEM }));
+
+    expect(given.onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 7,
+      project: undefined,
+      type: "Story",
+    });
+  });
+
+  it("on the combined board presets no customer, the user having several", async () => {
+    const user = userEvent.setup();
+    const given = button({ filters: { ...FILTERS, tab: WEBSHOP.key, combined: true } });
+
+    await user.click(screen.getByRole("button", { name: ADD_WORK_ITEM }));
+
+    expect(given.onAdd).toHaveBeenCalledExactlyOnceWith({});
+  });
+
+  it("on the combined board presets the user's one tracker customer, nothing more", async () => {
+    const user = userEvent.setup();
+    const given = button({
+      tabs: [WEBSHOP, PLATFORM],
+      tab: PLATFORM,
+      filters: { ...FILTERS, tab: PLATFORM.key, type: "Issue", combined: true },
+    });
+
+    await user.click(screen.getByRole("button", { name: ADD_WORK_ITEM }));
+
+    expect(given.onAdd).toHaveBeenCalledExactlyOnceWith({ customerId: 6 });
+  });
+
+  it("on a focused Hierarchy reads Add under #<id> and adds under it", async () => {
+    const user = userEvent.setup();
+    const given = button({ view: "hierarchy", under: UNDER });
+
+    await user.click(screen.getByRole("button", { name: "Add under #102" }));
+
+    expect(given.onAdd).toHaveBeenCalledExactlyOnceWith(UNDER);
+  });
+
+  it("on the Hierarchy without a focus adds as on the Board; the Board leaves the focus be", async () => {
+    const user = userEvent.setup();
+    const hierarchy = button({ view: "hierarchy" });
+    await user.click(screen.getByRole("button", { name: ADD_WORK_ITEM }));
+    expect(hierarchy.onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "User Story",
+    });
+    cleanup();
+
+    const board = button({ under: UNDER });
+    expect(screen.queryByRole("button", { name: /Add under/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: ADD_WORK_ITEM }));
+    expect(board.onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "User Story",
+    });
+  });
+
+  it("is not there while the tab's tracker is not connected, on either view", () => {
+    const shown = { ...WEBSHOP, connected: false };
+    button({ tab: shown, tabs: [HELPDESK, shown, PLATFORM] });
+    expect(screen.queryByRole("button", { name: ADD_WORK_ITEM })).not.toBeInTheDocument();
+    cleanup();
+
+    button({ view: "hierarchy", tab: shown, under: UNDER });
+    expect(screen.queryByRole("button", { name: /^Add/ })).not.toBeInTheDocument();
+  });
+
+  it("on the combined board, is there while any tracker is connected", () => {
+    const combined = { ...FILTERS, tab: WEBSHOP.key, combined: true };
+    const helpdeskDown = { ...HELPDESK, connected: false };
+    button({ filters: combined, tabs: [helpdeskDown, WEBSHOP, PLATFORM] });
+    expect(screen.getByRole("button", { name: ADD_WORK_ITEM })).toBeInTheDocument();
+    cleanup();
+
+    const offline = TABS.map((each) => ({ ...each, connected: false }));
+    button({ filters: combined, tabs: offline, tab: offline[1] });
+    expect(screen.queryByRole("button", { name: ADD_WORK_ITEM })).not.toBeInTheDocument();
   });
 });
 
