@@ -1482,6 +1482,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/work-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Work Item
+         * @description Create the work item on the customer's own tracker, then its steps
+         *     (staged images, the initial board column, the branch), and start the
+         *     incremental sync that brings it into WorkTimer's copy. 201 with its id,
+         *     title and a warning for each step that failed once it existed; 409 with
+         *     the tracker's message when it refused the create.
+         */
+        post: operations["add_work_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-items/new": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * New Work Item
+         * @description The add form's choices: the customers it offers and, with a
+         *     customer_id, that customer's choices for the project and type. Never
+         *     waits for a connection: without a customer the customers are listed only
+         *     once the trackers are ready (state); with one, 409 while they are not.
+         */
+        get: operations["new_work_item"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/work-items/{customer_id}/{item_id}": {
         parameters: {
             query?: never;
@@ -1828,6 +1875,86 @@ export interface components {
              * @enum {string}
              */
             type: "devops" | "jira";
+        };
+        /**
+         * AddWorkItem
+         * @description A new work item (POST /api/work-items), on the customer's own tracker.
+         *     The project, type, state, parent and initial column must be ones GET
+         *     /api/work-items/new offers for its project and type; a value left out or
+         *     null sends nothing.
+         */
+        AddWorkItem: {
+            /**
+             * Assignee
+             * @description Who to assign it to (any name or e-mail the tracker knows); null or "": unassigned
+             */
+            assignee?: string | null;
+            /**
+             * Branch
+             * @description Make a git branch for it once it exists (a tracker with branches), in the first repository of its project, linked to it
+             * @default false
+             */
+            branch: boolean;
+            /**
+             * Branch Name
+             * @description The branch's name, or a template ({{type}}, {{id}}, {{title}}); null or "": the tracker's template among the form defaults, else <type>/<id>-<title>
+             */
+            branch_name?: string | null;
+            /**
+             * Branch Source
+             * @description The branch it is made from; null or "": the repository's default
+             */
+            branch_source?: string | null;
+            /**
+             * Column
+             * @description Its initial board column, set once it exists: one of the type's columns
+             */
+            column?: string | null;
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /**
+             * Description
+             * @description Its description as markdown; null or blank sends none. Staged images' lines (/api/work-item-images/staged/<token>) are placed once it exists
+             */
+            description?: string | null;
+            /**
+             * Parent
+             * @description Its parent: one of the type's parent choices; null for none
+             */
+            parent?: number | null;
+            /**
+             * Priority
+             * @description Its priority, 1 the highest
+             */
+            priority?: number | null;
+            /**
+             * Project
+             * @description One of the customer's tracker projects; null: its main one
+             */
+            project?: string | null;
+            /**
+             * State
+             * @description One of the type's states; null: the type's first
+             */
+            state?: string | null;
+            /**
+             * Tags
+             * @description Its tags: Azure DevOps gets them as "A; B", Jira as its labels
+             */
+            tags?: string[];
+            /**
+             * Title
+             * @description Its title, at most 255 characters; not empty (spaces around it dropped)
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type: one of the project's
+             */
+            type: string;
         };
         /**
          * AddedEntry
@@ -3482,6 +3609,298 @@ export interface components {
              * @description Its work-item type
              */
             type: string;
+        };
+        /**
+         * NewWorkItem
+         * @description The add form's choices (GET /api/work-items/new): the customers it
+         *     offers, and with a customer_id that customer's choices.
+         */
+        NewWorkItem: {
+            /** @description With customer_id: that customer's choices for the project and type asked for; null without one */
+            choices: components["schemas"]["NewWorkItemChoices"] | null;
+            /**
+             * Customers
+             * @description The customers the add form offers, in the Time Tracker's order: the user's enabled ones whose own tracker is connected, also those without cached items. Empty unless ready
+             */
+            customers: components["schemas"]["NewWorkItemCustomer"][];
+            /**
+             * State
+             * @description As GET /api/tracker/sync says it: ready, or none / connecting / not_connected with no customers
+             * @enum {string}
+             */
+            state: "none" | "connecting" | "not_connected" | "ready";
+        };
+        /**
+         * NewWorkItemCapabilities
+         * @description What the customer's tracker can do on an add.
+         */
+        NewWorkItemCapabilities: {
+            /**
+             * Attachments
+             * @description It takes images in a description: Insert image shows
+             */
+            attachments: boolean;
+            /**
+             * Branches
+             * @description It makes git branches linked to an item (Azure Repos): "Create a git branch too" can show
+             */
+            branches: boolean;
+            /**
+             * Staging
+             * @description It keeps images on an existing item only (Jira): an add's images are staged (POST /api/work-item-images with stage) and placed after the create
+             */
+            staging: boolean;
+        };
+        /**
+         * NewWorkItemChoices
+         * @description What the add form offers for one customer, one of its tracker
+         *     projects and one type.
+         */
+        NewWorkItemChoices: {
+            /**
+             * Assignees
+             * @description Assigned To's choices besides Unassigned (free entry allowed): the customer's assignees in the user's contacts list, never the list's default block
+             */
+            assignees: string[];
+            /** @description What the customer's tracker can do on an add */
+            capabilities: components["schemas"]["NewWorkItemCapabilities"];
+            /**
+             * Columns
+             * @description Initial board column's choices: the type's board columns as its tracker gives them; empty (the field hidden) on the task level, whose states are its columns, and where the status is the column (Jira)
+             */
+            columns: string[];
+            /**
+             * Contacts
+             * @description Contact person's choices (free entry allowed): the customer's contacts
+             */
+            contacts: string[];
+            /**
+             * Customer
+             * @description The customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /**
+             * Default Assignee
+             * @description Assigned To's preset: the customer's default assignee, one of assignees; null without one
+             */
+            default_assignee: string | null;
+            /** @description The form defaults for the tracker and the type, applied when the customer or the type changes */
+            defaults: components["schemas"]["NewWorkItemDefaults"];
+            /**
+             * Kind
+             * @description That tracker's type
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Parents
+             * @description Parent's choices: the project's cached items on a strictly higher level, in the cache's order; empty where it takes none
+             */
+            parents: components["schemas"]["NewWorkItemParent"][];
+            /**
+             * Placeholders
+             * @description The placeholders the template carries, by the names they fill from: today, source, contact_person ({{contact}}), …, each once
+             */
+            placeholders: string[];
+            /**
+             * Project
+             * @description The project these are for: the one asked for when it is one of projects, else the main one; null without projects
+             */
+            project: string | null;
+            /**
+             * Projects
+             * @description The customer's tracker projects, the main one first; empty for a tracker without projects of its own (Jira)
+             */
+            projects: string[];
+            /**
+             * Shows Source
+             * @description The type is on the working level: Source and Contact person show
+             */
+            shows_source: boolean;
+            /**
+             * States
+             * @description The type's states in workflow order (Jira: the project's statuses): State's choices, the first when none is chosen
+             */
+            states: string[];
+            /**
+             * Tags
+             * @description The user's tags, in their order
+             */
+            tags: components["schemas"]["NewWorkItemTag"][];
+            /**
+             * Takes Parent
+             * @description The type is below the project's root level: Parent shows
+             */
+            takes_parent: boolean;
+            /**
+             * Template
+             * @description The description template of the type's level (the user's own, else the shipped one), its placeholders unfilled; "" without one
+             */
+            template: string;
+            /**
+             * Today
+             * Format: date
+             * @description Today in the user's zone: what {{today}} fills in
+             */
+            today: string;
+            /**
+             * Tracker
+             * @description The name of the customer's tracker, which the refusals name
+             */
+            tracker: string | null;
+            /**
+             * Type
+             * @description The type the fields below are for: the one asked for when it is one of types, else the preferred one
+             */
+            type: string;
+            /**
+             * Types
+             * @description The project's work-item types root → leaf, the task level included
+             */
+            types: components["schemas"]["NewWorkItemType"][];
+        };
+        /**
+         * NewWorkItemCustomer
+         * @description A customer the add form offers: one of the user's enabled customers
+         *     whose own tracker is connected, with or without cached items.
+         */
+        NewWorkItemCustomer: {
+            /**
+             * Color
+             * @description The customer's colour, #rrggbb in lower case: its badge; null without one
+             */
+            color: string | null;
+            /**
+             * Customer
+             * @description The customer's name
+             */
+            customer: string;
+            /**
+             * Customer Id
+             * @description The customer's key
+             */
+            customer_id: number;
+            /**
+             * Kind
+             * @description That tracker's type
+             */
+            kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Main Project
+             * @description Its main tracker project (the first of projects); null without projects
+             */
+            main_project: string | null;
+            /**
+             * Projects
+             * @description The customer's tracker projects, the main one first: Tracker project shows when it has several; empty for a tracker without projects of its own (Jira)
+             */
+            projects: string[];
+            /**
+             * Tracker
+             * @description The name of the customer's tracker (its row under Settings › Trackers), which the refusals name
+             */
+            tracker: string | null;
+        };
+        /**
+         * NewWorkItemDefaults
+         * @description The user's form defaults for the customer's tracker and the type
+         *     (Settings › Work items, "All types" overlaid by the type's own), as the
+         *     form can use them: a value the type does not offer is null.
+         */
+        NewWorkItemDefaults: {
+            /**
+             * Branch Template
+             * @description The branch name's template ({{type}}, {{id}}, {{title}} fill in); null without one, and on a tracker without branches
+             */
+            branch_template: string | null;
+            /**
+             * Column
+             * @description One of columns (so never where it has none); null without a default
+             */
+            column: string | null;
+            /**
+             * Contact Person
+             * @description Contact person; null without a default
+             */
+            contact_person: string | null;
+            /**
+             * Priority
+             * @description 1–4; null without a default
+             */
+            priority: number | null;
+            /**
+             * Source
+             * @description Source; null without a default
+             */
+            source: string | null;
+            /**
+             * State
+             * @description One of states; null without a default
+             */
+            state: string | null;
+        };
+        /**
+         * NewWorkItemParent
+         * @description An item a new one can go under: one of the project's cached items on a
+         *     higher level.
+         */
+        NewWorkItemParent: {
+            /**
+             * Id
+             * @description Its work-item id, in the customer's tracker
+             */
+            id: number;
+            /**
+             * Title
+             * @description Its title (Jira's: the key first, "HELP-118 …")
+             */
+            title: string;
+            /**
+             * Type
+             * @description Its work-item type
+             */
+            type: string;
+        };
+        /**
+         * NewWorkItemTag
+         * @description One of the user's tags (Settings › Tags), offered as a chip.
+         */
+        NewWorkItemTag: {
+            /**
+             * Color
+             * @description Its colour, as stored (#rrggbb)
+             */
+            color: string;
+            /**
+             * Icon
+             * @description Its icon's Material name (bug_report, star, …); null for the plain tag icon
+             */
+            icon: string | null;
+            /**
+             * Name
+             * @description The tag, as the tracker gets it
+             */
+            name: string;
+        };
+        /**
+         * NewWorkItemType
+         * @description One of the work-item types a new item in the project can have.
+         */
+        NewWorkItemType: {
+            /**
+             * Name
+             * @description The type's name
+             */
+            name: string;
+            /**
+             * Preferred
+             * @description The type the project's board opens on (its working level's: User Story, Issue, Story): the form's type when none is preset
+             */
+            preferred: boolean;
         };
         /**
          * PasteChecked
@@ -5189,6 +5608,29 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * WorkItemAdded
+         * @description What an add made (POST /api/work-items): the item exists in the
+         *     tracker. WorkTimer's copy gets it from the incremental sync the add
+         *     starts: GET /api/tracker/sync says running until it has ended.
+         */
+        WorkItemAdded: {
+            /**
+             * Id
+             * @description The new item's id in the customer's tracker; null when its answer named none (a warning says so)
+             */
+            id: number | null;
+            /**
+             * Title
+             * @description Its title, as sent
+             */
+            title: string;
+            /**
+             * Warnings
+             * @description Each step that failed once the item existed, in plain words ("its board column could not be set: …"): a warning toast; empty when all of it took
+             */
+            warnings: string[];
         };
         /**
          * WorkItemComment
@@ -8869,6 +9311,125 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    add_work_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddWorkItem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemAdded"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's ("No such customer") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nothing was made: the tracker refused the create, in its words, or the trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>") or it has none ("<customer> has no tracker") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the choices do not offer: {"detail": "…"}, or FastAPI's list for a request that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    new_work_item: {
+        parameters: {
+            query?: {
+                /** @description The customer whose choices to answer too; none: the customers only */
+                customer_id?: number | null;
+                /** @description One of the customer's tracker projects; the main one without it (or for one that is not the customer's) */
+                project?: string | null;
+                /** @description The work-item type the choices are for; the project's preferred one without it (or for one that is not the project's) */
+                type?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewWorkItem"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's ("No such customer") */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>") or it has none ("<customer> has no tracker") */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value the choices do not offer: {"detail": "…"}, or FastAPI's list for a request that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

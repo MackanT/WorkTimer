@@ -50,7 +50,31 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
 - **Customers** (`add_customers`, 57's Q5): of the user's customers, the
   enabled ones whose own tracker is connected (TrackerEngine.connected),
   with or without cached items.
-- The tracker's calls are blocking and run in worker threads.
+- **The form's choices** (`options`, spec D7; the API's GET
+  /api/work-items/new, ticket 07): for one connected customer, one of its
+  tracker projects (the main one unless another of its own is asked for)
+  and one type (the project's preferred one unless another of its own is
+  asked for): the customer's projects, the project's types root → leaf
+  (tasks included) and its preferred one; the type's states, its board
+  columns (where the tracker's column is its own, Azure, and not on the task
+  level: its board's columns as the tracker gives them, through
+  TrackerEngine.columns_cache, which NiceGUI's add form fills too), whether
+  it takes a parent and the parents to choose from (the project's cached
+  items on a strictly higher level, as NiceGUI's _parent_options), and
+  whether it shows Source and Contact person (the working level); the
+  customer's contacts, assignees and default assignee
+  (work_item_settings.customer_contacts: the contacts file's `default`
+  block is never read, 57's Q3); the user's tags; the form defaults for the
+  customer's tracker and the type (a state or column the type does not
+  offer, a priority outside 1–4 and a branch template without branches left
+  out); the description template for the type (the type's level:
+  work_item_settings.read_templates) with the placeholders it carries; and
+  the capabilities (attachments, staging, branches).
+- **Checked against them** (`check`): an add's project, type, state,
+  parent, column and branch must be ones `options` offers for its project
+  and type: ValueError otherwise, before anything reaches the tracker.
+- The tracker's calls are blocking and run in worker threads; so does
+  `options` (Jira's statuses, Azure's board columns, once each).
 """
 
 import asyncio
@@ -59,9 +83,9 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from . import work_items
+from . import work_item_settings, work_items
 from .tracker_defaults import defaults_for, load_tracker_defaults
-from .trackers.base import suggest_branch_name
+from .trackers.base import TrackerCapabilities, board_key, suggest_branch_name
 from .trackers.jira import TRANSITION_FAILED
 from .work_item_images import strip_staged_image_lines, take_staged_images
 
@@ -344,8 +368,15 @@ def _takes_column(engine, customer, new: _New) -> bool:
     """The new item has an initial board column to set: its tracker's column
     is its own (Azure, not Jira's status) and its type is above the task
     level, which has no board."""
+    return _has_column(engine, customer, new.project, new.type)
+
+
+def _has_column(engine, customer, project, wtype) -> bool:
+    """A `wtype` item in the customer's `project` has a board column of its
+    own: its tracker's column is not its status (Azure, not Jira) and the
+    type is above the task level, which has no board."""
     return bool(engine.capabilities(customer).distinct_board_column
-                and new.type not in engine.task_types(customer, new.project))
+                and wtype not in engine.task_types(customer, project))
 
 
 def _set_column(engine, customer, new: _New, wid, name, _folder) -> list:
@@ -392,6 +423,239 @@ def _branch_template(engine, customer, wtype, settings_folder) -> str | None:
     stored = load_tracker_defaults(settings_folder)
     return defaults_for(stored, engine.tracker_name(customer) or "", wtype).get(
         "branch_template")
+
+
+# ── the form's choices (spec D7) ────────────────────────────────────────────
+
+PRIORITIES = (1, 2, 3, 4)
+"""The priorities a new item takes, 1 the highest."""
+
+# What `check` refuses, each a value the choices do not offer.
+NOT_A_PROJECT = "'{project}' is not one of {customer}'s tracker projects"
+NOT_A_TYPE = "'{type}' is not a work item type of {place}"
+NOT_A_STATE = "'{state}' is not a state of {type}"
+TAKES_NO_PARENT = "{type} items take no parent"
+NOT_A_PARENT = "#{parent} can't be the parent of a new {type}: it is not one of its choices"
+TAKES_NO_COLUMN = "{type} items have no board column of their own to start in"
+NOT_A_COLUMN = "'{column}' is not a board column of {type}"
+NO_BRANCH = "{tracker} has no git branches"
+
+# A template's placeholders, as helpers.fill_template finds them
+# (_TEMPLATE_PLACEHOLDER_RE), and the aliases it reads them by.
+_PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_PLACEHOLDER_ALIASES = {"contact": "contact_person", "date": "today"}
+
+
+@dataclass(frozen=True)
+class ParentChoice:
+    """An item a new one can go under: one of the project's cached items on
+    a higher level."""
+
+    id: int
+    type: str
+    title: str
+
+
+@dataclass(frozen=True)
+class Defaults:
+    """The form defaults for a tracker and type (work_item_settings'), as the
+    form can use them: a value the type does not offer left out (None)."""
+
+    state: str | None = None
+    """One of the type's states."""
+    priority: int | None = None
+    """One of PRIORITIES."""
+    column: str | None = None
+    """One of the type's board columns: never where it has none."""
+    source: str | None = None
+    contact_person: str | None = None
+    branch_template: str | None = None
+    """The branch name's template ({{type}}, {{id}}, {{title}}): only where
+    the tracker makes branches."""
+
+
+@dataclass(frozen=True)
+class Choices:
+    """What an add form offers for one customer, one of its tracker projects
+    and one type (`options`)."""
+
+    customer: str
+    tracker: str | None
+    """The name of the customer's tracker row, which the refusals name."""
+    projects: tuple
+    """The customer's tracker projects, the main one first; () for a tracker
+    without projects of its own (Jira)."""
+    project: str | None
+    """The project the rest is for: the one asked for when it is one of
+    `projects`, else the main one; None without projects."""
+    types: tuple
+    """The project's types, root → leaf, the task level included."""
+    preferred: str
+    """The type the project's board opens on: its working level's."""
+    type: str
+    """The type the rest is for: the one asked for when it is one of `types`,
+    else `preferred`."""
+    states: tuple
+    """The type's states, in workflow order (Jira: the project's statuses)."""
+    columns: tuple
+    """The board columns a new item of the type can start in; () where it
+    has none of its own (the task level, Jira)."""
+    takes_parent: bool
+    """The type is below the root level."""
+    parents: tuple
+    """ParentChoice: the project's cached items on a strictly higher level,
+    in the cache's order; () where it takes none."""
+    shows_source: bool
+    """The type is on the working level: the form shows Source and Contact
+    person."""
+    contacts: work_item_settings.Contacts
+    """The customer's contacts, assignees and default assignee."""
+    tags: tuple
+    """work_item_settings.Tag: the user's tags, in their order."""
+    defaults: Defaults
+    template: str
+    """The description template of the type's level, with its placeholders
+    unfilled; "" where it has none."""
+    placeholders: tuple
+    """The placeholders the template carries, by the names fill_template
+    reads ({{contact}} as contact_person, {{date}} as today), each once."""
+    capabilities: TrackerCapabilities
+
+
+def options(engine, loader, customer: str, project: str | None = None,
+            wtype: str | None = None) -> Choices:
+    """What the add form offers for the customer (one whose own tracker is
+    connected), in its tracker `project` (the main one when that is not one
+    of the customer's) for a `wtype` item (the project's preferred type when
+    that is not one of its types): see the module's docstring. `loader` is
+    the user's ConfigLoader. Blocking (Jira's statuses, Azure's board
+    columns once per board): run it in a worker thread."""
+    projects = tuple(engine.projects(customer) or ())
+    if project not in projects:
+        project = projects[0] if projects else None
+    levels = [tuple(level) for level in engine.levels(customer, project)]
+    types = tuple(t for level in levels for t in level)
+    preferred = engine.preferred_type(customer, project)
+    if wtype not in types:
+        wtype = preferred if preferred in types or not types else types[0]
+    at = next((i for i, level in enumerate(levels) if wtype in level), 0)
+    above = {t for level in levels[:at] for t in level}
+    states = tuple(_unique(engine.state_options(customer, project, wtype)))
+    columns = (_board_columns(engine, customer, project, wtype)
+               if _has_column(engine, customer, project, wtype) else ())
+    capabilities = engine.capabilities(customer)
+    tracker = engine.tracker_name(customer)
+    template = work_item_settings.read_templates(loader).get(wtype, "")
+    stored = defaults_for(work_item_settings.read_form_defaults(loader), tracker or "", wtype)
+    return Choices(
+        customer=customer, tracker=tracker, projects=projects, project=project,
+        types=types, preferred=preferred, type=wtype, states=states, columns=columns,
+        takes_parent=at > 0, parents=_parents(engine, customer, project, above),
+        shows_source=any(wtype in level and preferred in level for level in levels),
+        contacts=work_item_settings.customer_contacts(loader, customer),
+        tags=tuple(work_item_settings.read_tags(loader)),
+        defaults=_defaults(stored, states, columns, capabilities.branches),
+        template=template, placeholders=_placeholders(template), capabilities=capabilities)
+
+
+def check(choices: Choices, values: Mapping) -> None:
+    """Refuse an add whose values `choices` (options' for the values' own
+    project and type) do not offer, before anything reaches the tracker:
+    ValueError for another tracker project, a type, state, parent or initial
+    board column the choices lack, or a branch on a tracker without
+    branches; as `create` does for a value that is no add's."""
+    new = _new(values)
+    if new.project is not None and new.project not in choices.projects:
+        raise ValueError(NOT_A_PROJECT.format(project=new.project, customer=choices.customer))
+    if new.type not in choices.types:
+        place = choices.project or choices.customer
+        raise ValueError(NOT_A_TYPE.format(type=new.type, place=place))
+    if new.state and new.state not in choices.states:
+        raise ValueError(NOT_A_STATE.format(state=new.state, type=new.type))
+    if new.parent is not None:
+        if not choices.takes_parent:
+            raise ValueError(TAKES_NO_PARENT.format(type=new.type))
+        if new.parent not in {p.id for p in choices.parents}:
+            raise ValueError(NOT_A_PARENT.format(parent=new.parent, type=new.type))
+    if new.column:
+        if not choices.columns:
+            raise ValueError(TAKES_NO_COLUMN.format(type=new.type))
+        if new.column not in choices.columns:
+            raise ValueError(NOT_A_COLUMN.format(column=new.column, type=new.type))
+    if new.branch and not choices.capabilities.branches:
+        raise ValueError(NO_BRANCH.format(
+            tracker=choices.tracker or work_items.UNKNOWN_TRACKER))
+
+
+def _board_columns(engine, customer, project, wtype) -> tuple:
+    """The columns of the board `wtype`'s cards live on in the customer's
+    `project`, as its tracker gives them: from TrackerEngine.columns_cache,
+    else read once and kept there as NiceGUI's add form keeps them (under the
+    project's board key where the customer has several projects, and the
+    customer's for its main one). () where they can't be had: a failed read
+    is kept as none, as NiceGUI's, and logged."""
+    multi = bool(project) and len(engine.projects(customer) or ()) > 1
+    key = board_key(customer, project) if multi else customer
+    cache = engine.columns_cache
+    cached = cache.get(key, {}).get(wtype)
+    if cached is not None:
+        return tuple(_unique(cached))
+    client = (engine.manager.clients or {}).get(customer) if engine.manager else None
+    fetch = getattr(client, "get_board_columns_via_team_autodetect", None)
+    process = engine.process(customer, project)
+    board = process.board(wtype) if process is not None else wtype
+    if fetch is None or board is None:
+        return ()
+    try:
+        ok, columns = fetch(board_type=board, **({"project": project} if multi else {}))
+    except Exception as exc:
+        ok, columns = False, exc
+    if not ok or not isinstance(columns, list):
+        _log(engine).warning(f"[ADD] No {wtype} board columns for {key}: {columns}")
+        columns = []
+    cache.setdefault(key, {})[wtype] = columns
+    if multi and project == getattr(client, "project_name", None):
+        cache.setdefault(customer, {})[wtype] = columns
+    return tuple(_unique(columns))
+
+
+def _parents(engine, customer, project, above) -> tuple:
+    """The project's cached items of the `above` types (the levels over the
+    new item's), in the cache's order, as NiceGUI's _parent_options."""
+    df = engine.df
+    if not above or df is None or df.empty:
+        return ()
+    rows = df[engine.project_mask(df, customer, project) & df["type"].isin(above)]
+    found = []
+    for record in rows.to_dict("records"):
+        wid = _whole_or_none(record.get("id"))
+        if wid is not None:
+            found.append(ParentChoice(wid, _text(record.get("type")),
+                                      _text(record.get("title"))))
+    return tuple(found)
+
+
+def _defaults(stored: Mapping, states, columns, branches: bool) -> Defaults:
+    """The stored form defaults as the form can use them: a state or column
+    the type does not offer, a priority outside PRIORITIES, and a branch
+    template on a tracker without branches left out."""
+    state, column = _text(stored.get("state")), _text(stored.get("board_column"))
+    priority = _whole_or_none(stored.get("priority"))
+    return Defaults(
+        state=state if state in states else None,
+        priority=priority if priority in PRIORITIES else None,
+        column=column if column in columns else None,
+        source=_text(stored.get("source")) or None,
+        contact_person=_text(stored.get("contact_person")) or None,
+        branch_template=(_text(stored.get("branch_template")) or None) if branches else None,
+    )
+
+
+def _placeholders(template: str) -> tuple:
+    """The placeholders `template` carries, by the names fill_template reads
+    them by, each once, in their order."""
+    return tuple(_unique(_PLACEHOLDER_ALIASES.get(name, name)
+                         for name in _PLACEHOLDER.findall(template or "")))
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -447,6 +711,21 @@ def _whole(value, what) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         raise ValueError(f"{what} is a number: {value!r}") from None
+
+
+def _whole_or_none(value) -> int | None:
+    """A whole number (a cached id may be a float), None for anything else:
+    None, NaN, text that is no number."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _unique(values) -> list:
+    """Each value once, as text without the spaces around it, empty ones left
+    out, in their order."""
+    return list(dict.fromkeys(t for t in map(_text, values) if t))
 
 
 def _text(value) -> str:

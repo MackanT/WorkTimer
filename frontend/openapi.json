@@ -431,6 +431,179 @@
         "title": "AddTracker",
         "type": "object"
       },
+      "AddWorkItem": {
+        "additionalProperties": false,
+        "description": "A new work item (POST /api/work-items), on the customer's own tracker.\nThe project, type, state, parent and initial column must be ones GET\n/api/work-items/new offers for its project and type; a value left out or\nnull sends nothing.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who to assign it to (any name or e-mail the tracker knows); null or \"\": unassigned",
+            "title": "Assignee"
+          },
+          "branch": {
+            "default": false,
+            "description": "Make a git branch for it once it exists (a tracker with branches), in the first repository of its project, linked to it",
+            "title": "Branch",
+            "type": "boolean"
+          },
+          "branch_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's name, or a template ({{type}}, {{id}}, {{title}}); null or \"\": the tracker's template among the form defaults, else <type>/<id>-<title>",
+            "title": "Branch Name"
+          },
+          "branch_source": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch it is made from; null or \"\": the repository's default",
+            "title": "Branch Source"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its initial board column, set once it exists: one of the type's columns",
+            "title": "Column"
+          },
+          "customer_id": {
+            "description": "The customer's key",
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its description as markdown; null or blank sends none. Staged images' lines (/api/work-item-images/staged/<token>) are placed once it exists",
+            "title": "Description"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its parent: one of the type's parent choices; null for none",
+            "title": "Parent"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its priority, 1 the highest",
+            "title": "Priority"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the customer's tracker projects; null: its main one",
+            "title": "Project"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the type's states; null: the type's first",
+            "title": "State"
+          },
+          "tags": {
+            "description": "Its tags: Azure DevOps gets them as \"A; B\", Jira as its labels",
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "description": "Its title, at most 255 characters; not empty (spaces around it dropped)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "description": "Its work-item type: one of the project's",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "type",
+          "title"
+        ],
+        "title": "AddWorkItem",
+        "type": "object"
+      },
       "AddedEntry": {
         "description": "The time entry an add saved, and what the tracker answered.",
         "properties": {
@@ -3143,6 +3316,532 @@
           "child_level"
         ],
         "title": "MovedCard",
+        "type": "object"
+      },
+      "NewWorkItem": {
+        "description": "The add form's choices (GET /api/work-items/new): the customers it\noffers, and with a customer_id that customer's choices.",
+        "properties": {
+          "choices": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewWorkItemChoices"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With customer_id: that customer's choices for the project and type asked for; null without one"
+          },
+          "customers": {
+            "description": "The customers the add form offers, in the Time Tracker's order: the user's enabled ones whose own tracker is connected, also those without cached items. Empty unless ready",
+            "items": {
+              "$ref": "#/components/schemas/NewWorkItemCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "state": {
+            "description": "As GET /api/tracker/sync says it: ready, or none / connecting / not_connected with no customers",
+            "enum": [
+              "none",
+              "connecting",
+              "not_connected",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "customers",
+          "choices"
+        ],
+        "title": "NewWorkItem",
+        "type": "object"
+      },
+      "NewWorkItemCapabilities": {
+        "description": "What the customer's tracker can do on an add.",
+        "properties": {
+          "attachments": {
+            "description": "It takes images in a description: Insert image shows",
+            "title": "Attachments",
+            "type": "boolean"
+          },
+          "branches": {
+            "description": "It makes git branches linked to an item (Azure Repos): \"Create a git branch too\" can show",
+            "title": "Branches",
+            "type": "boolean"
+          },
+          "staging": {
+            "description": "It keeps images on an existing item only (Jira): an add's images are staged (POST /api/work-item-images with stage) and placed after the create",
+            "title": "Staging",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attachments",
+          "staging",
+          "branches"
+        ],
+        "title": "NewWorkItemCapabilities",
+        "type": "object"
+      },
+      "NewWorkItemChoices": {
+        "description": "What the add form offers for one customer, one of its tracker\nprojects and one type.",
+        "properties": {
+          "assignees": {
+            "description": "Assigned To's choices besides Unassigned (free entry allowed): the customer's assignees in the user's contacts list, never the list's default block",
+            "items": {
+              "type": "string"
+            },
+            "title": "Assignees",
+            "type": "array"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/NewWorkItemCapabilities",
+            "description": "What the customer's tracker can do on an add"
+          },
+          "columns": {
+            "description": "Initial board column's choices: the type's board columns as its tracker gives them; empty (the field hidden) on the task level, whose states are its columns, and where the status is the column (Jira)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "contacts": {
+            "description": "Contact person's choices (free entry allowed): the customer's contacts",
+            "items": {
+              "type": "string"
+            },
+            "title": "Contacts",
+            "type": "array"
+          },
+          "customer": {
+            "description": "The customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "The customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "default_assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Assigned To's preset: the customer's default assignee, one of assignees; null without one",
+            "title": "Default Assignee"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/NewWorkItemDefaults",
+            "description": "The form defaults for the tracker and the type, applied when the customer or the type changes"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "devops",
+                  "jira",
+                  "demo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That tracker's type",
+            "title": "Kind"
+          },
+          "parents": {
+            "description": "Parent's choices: the project's cached items on a strictly higher level, in the cache's order; empty where it takes none",
+            "items": {
+              "$ref": "#/components/schemas/NewWorkItemParent"
+            },
+            "title": "Parents",
+            "type": "array"
+          },
+          "placeholders": {
+            "description": "The placeholders the template carries, by the names they fill from: today, source, contact_person ({{contact}}), …, each once",
+            "items": {
+              "type": "string"
+            },
+            "title": "Placeholders",
+            "type": "array"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project these are for: the one asked for when it is one of projects, else the main one; null without projects",
+            "title": "Project"
+          },
+          "projects": {
+            "description": "The customer's tracker projects, the main one first; empty for a tracker without projects of its own (Jira)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "shows_source": {
+            "description": "The type is on the working level: Source and Contact person show",
+            "title": "Shows Source",
+            "type": "boolean"
+          },
+          "states": {
+            "description": "The type's states in workflow order (Jira: the project's statuses): State's choices, the first when none is chosen",
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "tags": {
+            "description": "The user's tags, in their order",
+            "items": {
+              "$ref": "#/components/schemas/NewWorkItemTag"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "takes_parent": {
+            "description": "The type is below the project's root level: Parent shows",
+            "title": "Takes Parent",
+            "type": "boolean"
+          },
+          "template": {
+            "description": "The description template of the type's level (the user's own, else the shipped one), its placeholders unfilled; \"\" without one",
+            "title": "Template",
+            "type": "string"
+          },
+          "today": {
+            "description": "Today in the user's zone: what {{today}} fills in",
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the customer's tracker, which the refusals name",
+            "title": "Tracker"
+          },
+          "type": {
+            "description": "The type the fields below are for: the one asked for when it is one of types, else the preferred one",
+            "title": "Type",
+            "type": "string"
+          },
+          "types": {
+            "description": "The project's work-item types root → leaf, the task level included",
+            "items": {
+              "$ref": "#/components/schemas/NewWorkItemType"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "tracker",
+          "kind",
+          "projects",
+          "project",
+          "types",
+          "type",
+          "states",
+          "columns",
+          "takes_parent",
+          "parents",
+          "shows_source",
+          "assignees",
+          "contacts",
+          "default_assignee",
+          "tags",
+          "defaults",
+          "template",
+          "placeholders",
+          "today",
+          "capabilities"
+        ],
+        "title": "NewWorkItemChoices",
+        "type": "object"
+      },
+      "NewWorkItemCustomer": {
+        "description": "A customer the add form offers: one of the user's enabled customers\nwhose own tracker is connected, with or without cached items.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-f]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The customer's colour, #rrggbb in lower case: its badge; null without one",
+            "title": "Color"
+          },
+          "customer": {
+            "description": "The customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "The customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "devops",
+                  "jira",
+                  "demo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That tracker's type",
+            "title": "Kind"
+          },
+          "main_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its main tracker project (the first of projects); null without projects",
+            "title": "Main Project"
+          },
+          "projects": {
+            "description": "The customer's tracker projects, the main one first: Tracker project shows when it has several; empty for a tracker without projects of its own (Jira)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "tracker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the customer's tracker (its row under Settings › Trackers), which the refusals name",
+            "title": "Tracker"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "color",
+          "tracker",
+          "kind",
+          "projects",
+          "main_project"
+        ],
+        "title": "NewWorkItemCustomer",
+        "type": "object"
+      },
+      "NewWorkItemDefaults": {
+        "description": "The user's form defaults for the customer's tracker and the type\n(Settings › Work items, \"All types\" overlaid by the type's own), as the\nform can use them: a value the type does not offer is null.",
+        "properties": {
+          "branch_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch name's template ({{type}}, {{id}}, {{title}} fill in); null without one, and on a tracker without branches",
+            "title": "Branch Template"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of columns (so never where it has none); null without a default",
+            "title": "Column"
+          },
+          "contact_person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Contact person; null without a default",
+            "title": "Contact Person"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "1–4; null without a default",
+            "title": "Priority"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source; null without a default",
+            "title": "Source"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of states; null without a default",
+            "title": "State"
+          }
+        },
+        "required": [
+          "state",
+          "priority",
+          "column",
+          "source",
+          "contact_person",
+          "branch_template"
+        ],
+        "title": "NewWorkItemDefaults",
+        "type": "object"
+      },
+      "NewWorkItemParent": {
+        "description": "An item a new one can go under: one of the project's cached items on a\nhigher level.",
+        "properties": {
+          "id": {
+            "description": "Its work-item id, in the customer's tracker",
+            "title": "Id",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Its title (Jira's: the key first, \"HELP-118 …\")",
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "description": "Its work-item type",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "title"
+        ],
+        "title": "NewWorkItemParent",
+        "type": "object"
+      },
+      "NewWorkItemTag": {
+        "description": "One of the user's tags (Settings › Tags), offered as a chip.",
+        "properties": {
+          "color": {
+            "description": "Its colour, as stored (#rrggbb)",
+            "title": "Color",
+            "type": "string"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its icon's Material name (bug_report, star, …); null for the plain tag icon",
+            "title": "Icon"
+          },
+          "name": {
+            "description": "The tag, as the tracker gets it",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "icon",
+          "color"
+        ],
+        "title": "NewWorkItemTag",
+        "type": "object"
+      },
+      "NewWorkItemType": {
+        "description": "One of the work-item types a new item in the project can have.",
+        "properties": {
+          "name": {
+            "description": "The type's name",
+            "title": "Name",
+            "type": "string"
+          },
+          "preferred": {
+            "description": "The type the project's board opens on (its working level's: User Story, Issue, Story): the form's type when none is preset",
+            "title": "Preferred",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "preferred"
+        ],
+        "title": "NewWorkItemType",
         "type": "object"
       },
       "PasteChecked": {
@@ -6076,6 +6775,43 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WorkItemAdded": {
+        "description": "What an add made (POST /api/work-items): the item exists in the\ntracker. WorkTimer's copy gets it from the incremental sync the add\nstarts: GET /api/tracker/sync says running until it has ended.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new item's id in the customer's tracker; null when its answer named none (a warning says so)",
+            "title": "Id"
+          },
+          "title": {
+            "description": "Its title, as sent",
+            "title": "Title",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Each step that failed once the item existed, in plain words (\"its board column could not be set: …\"): a warning toast; empty when all of it took",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "warnings"
+        ],
+        "title": "WorkItemAdded",
         "type": "object"
       },
       "WorkItemComment": {
@@ -11105,6 +11841,188 @@
         "summary": "Staged Work Item Image",
         "tags": [
           "work item images"
+        ]
+      }
+    },
+    "/api/work-items": {
+      "post": {
+        "description": "Create the work item on the customer's own tracker, then its steps\n(staged images, the initial board column, the branch), and start the\nincremental sync that brings it into WorkTimer's copy. 201 with its id,\ntitle and a warning for each step that failed once it existed; 409 with\nthe tracker's message when it refused the create.",
+        "operationId": "add_work_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWorkItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemAdded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was made: the tracker refused the create, in its words, or the trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\") or it has none (\"<customer> has no tracker\")"
+          },
+          "422": {
+            "description": "A value the choices do not offer: {\"detail\": \"…\"}, or FastAPI's list for a request that fails validation"
+          }
+        },
+        "summary": "Add Work Item",
+        "tags": [
+          "work items"
+        ]
+      }
+    },
+    "/api/work-items/new": {
+      "get": {
+        "description": "The add form's choices: the customers it offers and, with a\ncustomer_id, that customer's choices for the project and type. Never\nwaits for a connection: without a customer the customers are listed only\nonce the trackers are ready (state); with one, 409 while they are not.",
+        "operationId": "new_work_item",
+        "parameters": [
+          {
+            "description": "The customer whose choices to answer too; none: the customers only",
+            "in": "query",
+            "name": "customer_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The customer whose choices to answer too; none: the customers only",
+              "title": "Customer Id"
+            }
+          },
+          {
+            "description": "One of the customer's tracker projects; the main one without it (or for one that is not the customer's)",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One of the customer's tracker projects; the main one without it (or for one that is not the customer's)",
+              "title": "Project"
+            }
+          },
+          {
+            "description": "The work-item type the choices are for; the project's preferred one without it (or for one that is not the project's)",
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The work-item type the choices are for; the project's preferred one without it (or for one that is not the project's)",
+              "title": "Type"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewWorkItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\") or it has none (\"<customer> has no tracker\")"
+          },
+          "422": {
+            "description": "A value the choices do not offer: {\"detail\": \"…\"}, or FastAPI's list for a request that fails validation"
+          }
+        },
+        "summary": "New Work Item",
+        "tags": [
+          "work items"
         ]
       }
     },
