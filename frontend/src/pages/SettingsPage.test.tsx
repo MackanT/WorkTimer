@@ -19,6 +19,7 @@ const SECTIONS = [
   ["general", "General", "Time zone, targets and the accent colour", "tune"],
   ["trackers", "Trackers", "Tracker connections and sync", "sync"],
   ["work-items", "Work items", "Form defaults, templates, contacts", "form"],
+  ["tags", "Tags", "Tags offered on a new work item", "tag"],
   ["data", "Data", "Backups and imports", "data"],
   ["log", "Log", "What WorkTimer did for you, live", "terminal"],
   ["help", "Help", "Guides, shortcuts, changelog and version", "book"],
@@ -184,6 +185,17 @@ describe("on a desktop", () => {
       expect(await within(data).findByRole("region", { name })).toBeInTheDocument();
     }
     expect(within(data).queryByRole("link", { name: "Open the old Settings" })).toBeNull();
+  });
+
+  it("shows Tags' card", async () => {
+    renderAt("/next/settings/tags");
+
+    const tags = await findSection("Tags");
+    // The section is a chunk of its own: its card shows once loaded.
+    expect(await within(tags).findByRole("region", { name: "Your tags" })).toBeInTheDocument();
+    expect(within(sectionList()).getByRole("link", { current: "page" })).toHaveAccessibleName(
+      "Tags",
+    );
   });
 
   it.each([

@@ -75,6 +75,13 @@ const SECTIONS: readonly Section[] = [
     ),
   },
   {
+    key: "tags",
+    name: "Tags",
+    description: "Tags offered on a new work item",
+    icon: "tag",
+    Body: lazy(() => import("../settings/TagsSection").then((m) => ({ default: m.TagsSection }))),
+  },
+  {
     key: "data",
     name: "Data",
     description: "Backups and imports",
