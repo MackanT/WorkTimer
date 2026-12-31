@@ -11,6 +11,12 @@
  *   title, and "Open in Azure DevOps / Jira / Demo" ("Open in its tracker"
  *   when the customer has none any more): a link to GET …/open, which answers
  *   303 to the item's page, in a new tab, so no popup is blocked.
+ * - **Create branch** (spec next-ui-build-8 D13, ticket 14) beside it, for an
+ *   item whose tracker makes git branches (the detail's `branches`: Azure
+ *   Repos, the Demo Webshop; never while it is not connected): it opens
+ *   BranchDialog.tsx over the drawer, which makes the branch and links it to
+ *   the item. Esc there closes the dialog, not the drawer; nothing the drawer
+ *   holds changes.
  * - **Loading:** GET /api/work-items/{customer_id}/{item_id} (boardKeys'
  *   workItemKey), skeleton rows meanwhile. Each opening loads it anew (a
  *   cached detail is stale: the form waits for this opening's), and nothing
@@ -98,6 +104,7 @@ import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
 import { slate } from "../theme";
+import { BranchDialog, CREATE_BRANCH } from "./BranchDialog";
 import { DESCRIPTION, DescriptionField } from "./DescriptionField";
 import {
   DISCARD,
@@ -359,6 +366,8 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const [error, setError] = useState<string | null>(null);
   // An image is on its way into the description: Update waits for it.
   const [uploading, setUploading] = useState(false);
+  // Create branch's dialog is open over the drawer.
+  const [branching, setBranching] = useState(false);
   const save = useMutation({
     mutationFn: (body: UpdateWorkItem) =>
       api.patch("/api/work-items/{customer_id}/{item_id}", {
@@ -469,15 +478,26 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
       eyebrow={loaded && <Eyebrow detail={loaded} tab={tabOf(tabs, loaded)} />}
       actions={
         loaded && (
-          <Button
-            as="a"
-            href={buildUrl(OPEN_ROUTE, { customer_id: loaded.customer_id, item_id: loaded.id })}
-            target="_blank"
-            rel="noopener noreferrer"
-            icon={<Icon name="external" size={16} />}
-          >
-            {openInText(loaded.kind)}
-          </Button>
+          <>
+            <Button
+              as="a"
+              href={buildUrl(OPEN_ROUTE, { customer_id: loaded.customer_id, item_id: loaded.id })}
+              target="_blank"
+              rel="noopener noreferrer"
+              icon={<Icon name="external" size={16} />}
+            >
+              {openInText(loaded.kind)}
+            </Button>
+            {connected && loaded.branches && (
+              <Button
+                icon={<Icon name="branch" size={16} />}
+                disabled={busy}
+                onClick={() => setBranching(true)}
+              >
+                {CREATE_BRANCH}
+              </Button>
+            )}
+          </>
         )
       }
       width={640}
@@ -577,6 +597,13 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
         note={kept ? COMMENT_NOT_SENT : null}
         boxRef={commentBox}
       />
+      {/* Inside the drawer, so its Esc is the dialog's and never reaches the drawer. */}
+      {branching && loaded && (
+        <BranchDialog
+          item={{ customerId: loaded.customer_id, id: loaded.id }}
+          onClose={() => setBranching(false)}
+        />
+      )}
     </FormDrawer>
   );
 }

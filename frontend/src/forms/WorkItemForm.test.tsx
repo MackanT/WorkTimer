@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
@@ -15,6 +15,7 @@ import { WorkItemForm } from "./WorkItemForm";
 
 type WorkItemDetail = components["schemas"]["WorkItemDetail"];
 type WorkItemUpdated = components["schemas"]["WorkItemUpdated"];
+type WorkItemBranches = components["schemas"]["WorkItemBranches"];
 
 const SHOP = 6;
 const HELP = 7;
@@ -151,7 +152,19 @@ interface Answers {
   update?: (body: Record<string, unknown>) => Response;
   /** POST /api/work-item-images's answer (the n-th image); else its URL in the tracker. */
   image?: (n: number) => Response | Promise<Response>;
+  /** POST …/branches's answer, given the body sent; else the branch made and linked. */
+  branch?: (body: Record<string, unknown>) => Response;
 }
+
+/** GET …/branches: what a branch for the item can be made of (the Demo Webshop's). */
+const BRANCHES: WorkItemBranches = {
+  repositories: [
+    { id: "repo-shop", name: "webshop", default_branch: "main", branches: ["main", "develop"] },
+    { id: "repo-infra", name: "webshop-infra", default_branch: "main", branches: ["main"] },
+  ],
+  suggested: "story/113-suggest-products-while-typing",
+  message: null,
+};
 
 /** The tracker's URL for the n-th image uploaded (an Azure DevOps attachment's shape). */
 function imageUrl(n: number): string {
@@ -199,6 +212,14 @@ function mockApi(detail: WorkItemDetail, answers: Answers = {}) {
       }
       if (url.pathname === own && method === "PATCH") {
         return answers.update ? answers.update(body) : updated(detail, body);
+      }
+      if (url.pathname === `${own}/branches` && method === "GET") return json(BRANCHES);
+      if (url.pathname === `${own}/branches` && method === "POST") {
+        if (answers.branch) return answers.branch(body);
+        return json(
+          { name: body.name, repository: "webshop", warning: null, message: "Branch made" },
+          201,
+        );
       }
       return json({ detail: "Not found" }, 404);
     }),
@@ -791,6 +812,118 @@ describe("the footer", () => {
       expect(form.select("Board column").value).toBe("Active");
       expect(form.sends()).toContain("Update sends only: Board column, Priority.");
     });
+  });
+});
+
+describe("Create branch", () => {
+  const TITLE = "Create a branch for #113";
+
+  it("shows beside Open in for an item whose tracker makes branches", async () => {
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+
+    const button = form.button("Create branch");
+    expect(button).toBeEnabled();
+    // In the header, after Open in.
+    const open = form.q.getByRole("link", { name: "Open in Demo", hidden: true });
+    expect(open.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is not there for a tracker without branches, nor while it is not connected", async () => {
+    mockApi(JIRA);
+    const jira = await renderForm(JIRA);
+    expect(jira.queryButton("Create branch")).toBeNull();
+    cleanup();
+
+    mockApi(HELPDESK);
+    const helpdesk = await renderForm(HELPDESK);
+    expect(helpdesk.queryButton("Create branch")).toBeNull();
+    cleanup();
+
+    // Connected false and branches true cannot come from the API; the button needs both.
+    const offline = { ...STORY, connected: false };
+    mockApi(offline);
+    const form = await renderForm(offline);
+    expect(form.queryButton("Create branch")).toBeNull();
+  });
+
+  it("opens the dialog over the drawer, its Esc closing the dialog only", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+    // An unsaved change: the drawer would ask before closing.
+    await user.selectOptions(form.select("Priority"), "4");
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("combobox", { name: "Repository", hidden: true }),
+      ).toHaveValue("repo-shop"),
+    );
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(
+      "GET /api/work-items/6/113/branches",
+    );
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    // The drawer is still open, as it was: no discard question, the change kept.
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.q.queryByRole("alertdialog", { hidden: true })).toBeNull();
+    expect(form.select("Priority").value).toBe("4");
+    expect(writes()).toEqual([]);
+  });
+
+  it("makes the branch, says so, and leaves the drawer open", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    const create = await within(dialog).findByRole("button", { name: "Create", hidden: true });
+    await user.click(create);
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/work-items/6/113/branches",
+        body: { repository: "repo-shop", name: BRANCHES.suggested, source: "main" },
+      },
+    ]);
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      [`Branch ${BRANCHES.suggested} made in webshop`, "success"],
+    ]);
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.button("Create branch")).toBeEnabled();
+  });
+
+  it("keeps the tracker's refusal in the dialog", async () => {
+    const user = userEvent.setup();
+    const REFUSAL = "Demo board says “Branch create refused: a branch named 'x' already exists”";
+    mockApi(STORY, { branch: () => json({ detail: REFUSAL }, 409) });
+    const form = await renderForm(STORY);
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    await user.click(await within(dialog).findByRole("button", { name: "Create", hidden: true }));
+
+    expect(await within(dialog).findByText(REFUSAL)).toBeInTheDocument();
+    expect(notifications).toEqual([]);
+    // Not the drawer's error: the drawer shows none.
+    expect(form.drawer).not.toHaveTextContent(REFUSAL);
+
+    // Esc then closes the dialog, the drawer still open.
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("textbox", { name: "Branch name", hidden: true }),
+      ).toHaveFocus(),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(form.onClose).not.toHaveBeenCalled();
   });
 });
 
