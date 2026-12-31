@@ -7,7 +7,8 @@
  * which only the column is left to send (ticket 30); Esc with changes asking
  * before Discard; Open in Demo's link to demo.invalid; the Helpdesk's
  * Jira-like fields; a tree row opening its item; and at a phone's width the
- * drawer on the whole screen.
+ * drawer on the whole screen, its description box across it (spec
+ * next-ui-build-8 D14, ticket 10).
  *
  * The specs share one seeded database and one Demo tracker, so each test that
  * saves puts its item back as it was, in a `finally` through the API (PATCH,
@@ -474,6 +475,23 @@ test.describe("at a phone's width", () => {
       await opened.getByRole("combobox", { name: "Assigned To" }).boundingBox(),
     ];
     expect(assignee!.y).toBeGreaterThan(status!.y);
+    // The description's Write box spans the drawer: its panel the body's whole
+    // width inside its padding, the box the panel's less its own border and
+    // padding (as on a desktop, ticket 34), Insert image and the tabs beside it.
+    const content = await opened.locator(".fui-DrawerBody").evaluate((body) => {
+      const style = getComputedStyle(body);
+      const left = body.getBoundingClientRect().left + body.clientLeft;
+      const [padLeft, padRight] = [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)];
+      return { x: left + padLeft, width: body.clientWidth - padLeft - padRight };
+    });
+    expect(content.width).toBeGreaterThan(300);
+    const panel = (await opened.getByRole("tabpanel", { name: "Write" }).boundingBox())!;
+    const box = (await opened.getByRole("textbox", { name: "Description" }).boundingBox())!;
+    expect(Math.abs(panel.x - content.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.width - content.width)).toBeLessThanOrEqual(1);
+    expect(panel.width - box.width).toBeGreaterThanOrEqual(0);
+    expect(panel.width - box.width).toBeLessThanOrEqual(8);
+    await expect(opened.getByRole("button", { name: "Insert image" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
