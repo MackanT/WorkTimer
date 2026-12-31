@@ -1,8 +1,10 @@
-"""The add API (spec next-ui-build-8 D7, ticket 07): GET /api/work-items/new
-(the add form's customers, and one customer's choices for a project and a
-type) and POST /api/work-items (the create through src/work_item_add.py,
-then the incremental sync that brings the item into WorkTimer's copy); and
-the parts of work_item_add behind them, `options` and `check`.
+"""The add API (spec next-ui-build-8 D7, tickets 07 and 08): GET
+/api/work-items/new (the add form's customers, and one customer's choices
+for a project and a type, with the project's first repository where its
+tracker makes branches) and POST /api/work-items (the create through
+src/work_item_add.py, then the incremental sync that brings the item into
+WorkTimer's copy); and the parts of work_item_add behind them, `options` and
+`check`.
 
 With the Demo tracker (WORKTIMER_DEMO=1), as the seed sets it up: user 1's
 Demo Webshop on both its projects (Webshop on Agile, main; Data Platform on
@@ -47,6 +49,10 @@ SHOP, HELP = "Demo Webshop", "Demo Helpdesk"
 URL, NEW = "/api/work-items", "/api/work-items/new"
 PNG = b"\x89PNG\r\n\x1a\nmade-up"
 HELPDESK_FILES = f"{DEMO_ORG}/rest/api/3/attachment/content/"
+
+WEBSHOP_REPOSITORY = {"id": "demo-repo-webshop", "name": "webshop", "default_branch": "main",
+                      "branches": ["main", "develop"]}
+"""The Webshop project's first repository, as the add's choices carry it."""
 
 AGILE_STATES = ["New", "Active", "Resolved", "Closed", "Removed"]
 AGILE_COLUMNS = ["New", "Active", "Resolved", "Closed"]
@@ -351,6 +357,7 @@ def test_a_webshop_storys_choices(client, db):
         "projects": [WEBSHOP, DATA_PLATFORM], "project": WEBSHOP,
         "types": [{"name": n, "preferred": p} for n, p in WEBSHOP_TYPES],
         "type": "User Story", "states": AGILE_STATES, "columns": AGILE_COLUMNS,
+        "status_is_column": False,  # Azure's board column is its own: "State"
         "takes_parent": True, "shows_source": True,
         # The customer's own lists: the contacts file's default block is never read.
         "assignees": ["Robin Demo", "Sam Demo"], "contacts": ["Kim Contact"],
@@ -367,6 +374,8 @@ def test_a_webshop_storys_choices(client, db):
         "placeholders": ["today", "source", "contact_person"],
         "today": str(clock.today_local(ZoneInfo(clock.DEFAULT_ZONE))),
         "capabilities": {"attachments": True, "staging": False, "branches": True},
+        # Where "Create a git branch too" makes it: the project's first repository.
+        "repository": WEBSHOP_REPOSITORY,
     }
     # Strictly higher levels in its own project: the Webshop's Epics and Features.
     assert {p["id"] for p in parents} == SHOP_EPICS | SHOP_FEATURES
@@ -384,6 +393,7 @@ def test_each_type_and_project_has_its_own_choices(client, db):
     assert task["states"] == ["New", "Active", "Closed", "Removed"]
     assert {p["id"] for p in task["parents"]} == SHOP_EPICS | SHOP_FEATURES | SHOP_STORIES
     assert task["template"] == "" and task["placeholders"] == []
+    assert task["repository"] == WEBSHOP_REPOSITORY  # the project's, whatever the type
 
     epic = _choices(client, ids[SHOP], type="Epic")
     assert (epic["takes_parent"], epic["parents"], epic["shows_source"]) == (False, [], False)
@@ -402,6 +412,8 @@ def test_each_type_and_project_has_its_own_choices(client, db):
                                                    ["To Do", "Doing", "Done"])
     assert {p["id"] for p in issue["parents"]} == {201, 207, 211}  # Data Platform's Epics
     assert issue["shows_source"] is True
+    assert issue["status_is_column"] is False  # Basic, but Azure-like: its own board column
+    assert issue["repository"] is None  # Data Platform has no repositories
 
     # A project or type that is not the customer's: the main one, its preferred type.
     other = _choices(client, ids[SHOP], project=HELPDESK, type="Sub-task")
@@ -422,6 +434,7 @@ def test_the_helpdesks_choices_are_its_own(client, db):
                               {"name": "Sub-task", "preferred": False}]
     assert story["states"] == list(STATUSES)
     assert story["columns"] == []  # the status is the column
+    assert story["status_is_column"] is True  # kind demo, Jira-like: the form says "Status"
     # Its own Epics, never the Webshop's, whose ids repeat them.
     assert {p["id"] for p in story["parents"]} == HELP_EPICS
     assert all(p["title"].startswith("HELP-") for p in story["parents"])
@@ -431,6 +444,7 @@ def test_the_helpdesks_choices_are_its_own(client, db):
                                  "source": "Email", "contact_person": None,
                                  "branch_template": None}
     assert story["capabilities"] == {"attachments": True, "staging": True, "branches": False}
+    assert story["repository"] is None  # no branches: never asked
 
     sub_task = _choices(client, ids[HELP], type="Sub-task")
     assert {p["id"] for p in sub_task["parents"]} == HELP_EPICS | HELP_STORIES
@@ -463,6 +477,31 @@ def test_the_users_own_template_and_the_board_columns_read_once(client, db, monk
     assert engine.columns_cache[SHOP]["User Story"] == AGILE_COLUMNS
 
 
+@pytest.mark.postgres
+def test_the_repository_carries_its_branches_the_default_first(client, db, monkeypatch):
+    engine = _ready(client)
+    ids = _ids(db)
+    provider = engine.manager.clients[SHOP]
+    webshop = provider._repositories[WEBSHOP][0]
+    webshop["default_branch"] = "develop"
+    webshop["branches"].append("release")
+
+    assert _choices(client, ids[SHOP])["repository"] == {
+        **WEBSHOP_REPOSITORY, "default_branch": "develop",
+        "branches": ["develop", "main", "release"]}
+
+    # Its branches can't be listed: the default alone, as NiceGUI's form offers it.
+    monkeypatch.setattr(provider, "list_branches", lambda repo_id, project=None: [])
+    assert _choices(client, ids[SHOP])["repository"]["branches"] == ["develop"]
+
+    # No repository can be listed: none, and the form still answers.
+    def broken(project=None):
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(provider, "list_repositories", broken)
+    assert _choices(client, ids[SHOP])["repository"] is None
+
+
 # ── POST /api/work-items: the create ────────────────────────────────────────
 
 
@@ -488,6 +527,33 @@ def test_a_webshop_story_sends_what_the_form_shows(client, db):
     # The branch, from the tracker's template among the form defaults.
     assert item["branches"] == [{"repository": "webshop",
                                  "branch": f"feat/{expected}-pay-by-card"}]
+
+
+@pytest.mark.postgres
+def test_only_the_form_lists_branches_never_the_create(client, db, monkeypatch):
+    """GET /new reads the first repository's branches; the create's check
+    reads none, also for an add that makes a branch (which needs only the
+    repository's default)."""
+    engine = _ready(client)
+    ids = _ids(db)
+    provider = engine.manager.clients[SHOP]
+    listed, real = [], provider.list_branches
+
+    def counted(repo_id, project=None):
+        listed.append(repo_id)
+        return real(repo_id, project)
+
+    monkeypatch.setattr(provider, "list_branches", counted)
+
+    assert _choices(client, ids[SHOP])["repository"] == WEBSHOP_REPOSITORY
+    assert listed == ["demo-repo-webshop"]
+
+    listed.clear()
+    response = _add(client, ids[SHOP], type="User Story", title="Made with a branch",
+                    branch=True)
+    assert response.status_code == 201, response.text
+    assert _item(engine, SHOP, response.json()["id"])["branches"] != []
+    assert listed == []
 
 
 @pytest.mark.postgres
@@ -634,7 +700,10 @@ def test_the_values_must_be_ones_the_choices_offer(client, db, monkeypatch):
              "Story items have no board column of their own to start in"),
             (SHOP, {**story, "column": "Doing"}, "'Doing' is not a board column of User Story"),
             (HELP, {"type": "Story", "title": "x", "branch": True},
-             f"{TRACKER} has no git branches")):
+             f"{TRACKER} has no git branches"),
+            # Azure separates its tags with ";": one tag would arrive as two.
+            (SHOP, {**story, "tags": ["Bug", "Front; end"]}, "A tag can't contain ;"),
+            (HELP, {"type": "Story", "title": "x", "tags": ["a;b"]}, "A tag can't contain ;")):
         response = _add(client, ids[customer], **body)
         assert (response.status_code, response.json()) == (422, {"detail": detail}), body
 
@@ -794,10 +863,10 @@ def test_check_takes_what_options_offers_and_refuses_anything_else():
     choices = work_item_add.Choices(
         customer="C", tracker="T", projects=("P", "Q"), project="P",
         types=("Epic", "Story"), preferred="Story", type="Story", states=("New", "Done"),
-        columns=("Doing",), takes_parent=True,
+        columns=("Doing",), status_is_column=False, takes_parent=True,
         parents=(work_item_add.ParentChoice(7, "Epic", "Big"),), shows_source=True,
         contacts=work_item_settings.Contacts(), tags=(), defaults=work_item_add.Defaults(),
-        template="", placeholders=(), capabilities=caps)
+        template="", placeholders=(), capabilities=caps, repository=None)
 
     work_item_add.check(choices, {"type": "Story", "title": "t", "project": "P",
                                   "state": "Done", "parent": 7, "column": "Doing"})
@@ -809,6 +878,7 @@ def test_check_takes_what_options_offers_and_refuses_anything_else():
             ({"parent": 8}, "#8 can't be the parent of a new Story: it is not one of its choices"),
             ({"column": "Done"}, "'Done' is not a board column of Story"),
             ({"branch": True}, "T has no git branches"),
+            ({"tags": ["Bug", "x;y"]}, "A tag can't contain ;"),
             ({"colour": "red"}, "Not a work item's value: colour")):
         with pytest.raises(ValueError, match="^" + detail.replace("(", r"\(")
                                              .replace(")", r"\)") + "$"):

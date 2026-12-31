@@ -35,10 +35,11 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
      first repository of the item's project, named from `branch_name` (a
      name, or a template with {{type}}, {{id}} and {{title}}; empty: the
      tracker's template among the user's form defaults in `settings_folder`,
-     else <type>/<id>-<slug>), made from `branch_source` (empty: the
-     repository's default branch) and linked to the item. A branch made
-     whose link to the item failed (azure.py's and the Demo's "Branch '<x>'
-     created, but linking it to #<n> failed: <reason>") is a warning too.
+     else <type>/<id>-<slug>: work_item_branches.branch_template), made from
+     `branch_source` (empty: the repository's default branch) and linked to
+     the item. A branch made whose link to the item failed (azure.py's and
+     the Demo's "Branch '<x>' created, but linking it to #<n> failed:
+     <reason>", work_item_branches.not_linked) is a warning too.
 
   Each step that fails once the item exists adds a warning in plain words
   ("its board column could not be set: <the tracker's message>") and never
@@ -55,9 +56,12 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
   tracker projects (the main one unless another of its own is asked for)
   and one type (the project's preferred one unless another of its own is
   asked for): the customer's projects, the project's types root → leaf
-  (tasks included) and its preferred one; the type's states, its board
-  columns (where the tracker's column is its own, Azure, and not on the task
-  level: its board's columns as the tracker gives them, through
+  (tasks included) and its preferred one; whether the tracker's status is
+  its board column (Jira, the Demo Helpdesk: the capability
+  distinct_board_column off), so the form names the state "Status" as the
+  update drawer does; the type's states, its board columns (where the
+  tracker's column is its own, Azure, and not on the task level: its
+  board's columns as the tracker gives them, through
   TrackerEngine.columns_cache, which NiceGUI's add form fills too), whether
   it takes a parent and the parents to choose from (the project's cached
   items on a strictly higher level, as NiceGUI's _parent_options), and
@@ -68,13 +72,19 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
   customer's tracker and the type (a state or column the type does not
   offer, a priority outside 1–4 and a branch template without branches left
   out); the description template for the type (the type's level:
-  work_item_settings.read_templates) with the placeholders it carries; and
-  the capabilities (attachments, staging, branches).
+  work_item_settings.read_templates) with the placeholders it carries; the
+  capabilities (attachments, staging, branches); and with branches the
+  project's first repository, where an add's branch is made, with its
+  branches and default branch (work_item_branches.first_repository; none
+  where the project has no repositories, as Data Platform on the Demo).
 - **Checked against them** (`check`): an add's project, type, state,
   parent, column and branch must be ones `options` offers for its project
-  and type: ValueError otherwise, before anything reaches the tracker.
+  and type, and no tag may hold ";" (Azure would split it in two):
+  ValueError otherwise, before anything reaches the tracker.
 - The tracker's calls are blocking and run in worker threads; so does
-  `options` (Jira's statuses, Azure's board columns, once each).
+  `options` (Jira's statuses, Azure's board columns, once each, and the
+  first repository's branches, each time it is asked for them: the add
+  form's choices, not the create's check).
 """
 
 import asyncio
@@ -83,8 +93,8 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from . import work_item_settings, work_items
-from .tracker_defaults import defaults_for, load_tracker_defaults
+from . import work_item_branches, work_item_settings, work_items
+from .tracker_defaults import defaults_for
 from .trackers.base import TrackerCapabilities, board_key, suggest_branch_name
 from .trackers.jira import TRANSITION_FAILED
 from .work_item_images import strip_staged_image_lines, take_staged_images
@@ -123,11 +133,6 @@ _SKIPPED = "not on the create screen, skipped:"
 _NO_USER = "no Jira user found for "
 _WORKFLOW = "The workflow allows no move"
 _MOVE_FAILED = TRANSITION_FAILED.split("{state}")[0]
-
-# A branch made whose link to the item failed, as the Azure client
-# (tracker_manager.AzureDevOpsClient.create_branch) and the Demo word it.
-_NOT_LINKED = re.compile(r"^Branch '.*' created, but linking it to #\d+ failed: (.*)$",
-                         re.DOTALL)
 
 # Jira's create-screen fields by the add form's labels.
 _JIRA_FIELDS = {"description": "Description", "priority": "Priority", "labels": "Tags",
@@ -401,7 +406,8 @@ def _make_branch(engine, customer, new: _New, wid, name, settings_folder) -> lis
     if not repos:
         return [BRANCH_NOT_MADE.format(reason=NO_REPOSITORIES)]
     repo = repos[0]
-    template = new.branch_name or _branch_template(engine, customer, new.type, settings_folder)
+    template = new.branch_name or work_item_branches.branch_template(
+        engine, customer, new.type, settings_folder)
     branch = suggest_branch_name(new.type, wid, new.title, template)
     source = new.branch_source or repo["default_branch"]
     ok, message = manager.create_branch(customer, repo["id"], repo["project_id"], branch,
@@ -409,20 +415,10 @@ def _make_branch(engine, customer, new: _New, wid, name, settings_folder) -> lis
     if not ok:
         return [BRANCH_NOT_MADE.format(reason=_reason(message, name))]
     _log(engine).info(f"[ADD] #{wid} ({customer}): {message} in {repo['name']}")
-    unlinked = _NOT_LINKED.match(_text(message))
-    if unlinked:
-        return [BRANCH_NOT_LINKED.format(reason=_reason(unlinked.group(1), name))]
+    unlinked = work_item_branches.not_linked(message)
+    if unlinked is not None:
+        return [BRANCH_NOT_LINKED.format(reason=_reason(unlinked, name))]
     return []
-
-
-def _branch_template(engine, customer, wtype, settings_folder) -> str | None:
-    """The tracker's branch template for the type among the user's form
-    defaults (tracker_defaults.yml in `settings_folder`); None without one."""
-    if settings_folder is None:
-        return None
-    stored = load_tracker_defaults(settings_folder)
-    return defaults_for(stored, engine.tracker_name(customer) or "", wtype).get(
-        "branch_template")
 
 
 # ── the form's choices (spec D7) ────────────────────────────────────────────
@@ -439,6 +435,8 @@ NOT_A_PARENT = "#{parent} can't be the parent of a new {type}: it is not one of 
 TAKES_NO_COLUMN = "{type} items have no board column of their own to start in"
 NOT_A_COLUMN = "'{column}' is not a board column of {type}"
 NO_BRANCH = "{tracker} has no git branches"
+TAG_HOLDS_SEPARATOR = "A tag can't contain ;"
+"""A tag Azure DevOps would split in two (it separates its tags with ";")."""
 
 # A template's placeholders, as helpers.fill_template finds them
 # (_TEMPLATE_PLACEHOLDER_RE), and the aliases it reads them by.
@@ -500,6 +498,9 @@ class Choices:
     columns: tuple
     """The board columns a new item of the type can start in; () where it
     has none of its own (the task level, Jira)."""
+    status_is_column: bool
+    """The tracker's status is its board column (Jira, the Demo Helpdesk:
+    the capability distinct_board_column off): the form says "Status"."""
     takes_parent: bool
     """The type is below the root level."""
     parents: tuple
@@ -520,16 +521,22 @@ class Choices:
     """The placeholders the template carries, by the names fill_template
     reads ({{contact}} as contact_person, {{date}} as today), each once."""
     capabilities: TrackerCapabilities
+    repository: work_item_branches.Repository | None
+    """With branches: the project's first repository, where an add's branch
+    is made, with its branches (the default first) and default branch; None
+    without branches, or where the project has no repositories."""
 
 
 def options(engine, loader, customer: str, project: str | None = None,
-            wtype: str | None = None) -> Choices:
+            wtype: str | None = None, *, with_repository: bool = True) -> Choices:
     """What the add form offers for the customer (one whose own tracker is
     connected), in its tracker `project` (the main one when that is not one
     of the customer's) for a `wtype` item (the project's preferred type when
     that is not one of its types): see the module's docstring. `loader` is
-    the user's ConfigLoader. Blocking (Jira's statuses, Azure's board
-    columns once per board): run it in a worker thread."""
+    the user's ConfigLoader. `with_repository` False leaves the repository
+    out (None), unread: `check` needs none of it, so an add's create reads
+    no branches. Blocking (Jira's statuses, Azure's board columns once per
+    board, the first repository's branches): run it in a worker thread."""
     projects = tuple(engine.projects(customer) or ())
     if project not in projects:
         project = projects[0] if projects else None
@@ -550,20 +557,23 @@ def options(engine, loader, customer: str, project: str | None = None,
     return Choices(
         customer=customer, tracker=tracker, projects=projects, project=project,
         types=types, preferred=preferred, type=wtype, states=states, columns=columns,
-        takes_parent=at > 0, parents=_parents(engine, customer, project, above),
+        status_is_column=not capabilities.distinct_board_column, takes_parent=at > 0, parents=_parents(engine, customer, project, above),
         shows_source=any(wtype in level and preferred in level for level in levels),
         contacts=work_item_settings.customer_contacts(loader, customer),
         tags=tuple(work_item_settings.read_tags(loader)),
         defaults=_defaults(stored, states, columns, capabilities.branches),
-        template=template, placeholders=_placeholders(template), capabilities=capabilities)
+        template=template, placeholders=_placeholders(template), capabilities=capabilities,
+        repository=(work_item_branches.first_repository(engine, customer, project)
+                    if capabilities.branches and with_repository else None))
 
 
 def check(choices: Choices, values: Mapping) -> None:
     """Refuse an add whose values `choices` (options' for the values' own
     project and type) do not offer, before anything reaches the tracker:
     ValueError for another tracker project, a type, state, parent or initial
-    board column the choices lack, or a branch on a tracker without
-    branches; as `create` does for a value that is no add's."""
+    board column the choices lack, a tag holding ";", or a branch on a
+    tracker without branches; as `create` does for a value that is no
+    add's."""
     new = _new(values)
     if new.project is not None and new.project not in choices.projects:
         raise ValueError(NOT_A_PROJECT.format(project=new.project, customer=choices.customer))
@@ -582,6 +592,8 @@ def check(choices: Choices, values: Mapping) -> None:
             raise ValueError(TAKES_NO_COLUMN.format(type=new.type))
         if new.column not in choices.columns:
             raise ValueError(NOT_A_COLUMN.format(column=new.column, type=new.type))
+    if any(";" in tag for tag in new.tags):
+        raise ValueError(TAG_HOLDS_SEPARATOR)
     if new.branch and not choices.capabilities.branches:
         raise ValueError(NO_BRANCH.format(
             tracker=choices.tracker or work_items.UNKNOWN_TRACKER))

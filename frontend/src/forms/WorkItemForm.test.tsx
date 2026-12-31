@@ -71,6 +71,7 @@ const STORY: WorkItemDetail = {
   tracker: "Demo board",
   kind: "demo",
   connected: true,
+  branches: true,
   message: null,
   state_options: ["New", "Active", "Resolved", "Closed", "Removed"],
   column_options: ["New", "Active", "Resolved", "Closed"],
@@ -95,6 +96,7 @@ const JIRA: WorkItemDetail = {
   priority: 3,
   tracker: "Acme Jira",
   kind: "jira",
+  branches: false,
   state_options: ["To Do", "In Progress", "In Review", "Done"],
   column_options: [],
   assignee_options: ["lena@acme.example"],
@@ -849,6 +851,7 @@ describe("not connected", () => {
   const OFFLINE: WorkItemDetail = {
     ...STORY,
     connected: false,
+    branches: false,
     message: "Not connected to Demo board",
     state_options: ["Active"],
   };

@@ -33,6 +33,7 @@ const STORY: WorkItemDetail = {
   tracker: "Demo board",
   kind: "demo",
   connected: true,
+  branches: true,
   message: null,
   state_options: ["New", "Active", "Resolved", "Closed", "Removed"],
   column_options: ["New", "Active", "Resolved", "Closed"],
@@ -604,6 +605,7 @@ describe("not connected", () => {
   const OFFLINE: WorkItemDetail = {
     ...STORY,
     connected: false,
+    branches: false,
     message: "Not connected to Demo board",
   };
 

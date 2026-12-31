@@ -1560,6 +1560,37 @@ export interface paths {
         patch: operations["update_work_item"];
         trace?: never;
     };
+    "/api/work-items/{customer_id}/{item_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Item Branches
+         * @description What a branch for the item can be made of: its project's
+         *     repositories, each with its branches and default branch, and the
+         *     suggested name. No repositories: an empty list and why. 409 for a
+         *     tracker without branches, or one that is not connected.
+         */
+        get: operations["work_item_branches"];
+        put?: never;
+        /**
+         * Add Work Item Branch
+         * @description Make the branch in one of the item's project's repositories from the
+         *     source branch's latest commit, and link it to the item. 201, with a
+         *     warning when it was made but its link failed; 409 with the tracker's
+         *     message when it refused, or for a tracker without branches; 422 for a
+         *     repository that is not the item's project's.
+         */
+        post: operations["add_work_item_branch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/work-items/{customer_id}/{item_id}/comments": {
         parameters: {
             query?: never;
@@ -2628,6 +2659,32 @@ export interface components {
             valid_from: string;
         };
         /**
+         * BranchCreated
+         * @description A branch made (POST …/branches): it exists in the repository.
+         */
+        BranchCreated: {
+            /**
+             * Message
+             * @description The tracker's words for what it did
+             */
+            message: string;
+            /**
+             * Name
+             * @description The branch's name, as made: "Branch <name> made in <repo>"
+             */
+            name: string;
+            /**
+             * Repository
+             * @description The repository's name
+             */
+            repository: string;
+            /**
+             * Warning
+             * @description The branch was made but not linked to the item, in the tracker's words ("Branch '<name>' created, but linking it to #<id> failed: …"): a warning to show; null when it is linked
+             */
+            warning: string | null;
+        };
+        /**
          * CheckPaste
          * @description A time report pasted from Excel, and how to read it (POST
          *     /api/data/paste/check). The server reads the text every time: nothing
@@ -2713,6 +2770,28 @@ export interface components {
              * @enum {string}
              */
             type: "devops" | "jira" | "demo";
+        };
+        /**
+         * CreateBranch
+         * @description A branch to make for a work item (POST /api/work-items/{customer_id}/
+         *     {item_id}/branches), from the tip of its source branch, linked to it.
+         */
+        CreateBranch: {
+            /**
+             * Name
+             * @description The new branch's name, at most 255 characters (a "/" at either end dropped, as the tracker drops it)
+             */
+            name: string;
+            /**
+             * Repository
+             * @description The repository's id: one of the item's project's (GET …/branches)
+             */
+            repository: string;
+            /**
+             * Source
+             * @description The branch it is made from, at its latest commit; one the repository has not is the tracker's refusal (409)
+             */
+            source: string;
         };
         /**
          * CurrentBonus
@@ -3207,6 +3286,32 @@ export interface components {
              * @description The zones the user can pick, in the data layer's order
              */
             timezones: string[];
+        };
+        /**
+         * GitRepository
+         * @description A git repository a branch can be made in (Azure Repos).
+         */
+        GitRepository: {
+            /**
+             * Branches
+             * @description Source branch's choices: its branches, the default first; the default alone where none could be listed
+             */
+            branches: string[];
+            /**
+             * Default Branch
+             * @description Its default branch: Source branch's preset, following the repository
+             */
+            default_branch: string;
+            /**
+             * Id
+             * @description Its id in the tracker: what a branch's create names it by
+             */
+            id: string;
+            /**
+             * Name
+             * @description Its name
+             */
+            name: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3716,6 +3821,8 @@ export interface components {
              * @description The customer's tracker projects, the main one first; empty for a tracker without projects of its own (Jira)
              */
             projects: string[];
+            /** @description With branches: the project's first repository, where "Create a git branch too" makes the branch ("Made in <repo>, the project's first repository, once the item exists"), with its branches (Base branch's choices) and default branch; null without branches, or where the project has no repositories (the box hidden) */
+            repository: components["schemas"]["GitRepository"] | null;
             /**
              * Shows Source
              * @description The type is on the working level: Source and Contact person show
@@ -3726,6 +3833,11 @@ export interface components {
              * @description The type's states in workflow order (Jira: the project's statuses): State's choices, the first when none is chosen
              */
             states: string[];
+            /**
+             * Status Is Column
+             * @description The tracker's status is its board column (Jira, and the Demo Helpdesk, though its kind is demo): the form says "Status" for State, as the update drawer does; false for Azure DevOps and the Demo Webshop
+             */
+            status_is_column: boolean;
             /**
              * Tags
              * @description The user's tags, in their order
@@ -5633,6 +5745,28 @@ export interface components {
             warnings: string[];
         };
         /**
+         * WorkItemBranches
+         * @description What a branch for one work item can be made of (GET /api/work-items/
+         *     {customer_id}/{item_id}/branches).
+         */
+        WorkItemBranches: {
+            /**
+             * Message
+             * @description Why there are no repositories: "No repositories found — the token may lack Code (Read & Write) scope"; null when there are
+             */
+            message: string | null;
+            /**
+             * Repositories
+             * @description The repositories of the item's project, the one named like the project first; empty when none were found (message says why)
+             */
+            repositories: components["schemas"]["GitRepository"][];
+            /**
+             * Suggested
+             * @description Branch name's preset: the tracker's branch template for the item's type among the form defaults, filled in, else <type>/<id>-<title as a slug>
+             */
+            suggested: string;
+        };
+        /**
          * WorkItemComment
          * @description One comment on a work item, as its tracker holds it.
          */
@@ -5670,6 +5804,11 @@ export interface components {
              * @description Assigned To's choices besides Unassigned: its customer's assignees and default from the user's contacts list (else the default's), then the current assignee
              */
             assignee_options: string[];
+            /**
+             * Branches
+             * @description Its tracker makes git branches linked to an item (Azure Repos, the Demo Webshop; not Jira or the Demo Helpdesk, though the Demo's kind is one): "Create branch" shows (GET and POST …/branches). False while it is not connected, as the drawer is read-only then
+             */
+            branches: boolean;
             /**
              * Column
              * @description Its board column (Jira: its status); null without one (the task level)
@@ -9540,6 +9679,130 @@ export interface operations {
                 };
             };
             /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), or the tracker refused or failed, in its words */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A value that can't be sent: {"detail": "…"}, or FastAPI's list for a body that fails validation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    work_item_branches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkItemBranches"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), it has no git branches ("<tracker> has no git branches"), or it refused or failed, in its words; nothing was made */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_work_item_branch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The customer's key */
+                customer_id: number;
+                /** @description The work item's id in the customer's tracker */
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBranch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BranchCreated"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such customer of the user's, or no such item in its cache */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The trackers are connecting ("Connecting to <tracker>…"), the customer's tracker is not connected ("Not connected to <tracker>"), it has no git branches ("<tracker> has no git branches"), or it refused or failed, in its words; nothing was made */
             409: {
                 headers: {
                     [name: string]: unknown;

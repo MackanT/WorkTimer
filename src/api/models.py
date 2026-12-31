@@ -2077,6 +2077,11 @@ class WorkItemDetail(BaseModel):
     connected: bool = Field(
         description="Its customer's tracker is connected. False: the values are the last "
                     "sync's, the drawer is read-only, and saves and comments are refused")
+    branches: bool = Field(
+        description="Its tracker makes git branches linked to an item (Azure Repos, the Demo "
+                    "Webshop; not Jira or the Demo Helpdesk, though the Demo's kind is one): "
+                    "\"Create branch\" shows (GET and POST …/branches). False while it is not "
+                    "connected, as the drawer is read-only then")
     message: str | None = Field(
         description="Why the values are the last sync's: \"Not connected to <tracker>\", or "
                     "the tracker's error when reading it failed; null when they are live")
@@ -2197,6 +2202,71 @@ class ImageUploaded(BaseModel):
                     "tracker's once the item exists")
 
 
+# ── Branches (/api/work-items/{customer_id}/{item_id}/branches; next-ui-build-8 D8) ─
+# From src/work_item_branches.py, the plain module the add's branch uses too.
+
+
+class GitRepository(BaseModel):
+    """A git repository a branch can be made in (Azure Repos)."""
+
+    id: str = Field(description="Its id in the tracker: what a branch's create names it by")
+    name: str = Field(description="Its name")
+    default_branch: str = Field(
+        description="Its default branch: Source branch's preset, following the repository")
+    branches: list[str] = Field(
+        description="Source branch's choices: its branches, the default first; the default "
+                    "alone where none could be listed")
+
+
+class WorkItemBranches(BaseModel):
+    """What a branch for one work item can be made of (GET /api/work-items/
+    {customer_id}/{item_id}/branches)."""
+
+    repositories: list[GitRepository] = Field(
+        description="The repositories of the item's project, the one named like the project "
+                    "first; empty when none were found (message says why)")
+    suggested: str = Field(
+        description="Branch name's preset: the tracker's branch template for the item's type "
+                    "among the form defaults, filled in, else <type>/<id>-<title as a slug>")
+    message: str | None = Field(
+        description="Why there are no repositories: \"No repositories found — the token may "
+                    "lack Code (Read & Write) scope\"; null when there are")
+
+
+BranchName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                              max_length=MAX_FIELD_CHARS)]
+"""A branch's name (spaces around it dropped)."""
+
+
+class CreateBranch(BaseModel):
+    """A branch to make for a work item (POST /api/work-items/{customer_id}/
+    {item_id}/branches), from the tip of its source branch, linked to it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repository: str = Field(
+        min_length=1, max_length=MAX_FIELD_CHARS,
+        description="The repository's id: one of the item's project's (GET …/branches)")
+    name: BranchName = Field(
+        description="The new branch's name, at most 255 characters (a \"/\" at either end "
+                    "dropped, as the tracker drops it)")
+    source: BranchName = Field(
+        description="The branch it is made from, at its latest commit; one the repository has "
+                    "not is the tracker's refusal (409)")
+
+
+class BranchCreated(BaseModel):
+    """A branch made (POST …/branches): it exists in the repository."""
+
+    name: str = Field(description="The branch's name, as made: \"Branch <name> made in <repo>\"")
+    repository: str = Field(description="The repository's name")
+    warning: str | None = Field(
+        description="The branch was made but not linked to the item, in the tracker's words "
+                    "(\"Branch '<name>' created, but linking it to #<id> failed: …\"): a "
+                    "warning to show; null when it is linked")
+    message: str = Field(description="The tracker's words for what it did")
+
+
 # ── Adding a work item (/api/work-items/new, POST /api/work-items; next-ui-build-8 D7) ─
 # From src/work_item_add.py, the plain module NiceGUI's add dialog creates
 # through too.
@@ -2312,6 +2382,10 @@ class NewWorkItemChoices(BaseModel):
         description="Initial board column's choices: the type's board columns as its tracker "
                     "gives them; empty (the field hidden) on the task level, whose states are "
                     "its columns, and where the status is the column (Jira)")
+    status_is_column: bool = Field(
+        description="The tracker's status is its board column (Jira, and the Demo Helpdesk, "
+                    "though its kind is demo): the form says \"Status\" for State, as the "
+                    "update drawer does; false for Azure DevOps and the Demo Webshop")
     takes_parent: bool = Field(
         description="The type is below the project's root level: Parent shows")
     parents: list[NewWorkItemParent] = Field(
@@ -2341,6 +2415,12 @@ class NewWorkItemChoices(BaseModel):
     today: date = Field(description="Today in the user's zone: what {{today}} fills in")
     capabilities: NewWorkItemCapabilities = Field(
         description="What the customer's tracker can do on an add")
+    repository: GitRepository | None = Field(
+        description="With branches: the project's first repository, where \"Create a git "
+                    "branch too\" makes the branch (\"Made in <repo>, the project's first "
+                    "repository, once the item exists\"), with its branches (Base branch's "
+                    "choices) and default branch; null without branches, or where the project "
+                    "has no repositories (the box hidden)")
 
 
 class NewWorkItem(BaseModel):

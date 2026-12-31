@@ -15,12 +15,16 @@ NiceGUI's add dialog creates through too.
   columns, parents, whether Source and Contact person show, the customer's
   assignees, contacts and default assignee, the user's tags, the form
   defaults, the description template with its placeholders, today in the
-  user's zone (its {{today}}), and the capabilities.
+  user's zone (its {{today}}), whether the status is the board column (the
+  form's "Status"), the capabilities, and with branches the project's
+  first repository (where the add's branch is made), its branches and
+  default branch (none where the project has no repositories).
 - POST /api/work-items creates the item through work_item_add.create on the
   customer's own tracker, its values first checked against those choices
   for its own project and type (work_item_add.check: 422 for a project,
-  type, state, parent or initial column they lack, or a branch on a tracker
-  without branches; lengths as the Update's). 201 {id, title, warnings}: each
+  type, state, parent or initial column they lack, a tag holding ";", which
+  Azure would split in two, or a branch on a tracker without branches;
+  lengths as the Update's). 201 {id, title, warnings}: each
   step that failed once the item existed is a warning. A refused create is
   a 409 with the tracker's message, and nothing was made. The add writes
   nothing to WorkTimer's copy: as NiceGUI's add does, it starts the
@@ -71,6 +75,7 @@ from .models import (
 from .routes_board import _tracker_kinds
 from .routes_tracker import _sync_state
 from .routes_work_item_images import _connected, _customer
+from .routes_work_items import git_repository
 
 NO_SUCH_CUSTOMER = "No such customer"
 
@@ -152,8 +157,10 @@ async def add_work_item(user: CurrentUser, body: AddWorkItem) -> JSONResponse:
         return engine
     values = body.model_dump(exclude={"customer_id"})
     try:
+        # The check needs no repository: the create lists no branches.
         offered = await asyncio.to_thread(work_item_add.options, engine, user.config_loader,
-                                          customer, body.project, body.type)
+                                          customer, body.project, body.type,
+                                          with_repository=False)
         work_item_add.check(offered, values)
         added = await work_item_add.create(engine, customer, values,
                                            settings_folder=user.config_loader.user_folder)
@@ -196,7 +203,7 @@ def _choices(customer_id: int, offered: work_item_add.Choices, kinds: dict,
         project=offered.project,
         types=[NewWorkItemType(name=t, preferred=t == offered.preferred) for t in offered.types],
         type=offered.type, states=list(offered.states), columns=list(offered.columns),
-        takes_parent=offered.takes_parent,
+        status_is_column=offered.status_is_column, takes_parent=offered.takes_parent,
         parents=[NewWorkItemParent(id=p.id, type=p.type, title=p.title)
                  for p in offered.parents],
         shows_source=offered.shows_source, assignees=list(people.assignees),
@@ -209,7 +216,8 @@ def _choices(customer_id: int, offered: work_item_add.Choices, kinds: dict,
         template=offered.template, placeholders=list(offered.placeholders), today=today,
         capabilities=NewWorkItemCapabilities(attachments=bool(caps.attachments),
                                              staging=bool(caps.attachments_require_item),
-                                             branches=bool(caps.branches)))
+                                             branches=bool(caps.branches)),
+        repository=git_repository(offered.repository) if offered.repository else None)
 
 
 def _sync_after_add(engine) -> None:

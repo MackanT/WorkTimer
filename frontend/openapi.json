@@ -1719,6 +1719,46 @@
         "title": "BonusPlan",
         "type": "object"
       },
+      "BranchCreated": {
+        "description": "A branch made (POST …/branches): it exists in the repository.",
+        "properties": {
+          "message": {
+            "description": "The tracker's words for what it did",
+            "title": "Message",
+            "type": "string"
+          },
+          "name": {
+            "description": "The branch's name, as made: \"Branch <name> made in <repo>\"",
+            "title": "Name",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The repository's name",
+            "title": "Repository",
+            "type": "string"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch was made but not linked to the item, in the tracker's words (\"Branch '<name>' created, but linking it to #<id> failed: …\"): a warning to show; null when it is linked",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "name",
+          "repository",
+          "warning",
+          "message"
+        ],
+        "title": "BranchCreated",
+        "type": "object"
+      },
       "CheckPaste": {
         "description": "A time report pasted from Excel, and how to read it (POST\n/api/data/paste/check). The server reads the text every time: nothing\nfrom an earlier check is kept or trusted.",
         "properties": {
@@ -1873,6 +1913,40 @@
           "type"
         ],
         "title": "ConnectionTest",
+        "type": "object"
+      },
+      "CreateBranch": {
+        "additionalProperties": false,
+        "description": "A branch to make for a work item (POST /api/work-items/{customer_id}/\n{item_id}/branches), from the tip of its source branch, linked to it.",
+        "properties": {
+          "name": {
+            "description": "The new branch's name, at most 255 characters (a \"/\" at either end dropped, as the tracker drops it)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The repository's id: one of the item's project's (GET …/branches)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Repository",
+            "type": "string"
+          },
+          "source": {
+            "description": "The branch it is made from, at its latest commit; one the repository has not is the tracker's refusal (409)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "name",
+          "source"
+        ],
+        "title": "CreateBranch",
         "type": "object"
       },
       "CurrentBonus": {
@@ -2639,6 +2713,42 @@
           "accent"
         ],
         "title": "GeneralSettings",
+        "type": "object"
+      },
+      "GitRepository": {
+        "description": "A git repository a branch can be made in (Azure Repos).",
+        "properties": {
+          "branches": {
+            "description": "Source branch's choices: its branches, the default first; the default alone where none could be listed",
+            "items": {
+              "type": "string"
+            },
+            "title": "Branches",
+            "type": "array"
+          },
+          "default_branch": {
+            "description": "Its default branch: Source branch's preset, following the repository",
+            "title": "Default Branch",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its id in the tracker: what a branch's create names it by",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "default_branch",
+          "branches"
+        ],
+        "title": "GitRepository",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -3497,6 +3607,17 @@
             "title": "Projects",
             "type": "array"
           },
+          "repository": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitRepository"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With branches: the project's first repository, where \"Create a git branch too\" makes the branch (\"Made in <repo>, the project's first repository, once the item exists\"), with its branches (Base branch's choices) and default branch; null without branches, or where the project has no repositories (the box hidden)"
+          },
           "shows_source": {
             "description": "The type is on the working level: Source and Contact person show",
             "title": "Shows Source",
@@ -3509,6 +3630,11 @@
             },
             "title": "States",
             "type": "array"
+          },
+          "status_is_column": {
+            "description": "The tracker's status is its board column (Jira, and the Demo Helpdesk, though its kind is demo): the form says \"Status\" for State, as the update drawer does; false for Azure DevOps and the Demo Webshop",
+            "title": "Status Is Column",
+            "type": "boolean"
           },
           "tags": {
             "description": "The user's tags, in their order",
@@ -3571,6 +3697,7 @@
           "type",
           "states",
           "columns",
+          "status_is_column",
           "takes_parent",
           "parents",
           "shows_source",
@@ -3582,7 +3709,8 @@
           "template",
           "placeholders",
           "today",
-          "capabilities"
+          "capabilities",
+          "repository"
         ],
         "title": "NewWorkItemChoices",
         "type": "object"
@@ -6814,6 +6942,43 @@
         "title": "WorkItemAdded",
         "type": "object"
       },
+      "WorkItemBranches": {
+        "description": "What a branch for one work item can be made of (GET /api/work-items/\n{customer_id}/{item_id}/branches).",
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there are no repositories: \"No repositories found — the token may lack Code (Read & Write) scope\"; null when there are",
+            "title": "Message"
+          },
+          "repositories": {
+            "description": "The repositories of the item's project, the one named like the project first; empty when none were found (message says why)",
+            "items": {
+              "$ref": "#/components/schemas/GitRepository"
+            },
+            "title": "Repositories",
+            "type": "array"
+          },
+          "suggested": {
+            "description": "Branch name's preset: the tracker's branch template for the item's type among the form defaults, filled in, else <type>/<id>-<title as a slug>",
+            "title": "Suggested",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repositories",
+          "suggested",
+          "message"
+        ],
+        "title": "WorkItemBranches",
+        "type": "object"
+      },
       "WorkItemComment": {
         "description": "One comment on a work item, as its tracker holds it.",
         "properties": {
@@ -6878,6 +7043,11 @@
             },
             "title": "Assignee Options",
             "type": "array"
+          },
+          "branches": {
+            "description": "Its tracker makes git branches linked to an item (Azure Repos, the Demo Webshop; not Jira or the Demo Helpdesk, though the Demo's kind is one): \"Create branch\" shows (GET and POST …/branches). False while it is not connected, as the drawer is read-only then",
+            "title": "Branches",
+            "type": "boolean"
           },
           "column": {
             "anyOf": [
@@ -7046,6 +7216,7 @@
           "tracker",
           "kind",
           "connected",
+          "branches",
           "message",
           "state_options",
           "column_options",
@@ -12202,6 +12373,187 @@
           }
         },
         "summary": "Update Work Item",
+        "tags": [
+          "work items"
+        ]
+      }
+    },
+    "/api/work-items/{customer_id}/{item_id}/branches": {
+      "get": {
+        "description": "What a branch for the item can be made of: its project's\nrepositories, each with its branches and default branch, and the\nsuggested name. No repositories: an empty list and why. 409 for a\ntracker without branches, or one that is not connected.",
+        "operationId": "work_item_branches",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemBranches"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), it has no git branches (\"<tracker> has no git branches\"), or it refused or failed, in its words; nothing was made"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Work Item Branches",
+        "tags": [
+          "work items"
+        ]
+      },
+      "post": {
+        "description": "Make the branch in one of the item's project's repositories from the\nsource branch's latest commit, and link it to the item. 201, with a\nwarning when it was made but its link failed; 409 with the tracker's\nmessage when it refused, or for a tracker without branches; 422 for a\nrepository that is not the item's project's.",
+        "operationId": "add_work_item_branch",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The work item's id in the customer's tracker",
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "description": "The work item's id in the customer's tracker",
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Item Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBranch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such customer of the user's, or no such item in its cache"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), it has no git branches (\"<tracker> has no git branches\"), or it refused or failed, in its words; nothing was made"
+          },
+          "422": {
+            "description": "A value that can't be sent: {\"detail\": \"…\"}, or FastAPI's list for a body that fails validation"
+          }
+        },
+        "summary": "Add Work Item Branch",
         "tags": [
           "work items"
         ]
