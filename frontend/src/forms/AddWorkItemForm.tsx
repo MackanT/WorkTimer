@@ -1,9 +1,11 @@
 /**
  * The add form: a new work item on a customer's own tracker (spec
- * next-ui-build-8 D11, ticket 11; decision 57's Q1, Q4, Q5, Q7, Q8; the
+ * next-ui-build-8 D11, tickets 11 and 12; decision 57's Q1, Q4–Q8; the
  * mockup, Main.dc.html 266–345, 585–650 and 790–840). The shell's FormHost
  * opens it: `{kind: "addWorkItem"}`, with any of a customer, its tracker
- * project, a type and a parent preset.
+ * project, a type and a parent preset, from wherever an item is added (D12:
+ * the Board's toolbar, a card's ＋ and ⋮ menu, the Hierarchy's "Add under
+ * #<id>" and "＋ Task").
  *
  * - **The drawer:** the update drawer's (FormDrawer, 640 px, full screen on a
  *   phone, the fields in one column there). Its header: "NEW WORK ITEM ·
@@ -27,12 +29,30 @@
  *   items on a higher level, the preset one chosen where it is one); Assigned
  *   To (the customer's assignees, or any name typed; empty is Unassigned,
  *   preset with the customer's default assignee: "Your default assignee for
- *   <customer>."); State (Status on Jira: the type's states); Priority (1
- *   Critical … 4 Low, 2 at first); Initial board column (where the type has
- *   board columns of its own: Azure's, not on the task level; "Not set" at
- *   first); Source (Teams, Email, Call, In person, Other, or any typed) and
- *   Contact person (the customer's contacts, or any typed) on the working
- *   level only.
+ *   <customer>."); State (the type's states; "Status" where the status is
+ *   the board column, `status_is_column`: Jira and the Demo Helpdesk, as the
+ *   update drawer names it); Priority (1 Critical … 4 Low, 2 at first);
+ *   Initial board column (where the type has board columns of its own:
+ *   Azure's, not on the task level; "Not set" at first); Source (Teams,
+ *   Email, Call, In person, Other, or any typed) and Contact person (the
+ *   customer's contacts, or any typed) on the working level only.
+ * - **Tags:** the user's tags (Settings › Tags) as chips, each with its icon
+ *   (shell/tagIcons.ts) in its colour, pressed or not (aria-pressed); a
+ *   click counts as a change. Sent as a list, in the tags' order (Azure gets
+ *   "A; B", Jira its labels). None shown while the user has none.
+ * - **"Create a git branch too"** (a tracker with branches whose project has
+ *   a repository: the choices' `repository`, Azure's first one): ticked, it
+ *   shows Branch name and Base branch, "Made in <repo>, the project's first
+ *   repository, once the item exists.". Branch name starts as the tracker's
+ *   branch template for the type (the form defaults), else
+ *   `{{type}}/{{id}}-{{title}}`, with the type and the title filled in as
+ *   base.py's suggest_branch_name fills them (its port here) and `{{id}}`
+ *   left for the tracker's new id ("{{id}} becomes the new item's id."); it
+ *   follows the title and the type until typed into, and an emptied one
+ *   sends that name again. Base branch offers the repository's branches, the
+ *   default first and chosen, and goes back to the default when other
+ *   choices' repository lacks the one chosen. Both go with the create, which
+ *   makes the branch once the item exists and links it.
  * - **The form defaults** (Settings › Work items, D2), for the customer's
  *   tracker and the type, apply whenever the customer or the type changes,
  *   as NiceGUI's `_apply_tracker_defaults`: state, priority, board column
@@ -55,7 +75,9 @@
  *   their choices are in). It POSTs /api/work-items with what the form
  *   shows: no description, state, board column, parent or assignee as null
  *   (the API refuses ""). While it runs the drawer can't be closed. Done, the
- *   drawer closes, "Added #<id>: <title>" shows, and a warning for each step
+ *   drawer closes, "Added #<id>: <title>" shows, then with a branch asked
+ *   "Branch <name> made in <repo>" (its name with the new id filled in,
+ *   unless a warning says it could not be made), and a warning for each step
  *   that failed once the item existed ("#<id> was created, but its board
  *   column could not be set: …"); the Board and the Hierarchy load again when
  *   the sync the add started ends (the sync status is asked for at once: it
@@ -66,13 +88,12 @@
  *   it and ✕ don't close it, but ask, as FormDrawer asks for every form; so
  *   does Cancel: "Discard unsaved changes?" ("The new work item hasn’t been
  *   added yet.", Keep editing / Discard).
- *
- * Tags and "Create a git branch too" come with ticket 12; the ways in (the
- * Board's toolbar, a card's ＋ and ⋮, the Hierarchy) with ticket 13.
  */
 import {
   Button,
+  Checkbox,
   Combobox,
+  createFocusOutlineStyle,
   Field,
   Input,
   makeStyles,
@@ -94,8 +115,10 @@ import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { SYNC_STATUS_KEY } from "../board/boardKeys";
 import { PRIORITIES } from "../board/labels";
+import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
+import { tagIcon } from "../shell/tagIcons";
 import { slate } from "../theme";
 import { DescriptionField, type ImageTarget } from "./DescriptionField";
 import {
@@ -109,6 +132,8 @@ import { fillTemplate, syncTemplateField, type TemplateField } from "./workItemT
 
 type NewWorkItemChoices = components["schemas"]["NewWorkItemChoices"];
 type NewWorkItemCustomer = components["schemas"]["NewWorkItemCustomer"];
+type NewWorkItemTag = components["schemas"]["NewWorkItemTag"];
+type GitRepository = components["schemas"]["GitRepository"];
 type AddWorkItem = components["schemas"]["AddWorkItem"];
 type WorkItemAdded = components["schemas"]["WorkItemAdded"];
 
@@ -127,6 +152,23 @@ export const CONNECTING = "Connecting to your trackers…";
 export const NOT_CONNECTED = "Could not connect to your trackers.";
 export const NO_CUSTOMERS = "No customer has a connected tracker.";
 export const ADD = "Add";
+export const TAGS = "Tags";
+export const CREATE_BRANCH = "Create a git branch too";
+export const BRANCH_NAME = "Branch name";
+export const BASE_BRANCH = "Base branch";
+export const BRANCH_ID_HINT = "{{id}} becomes the new item's id.";
+
+/** Branch name's template where the form defaults give none: base.py's own shape. */
+const BRANCH_TEMPLATE = "{{type}}/{{id}}-{{title}}";
+
+/** What Branch name keeps for the tracker to fill in: the new item's id. */
+const ID_PLACEHOLDER = "{{id}}";
+
+/**
+ * How the add's warning for a branch it could not make starts
+ * (src/work_item_add.py's BRANCH_NOT_MADE): no "Branch … made" then.
+ */
+const BRANCH_NOT_MADE = "its branch could not be made";
 
 /** The longest title an add takes (models.MAX_TITLE_CHARS). */
 const MAX_TITLE_CHARS = 255;
@@ -161,6 +203,74 @@ function warningText(added: WorkItemAdded, warning: string): string {
   return `${added.id === null ? "It" : `#${added.id}`} was created, but ${warning}`;
 }
 
+function madeInText(repository: string): string {
+  return `Made in ${repository}, the project's first repository, once the item exists.`;
+}
+
+function branchMadeText(name: string, repository: string): string {
+  return `Branch ${name} made in ${repository}`;
+}
+
+/** Letters NFKD can't split into a plain letter and its accent (base.py's _PLAIN_LETTERS). */
+const PLAIN_LETTERS: Readonly<Record<string, string>> = {
+  ø: "o",
+  æ: "ae",
+  ß: "ss",
+  đ: "d",
+  ł: "l",
+};
+
+/** Lower case with the accents dropped (base.py's _plain): å ä ö → a a o, é → e. */
+function plain(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[øæßđł]/g, (letter) => PLAIN_LETTERS[letter])
+    .normalize("NFKD")
+    .replace(/\p{Mn}/gu, "");
+}
+
+/**
+ * The branch name `template` gives an item of `type` titled `title` with the
+ * id `id`, as base.py's suggest_branch_name makes it: {{type}} the type's
+ * last word ("User Story" → story), {{id}} the id, {{title}} the title as a
+ * slug of at most 40; dashes run together made one, dashes, slashes and
+ * spaces at the ends dropped; nothing left, <type>/<id>-<slug>.
+ */
+function fillBranchName(template: string, type: string, id: string, title: string): string {
+  const words = plain(type).trim().split(/\s+/).filter(Boolean);
+  const typePart = (words.at(-1) ?? "").replace(/[^a-z0-9]+/g, "") || "item";
+  const slug = plain(title)
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  const filled = template
+    .trim()
+    .replace(/\{\{\s*type\s*\}\}/g, typePart)
+    .replace(/\{\{\s*id\s*\}\}/g, id)
+    .replace(/\{\{\s*title\s*\}\}/g, slug)
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-/ ]+|[-/ ]+$/g, "");
+  if (filled !== "") return filled;
+  return slug ? `${typePart}/${id}-${slug}` : `${typePart}/${id}`;
+}
+
+/** Where "Create a git branch too" makes the branch: none without branches or a repository. */
+function repositoryOf(choices: NewWorkItemChoices): GitRepository | null {
+  return choices.capabilities.branches ? choices.repository : null;
+}
+
+/** Branch name until it is typed into: the template with the type and the title filled in. */
+function suggestedBranch(choices: NewWorkItemChoices, type: string, title: string): string {
+  const template = choices.defaults.branch_template ?? BRANCH_TEMPLATE;
+  return fillBranchName(template, type, ID_PLACEHOLDER, title.trim());
+}
+
+/** The tag's colour as stored (#rrggbb), else the plain one. */
+function tagColour(tag: NewWorkItemTag): string {
+  return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(tag.color) ? tag.color : slate[400];
+}
+
 /** Where the new item goes, as the footer says it. */
 function whereText(choices: NewWorkItemChoices): string {
   const project = choices.project ? `, project ${choices.project}` : "";
@@ -185,6 +295,14 @@ interface Values {
   source: string;
   contact: string;
   description: string;
+  /** The tags pressed, by name. */
+  tags: string[];
+  /** "Create a git branch too" ticked. */
+  branch: boolean;
+  /** Branch name as typed; null while it follows the suggested one. */
+  branchName: string | null;
+  /** Base branch: one of the repository's branches. */
+  branchSource: string;
 }
 
 function startValues(parent: number | undefined): Values {
@@ -198,6 +316,10 @@ function startValues(parent: number | undefined): Values {
     source: "",
     contact: "",
     description: "",
+    tags: [],
+    branch: false,
+    branchName: null,
+    branchSource: "",
   };
 }
 
@@ -238,10 +360,10 @@ function templateValues(values: Values) {
 
 /**
  * `values` following new choices, `applied` being the ones they followed: a
- * state, column or parent the choices lack dropped; the default assignee
- * when the customer changed; the form defaults, and the description
- * template while it is not typed into (`edited`), when the customer or the
- * type changed.
+ * state, column or parent the choices lack dropped, and a base branch their
+ * repository lacks back to its default; the default assignee when the
+ * customer changed; the form defaults, and the description template while
+ * it is not typed into (`edited`), when the customer or the type changed.
  */
 function applyChoices(
   values: Values,
@@ -258,6 +380,10 @@ function applyChoices(
   if (!choices.columns.includes(next.column)) next.column = "";
   const parents = choices.takes_parent ? choices.parents : [];
   if (!parents.some((parent) => parent.id === next.parent)) next.parent = null;
+  const repository = repositoryOf(choices);
+  if (repository !== null && !repository.branches.includes(next.branchSource)) {
+    next.branchSource = repository.default_branch || (repository.branches[0] ?? "");
+  }
   if (!typeChanged) return next;
 
   next.state = defaults.state ?? next.state;
@@ -286,9 +412,20 @@ function applyChoices(
   return next;
 }
 
-/** The POST's body: what the form shows, null for none (the API refuses ""). */
+/** Branch name as it goes with the create: as typed, else (empty too) the suggested one. */
+function branchNameOf(choices: NewWorkItemChoices, values: Values): string {
+  const typed = values.branchName?.trim() ?? "";
+  return typed !== "" ? typed : suggestedBranch(choices, choices.type, values.title);
+}
+
+/**
+ * The POST's body: what the form shows, null for none (the API refuses "");
+ * the tags pressed in their order, and the branch's name and base only when
+ * one is asked for.
+ */
 function bodyOf(customerId: number, choices: NewWorkItemChoices, values: Values): AddWorkItem {
   const orNull = (text: string) => (text.trim() === "" ? null : text);
+  const branch = repositoryOf(choices) !== null && values.branch;
   return {
     customer_id: customerId,
     project: choices.project,
@@ -300,8 +437,12 @@ function bodyOf(customerId: number, choices: NewWorkItemChoices, values: Values)
     assignee: orNull(values.assignee.trim()),
     parent: choices.takes_parent ? values.parent : null,
     column: choices.columns.length > 0 ? orNull(values.column) : null,
-    tags: [],
-    branch: false,
+    tags: choices.tags.map((tag) => tag.name).filter((name) => values.tags.includes(name)),
+    branch,
+    ...(branch && {
+      branch_name: branchNameOf(choices, values),
+      branch_source: orNull(values.branchSource),
+    }),
   };
 }
 
@@ -361,6 +502,69 @@ const useStyles = makeStyles({
   // Title and Parent take the whole row.
   wide: { gridColumn: "1 / -1" },
   loading: { gridColumn: "1 / -1", justifySelf: "start" },
+  // Tags: "Tags" over the chips, which wrap.
+  group: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  },
+  groupLabel: { fontWeight: tokens.fontWeightSemibold },
+  chips: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "6px",
+  },
+  chip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    height: "28px",
+    boxSizing: "border-box",
+    padding: "0 10px",
+    border: `${tokens.strokeWidthThin} solid ${slate[600]}`,
+    borderRadius: "14px",
+    backgroundColor: "transparent",
+    color: slate[300],
+    fontFamily: "inherit",
+    fontSize: "13px",
+    whiteSpace: "nowrap",
+    cursor: "pointer",
+    ":hover": {
+      backgroundColor: tokens.colorSubtleBackgroundHover,
+      color: tokens.colorNeutralForeground1,
+    },
+    ":disabled": {
+      color: tokens.colorNeutralForegroundDisabled,
+      cursor: "not-allowed",
+      ":hover": { backgroundColor: "transparent", color: tokens.colorNeutralForegroundDisabled },
+    },
+    ...createFocusOutlineStyle(),
+  },
+  // Pressed: its colour round it, on a lighter ground (the mockup's).
+  chipPressed: {
+    backgroundColor: "rgba(148, 163, 184, 0.18)",
+    color: tokens.colorNeutralForeground1,
+    fontWeight: tokens.fontWeightSemibold,
+    ":hover": { backgroundColor: "rgba(148, 163, 184, 0.26)" },
+  },
+  chipIcon: { display: "inline-flex", flexShrink: 0 },
+  // "Create a git branch too": its box, the two fields under the tick.
+  branchBox: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+    padding: "12px",
+    border: `${tokens.strokeWidthThin} solid ${slate[700]}`,
+    borderRadius: tokens.borderRadiusMedium,
+  },
+  // Its box in line with the fields under it (Fluent's indicator sits 8 px in).
+  branchTickRoot: { alignSelf: "flex-start", marginLeft: "-8px" },
+  branchTick: { fontWeight: tokens.fontWeightSemibold },
+  branchNote: {
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: slate[400],
+  },
   where: {
     flexGrow: 1,
     flexShrink: 1,
@@ -501,14 +705,36 @@ export function AddWorkItemForm({
     setEdited(true);
     setValues((before) => ({ ...before, description: value }));
   };
+  /** A tag's chip clicked: pressed or not. */
+  const toggleTag = (name: string) => {
+    touch();
+    setValues((before) => ({
+      ...before,
+      tags: before.tags.includes(name)
+        ? before.tags.filter((tag) => tag !== name)
+        : [...before.tags, name],
+    }));
+  };
   const leave = () => (touched ? setAsking(true) : onClose());
 
   const submit = () => {
     if (!canAdd || fresh === null || place.customerId === null) return;
     setError(null);
-    add.mutate(bodyOf(place.customerId, fresh, values), {
+    const body = bodyOf(place.customerId, fresh, values);
+    const madeIn = repositoryOf(fresh);
+    add.mutate(body, {
       onSuccess: (added) => {
         notify(addedText(added), "success");
+        // The branch, its name with the new id: made unless a warning says otherwise.
+        const made =
+          body.branch &&
+          added.id !== null &&
+          !added.warnings.some((warning) => warning.startsWith(BRANCH_NOT_MADE));
+        if (made && madeIn !== null) {
+          const id = String(added.id);
+          const name = fillBranchName(body.branch_name ?? "", body.type, id, body.title);
+          notify(branchMadeText(name, madeIn.name), "success");
+        }
         for (const warning of added.warnings) notify(warningText(added, warning), "warning");
         // The add started a sync: the status says so, and the Board's check
         // loads the board and the tree again once it has ended.
@@ -548,6 +774,9 @@ export function AddWorkItemForm({
   const severalProjects = (shown?.projects.length ?? 0) > 1;
   const notice = offered.data ? noticeOf(offered.data.state, customers.length) : null;
   const locked = busy;
+  // "Create a git branch too": where the branch goes, and the name it starts as.
+  const repository = shown ? repositoryOf(shown) : null;
+  const suggested = shown ? suggestedBranch(shown, typeShown ?? shown.type, values.title) : "";
 
   const footer = (
     <>
@@ -580,7 +809,7 @@ export function AddWorkItemForm({
       </MessageBar>
     );
   } else {
-    const labelOfState = shown?.kind === "jira" ? "Status" : "State";
+    const labelOfState = shown?.status_is_column ? "Status" : "State";
     body = (
       <>
         {notice && (
@@ -710,6 +939,55 @@ export function AddWorkItemForm({
             </>
           )}
         </div>
+        {shown && shown.tags.length > 0 && (
+          <TagChips
+            tags={shown.tags}
+            pressed={values.tags}
+            disabled={locked}
+            onToggle={toggleTag}
+          />
+        )}
+        {repository && (
+          <div className={styles.branchBox}>
+            <Checkbox
+              className={styles.branchTickRoot}
+              label={{ children: CREATE_BRANCH, className: styles.branchTick }}
+              checked={values.branch}
+              disabled={locked}
+              onChange={(_, data) => edit("branch", data.checked === true)}
+            />
+            {values.branch && (
+              <>
+                <div className={mergeClasses(styles.fields, phone && styles.fieldsPhone)}>
+                  <Field
+                    label={BRANCH_NAME}
+                    hint={
+                      /\{\{\s*id\s*\}\}/.test(values.branchName ?? suggested)
+                        ? BRANCH_ID_HINT
+                        : undefined
+                    }
+                  >
+                    <Input
+                      value={values.branchName ?? suggested}
+                      placeholder={suggested}
+                      maxLength={MAX_FIELD_CHARS}
+                      disabled={locked}
+                      onChange={(_, data) => edit("branchName", data.value)}
+                    />
+                  </Field>
+                  <Choice
+                    label={BASE_BRANCH}
+                    value={values.branchSource}
+                    options={repository.branches.map((name) => [name, name])}
+                    disabled={locked}
+                    onChange={(value) => edit("branchSource", value)}
+                  />
+                </div>
+                <span className={styles.branchNote}>{madeInText(repository.name)}</span>
+              </>
+            )}
+          </div>
+        )}
         <DescriptionField
           value={values.description}
           disabled={locked}
@@ -788,6 +1066,49 @@ function Eyebrow({
           </span>
         </span>
       )}
+    </div>
+  );
+}
+
+interface TagChipsProps {
+  /** The user's tags, in their order. */
+  tags: readonly NewWorkItemTag[];
+  /** The ones pressed, by name. */
+  pressed: readonly string[];
+  disabled: boolean;
+  onToggle: (name: string) => void;
+}
+
+/** Tags: a chip per tag, its icon in its colour, pressed or not. */
+function TagChips({ tags, pressed, disabled, onToggle }: TagChipsProps) {
+  const styles = useStyles();
+  return (
+    <div role="group" aria-label={TAGS} className={styles.group}>
+      <span className={styles.groupLabel} aria-hidden="true">
+        {TAGS}
+      </span>
+      <div className={styles.chips}>
+        {tags.map((tag) => {
+          const on = pressed.includes(tag.name);
+          const colour = tagColour(tag);
+          return (
+            <button
+              key={tag.name}
+              type="button"
+              aria-pressed={on}
+              disabled={disabled}
+              className={mergeClasses(styles.chip, on && styles.chipPressed)}
+              style={on ? { borderColor: colour } : undefined}
+              onClick={() => onToggle(tag.name)}
+            >
+              <span className={styles.chipIcon} style={{ color: colour }} data-tag-colour="">
+                <Icon name={tagIcon(tag.icon)} size={16} />
+              </span>
+              {tag.name}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

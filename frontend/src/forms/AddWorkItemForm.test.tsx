@@ -12,9 +12,14 @@ import { anyOverlay, findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import {
   AddWorkItemForm,
+  BASE_BRANCH,
+  BRANCH_ID_HINT,
+  BRANCH_NAME,
   CONNECTING,
+  CREATE_BRANCH,
   CUSTOMER_PLACEHOLDER,
   NO_CUSTOMERS,
+  TAGS,
   type AddWorkItemFormProps,
 } from "./AddWorkItemForm";
 import { CHOOSE_IMAGE, INSERT_IMAGE, PICK_A_CUSTOMER, UPLOADING_IMAGE } from "./DescriptionField";
@@ -24,6 +29,8 @@ type NewWorkItem = components["schemas"]["NewWorkItem"];
 type NewWorkItemChoices = components["schemas"]["NewWorkItemChoices"];
 type NewWorkItemCustomer = components["schemas"]["NewWorkItemCustomer"];
 type NewWorkItemDefaults = components["schemas"]["NewWorkItemDefaults"];
+type NewWorkItemTag = components["schemas"]["NewWorkItemTag"];
+type GitRepository = components["schemas"]["GitRepository"];
 type WorkItemAdded = components["schemas"]["WorkItemAdded"];
 type SyncStatus = components["schemas"]["SyncStatus"];
 
@@ -96,6 +103,21 @@ const ITEMS: Record<string, { id: number; type: string; title: string; level: nu
   Helpdesk: [],
 };
 
+/** The user's tags (Settings › Tags), the last with an icon outside the set. */
+const USER_TAGS: NewWorkItemTag[] = [
+  { name: "Bug", icon: "bug_report", color: "#b71c1c" },
+  { name: "Feature", icon: "star", color: "#ffb300" },
+  { name: "Customer", icon: "handshake", color: "#1976d2" },
+];
+
+/** The Webshop project's first repository (Data Platform has none, as on the Demo). */
+const WEBSHOP_REPOSITORY: GitRepository = {
+  id: "0000-webshop",
+  name: "webshop",
+  default_branch: "main",
+  branches: ["main", "develop"],
+};
+
 /** The form defaults by type (Settings › Work items), any tracker. */
 type DefaultsByType = Record<string, Partial<NewWorkItemDefaults>>;
 
@@ -144,7 +166,7 @@ function choicesFor(
     assignees: azure ? ["Alex Demo", "Sam Demo"] : ["lena@acme.example"],
     contacts: azure ? ["Jane Buyer", "Joe Seller"] : [],
     default_assignee: azure ? "Sam Demo" : null,
-    tags: [],
+    tags: USER_TAGS,
     defaults: { ...NO_DEFAULTS, ...defaults[type] },
     template: type === preferred ? STORY_TEMPLATE : type === "Feature" ? FEATURE_TEMPLATE : "",
     placeholders: type === preferred ? ["today", "source", "contact_person"] : [],
@@ -155,7 +177,7 @@ function choicesFor(
       branches: azure,
     },
     status_is_column: !azure,
-    repository: null,
+    repository: azure && project === "Webshop" ? WEBSHOP_REPOSITORY : null,
   };
 }
 
@@ -263,6 +285,21 @@ function mockApi(answers: Answers = {}) {
   );
 }
 
+/** GET /api/work-items/new with a customer: its choices as choicesFor gives them, `change`d. */
+function changed(change: (choices: NewWorkItemChoices) => Partial<NewWorkItemChoices>) {
+  return (query: Record<string, string>) => {
+    const choices = choicesFor(Number(query.customer_id), {
+      project: query.project ?? null,
+      type: query.type ?? null,
+    });
+    return json({
+      state: "ready",
+      customers: CUSTOMERS,
+      choices: { ...choices, ...change(choices) },
+    } satisfies NewWorkItem);
+  };
+}
+
 function asked(path: string, method = "GET"): Call[] {
   return calls.filter((call) => call.method === method && call.path === path);
 }
@@ -351,6 +388,10 @@ function inside(drawer: HTMLElement) {
       ),
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
     queryButton: (name: string) => q.queryByRole("button", { name, hidden: true }),
+    checkbox: (name: string) => q.getByRole("checkbox", { name, hidden: true }),
+    queryCheckbox: (name: string) => q.queryByRole("checkbox", { name, hidden: true }),
+    group: (name: string) => q.getByRole("group", { name, hidden: true }),
+    queryGroup: (name: string) => q.queryByRole("group", { name, hidden: true }),
     textarea: () =>
       q.getByRole("textbox", { name: "Description", hidden: true }) as HTMLTextAreaElement,
     picker: () => q.getByLabelText<HTMLInputElement>(CHOOSE_IMAGE),
@@ -705,6 +746,25 @@ describe("the fields", () => {
     const form = await renderForm({}, "New work item");
     expect(await form.q.findByText(NO_CUSTOMERS)).toBeInTheDocument();
   });
+
+  it("name State Status where the status is the column, as on the Demo Helpdesk", async () => {
+    mockApi();
+    const form = await renderForm({ customerId: HELP }, "New Story");
+    await form.findSelect("Work item type");
+
+    expect(form.select("Status")).toHaveValue("To Do");
+    expect(form.querySelect("State")).toBeNull();
+    expect(form.querySelect("Initial board column")).toBeNull();
+  });
+
+  it("name it State where the choices say the status is not the column", async () => {
+    mockApi({ choices: changed(() => ({ status_is_column: false })) });
+    const form = await renderForm({ customerId: ACME }, "New Story");
+    await form.findSelect("Work item type");
+
+    expect(form.select("State")).toHaveValue("To Do");
+    expect(form.querySelect("Status")).toBeNull();
+  });
 });
 
 describe("the form defaults", () => {
@@ -912,6 +972,269 @@ describe("images in the description", () => {
     await act(async () => image.answer(json({ url: imageUrl(1) }, 201)));
     await waitFor(() => expect(form.button("Add")).toBeEnabled());
     expect(form.textarea()).toHaveValue(`![image](${imageUrl(1)})`);
+  });
+});
+
+describe("the tags", () => {
+  /** The chip of the tag `name`. */
+  function chip(form: ReturnType<typeof inside>, name: string) {
+    return within(form.group(TAGS)).getByRole("button", { name, hidden: true });
+  }
+
+  it("are the user's, as chips with their icons in their colours, none pressed", async () => {
+    mockApi();
+    const form = await renderShop();
+
+    const chips = within(form.group(TAGS)).getAllByRole("button", { hidden: true });
+    expect(chips.map((one) => one.textContent)).toEqual(["Bug", "Feature", "Customer"]);
+    for (const one of chips) expect(one).toHaveAttribute("aria-pressed", "false");
+    // An icon outside the set shows as the plain tag.
+    expect(chips.map((one) => one.querySelector("svg")?.getAttribute("data-icon"))).toEqual([
+      "bug",
+      "star",
+      "tag",
+    ]);
+    expect(chips[0].querySelector("[data-tag-colour]")).toHaveStyle({ color: "#b71c1c" });
+    expect(chips[2].querySelector("[data-tag-colour]")).toHaveStyle({ color: "#1976d2" });
+  });
+
+  it("are pressed and let go by a click, which counts as a change", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+    const bug = chip(form, "Bug");
+
+    await user.click(bug);
+    expect(bug).toHaveAttribute("aria-pressed", "true");
+    expect(bug).toHaveStyle({ borderColor: "#b71c1c" });
+    await user.click(bug);
+    expect(bug).toHaveAttribute("aria-pressed", "false");
+
+    // Pressed and let go: still a change, so Cancel asks.
+    await user.click(form.button("Cancel"));
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.q.getByRole("alertdialog", { hidden: true })).toHaveAccessibleName(
+      "Discard unsaved changes?",
+    );
+  });
+
+  it("go with the create as a list, in the tags' order", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+    await user.click(chip(form, "Customer"));
+    await user.click(chip(form, "Bug"));
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(adds()[0].body).toMatchObject({ tags: ["Bug", "Customer"], branch: false });
+  });
+
+  it("show none while the user has none", async () => {
+    mockApi({ choices: changed(() => ({ tags: [] })) });
+    const form = await renderShop();
+
+    expect(form.queryGroup(TAGS)).toBeNull();
+  });
+});
+
+describe("Create a git branch too", () => {
+  const MADE_IN = "Made in webshop, the project's first repository, once the item exists.";
+
+  it("is offered where the project has a repository, its fields once ticked", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+
+    const tick = form.checkbox(CREATE_BRANCH);
+    expect(tick).not.toBeChecked();
+    expect(form.labels()).not.toContain(BRANCH_NAME);
+    expect(form.drawer).not.toHaveTextContent(MADE_IN);
+
+    await user.click(tick);
+
+    expect(tick).toBeChecked();
+    // The default template, {{id}} left for the new item's.
+    expect(form.input(BRANCH_NAME)).toHaveValue("story/{{id}}");
+    expect(form.drawer).toHaveTextContent(BRANCH_ID_HINT);
+    expect(form.select(BASE_BRANCH)).toHaveValue("main");
+    expect(optionTexts(form.select(BASE_BRANCH))).toEqual(["main", "develop"]);
+    expect(form.drawer).toHaveTextContent(MADE_IN);
+
+    await user.click(tick);
+    expect(form.labels()).not.toContain(BRANCH_NAME);
+  });
+
+  it("is not offered without a repository, nor on a tracker without branches", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop({ project: "Data Platform" });
+
+    expect(form.queryCheckbox(CREATE_BRANCH)).toBeNull();
+    await user.selectOptions(form.select("Customer"), "Acme");
+    await waitFor(() => expect(form.select("Status")).toBeInTheDocument());
+    expect(form.queryCheckbox(CREATE_BRANCH)).toBeNull();
+  });
+
+  it("names the branch after the title and the type until it is typed into", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    await user.type(form.input("Title"), "Sök på färg, snabbt!");
+    expect(form.input(BRANCH_NAME)).toHaveValue("story/{{id}}-sok-pa-farg-snabbt");
+
+    await user.selectOptions(form.select("Work item type"), "Feature");
+    await waitFor(() =>
+      expect(form.input(BRANCH_NAME)).toHaveValue("feature/{{id}}-sok-pa-farg-snabbt"),
+    );
+
+    await user.clear(form.input(BRANCH_NAME));
+    await user.type(form.input(BRANCH_NAME), "fix/colour-search");
+    await user.type(form.input("Title"), " now");
+    expect(form.input(BRANCH_NAME)).toHaveValue("fix/colour-search");
+    expect(form.drawer).not.toHaveTextContent(BRANCH_ID_HINT);
+  });
+
+  it("starts from the tracker's branch template among the form defaults", async () => {
+    const user = userEvent.setup();
+    mockApi({ defaults: { "User Story": { branch_template: "feat/{{id}}_{{title}}" } } });
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    expect(form.input(BRANCH_NAME)).toHaveValue("feat/{{id}}_ship-it");
+  });
+
+  it("goes with the create, and a toast names it with the new id", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+    await user.click(form.checkbox(CREATE_BRANCH));
+    await user.selectOptions(form.select(BASE_BRANCH), "develop");
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(adds()[0].body).toMatchObject({
+      branch: true,
+      branch_name: "story/{{id}}-ship-it",
+      branch_source: "develop",
+    });
+    expect(notifications).toEqual([
+      { text: "Added #1076: Ship it", intent: "success", sticky: false },
+      { text: "Branch story/1076-ship-it made in webshop", intent: "success", sticky: false },
+    ]);
+  });
+
+  it("goes as typed, the name it suggests shown while it is empty", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const typed = await renderShop();
+    await user.type(typed.input("Title"), "Log in faster");
+    await user.click(typed.checkbox(CREATE_BRANCH));
+    await user.clear(typed.input(BRANCH_NAME));
+    expect(typed.input(BRANCH_NAME)).toHaveAttribute("placeholder", "story/{{id}}-log-in-faster");
+    await user.type(typed.input(BRANCH_NAME), "fix/{{{{id}}-login");
+
+    await user.click(typed.button("Add"));
+
+    await waitFor(() => expect(typed.onClose).toHaveBeenCalledOnce());
+    expect(adds()[0].body).toMatchObject({
+      branch_name: "fix/{{id}}-login",
+      branch_source: "main",
+    });
+    expect(notifications.map((n) => n.text)).toContain("Branch fix/1076-login made in webshop");
+  });
+
+  it("sends the suggested name for one emptied", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Log in faster");
+    await user.click(form.checkbox(CREATE_BRANCH));
+    await user.clear(form.input(BRANCH_NAME));
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(adds()[0].body).toMatchObject({ branch_name: "story/{{id}}-log-in-faster" });
+    expect(notifications.map((n) => n.text)).toContain(
+      "Branch story/1076-log-in-faster made in webshop",
+    );
+  });
+
+  it("is not said to be made when a warning says it could not be", async () => {
+    const user = userEvent.setup();
+    const refused = "its branch could not be made: Demo board says “story/1076-ship-it exists”";
+    mockApi({
+      add: (body) =>
+        json(
+          { id: 1076, title: String(body.title), warnings: [refused] } satisfies WorkItemAdded,
+          201,
+        ),
+    });
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      ["Added #1076: Ship it", "success"],
+      [`#1076 was created, but ${refused}`, "warning"],
+    ]);
+  });
+
+  it("is not asked for where the project chosen has no repository", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    const form = await renderShop({ type: "Feature" }, "New Feature");
+    await user.type(form.input("Title"), "Lakehouse search");
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    await user.selectOptions(form.select("Tracker project"), "Data Platform");
+
+    await waitFor(() => expect(form.queryCheckbox(CREATE_BRANCH)).toBeNull());
+    await user.click(form.button("Add"));
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(adds()[0].body).toMatchObject({ project: "Data Platform", branch: false });
+    expect(adds()[0].body).not.toHaveProperty("branch_name");
+    expect(adds()[0].body).not.toHaveProperty("branch_source");
+    expect(notifications.map((n) => n.text)).toEqual(["Added #1076: Lakehouse search"]);
+  });
+
+  it("keeps a base branch the next repository has, else takes its default", async () => {
+    const user = userEvent.setup();
+    const platform: GitRepository = {
+      id: "0000-platform",
+      name: "platform",
+      default_branch: "trunk",
+      branches: ["trunk", "develop"],
+    };
+    mockApi({
+      choices: changed((choices) =>
+        choices.project === "Data Platform" ? { repository: platform } : {},
+      ),
+    });
+    const form = await renderShop();
+    await user.click(form.checkbox(CREATE_BRANCH));
+    expect(form.select(BASE_BRANCH)).toHaveValue("main");
+
+    await user.selectOptions(form.select("Tracker project"), "Data Platform");
+    await waitFor(() => expect(form.select(BASE_BRANCH)).toHaveValue("trunk"));
+    expect(form.drawer).toHaveTextContent("Made in platform, the project's first repository");
+    await user.selectOptions(form.select(BASE_BRANCH), "develop");
+
+    await user.selectOptions(form.select("Tracker project"), "Webshop");
+    await waitFor(() => expect(form.drawer).toHaveTextContent(MADE_IN));
+    expect(form.select(BASE_BRANCH)).toHaveValue("develop");
   });
 });
 
