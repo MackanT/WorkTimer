@@ -212,7 +212,10 @@ interface Answers {
   defaults?: DefaultsByType;
   /** GET /api/work-items/new with a customer: else its choices. */
   choices?: (query: Record<string, string>) => Response | Promise<Response> | undefined;
-  /** POST /api/work-items's answer, given the body; else 201 with #1076 and no warnings. */
+  /**
+   * POST /api/work-items's answer, given the body; else 201 with #1076, no
+   * warnings, and a branch asked for made in webshop (addedFor).
+   */
   add?: (body: Record<string, unknown>) => Response | Promise<Response>;
   /** POST /api/work-item-images's answer (the n-th); else a URL by its kind. */
   image?: (n: number) => Response | Promise<Response>;
@@ -223,6 +226,18 @@ interface Answers {
 /** The tracker's URL for the n-th image uploaded (an Azure DevOps attachment's shape). */
 function imageUrl(n: number): string {
   return `https://demo.invalid/_apis/wit/attachments/0000000${n}-0000-4000-8000-000000000000`;
+}
+
+/**
+ * The add's answer as the server makes it: #1076, no warnings, and a branch
+ * asked for made in webshop, named as sent with the new id filled in.
+ */
+function addedFor(body: Record<string, unknown>): WorkItemAdded {
+  const branch =
+    body.branch === true
+      ? { name: String(body.branch_name).replace(/\{\{id\}\}/g, "1076"), repository: "webshop" }
+      : null;
+  return { id: 1076, title: String(body.title), warnings: [], branch };
 }
 
 /** A staged image's URL (a Jira add's), by its number. */
@@ -268,7 +283,7 @@ function mockApi(answers: Answers = {}) {
       }
       if (method === "POST" && url.pathname === "/api/work-items") {
         if (answers.add) return answers.add(body);
-        return json({ id: 1076, title: body.title, warnings: [] } satisfies WorkItemAdded, 201);
+        return json(addedFor(body), 201);
       }
       if (method === "POST" && url.pathname === "/api/work-item-images") {
         if (answers.image) return answers.image(count);
@@ -1110,7 +1125,7 @@ describe("Create a git branch too", () => {
     expect(form.input(BRANCH_NAME)).toHaveValue("feat/{{id}}_ship-it");
   });
 
-  it("goes with the create, and a toast names it with the new id", async () => {
+  it("goes with the create, and a toast names the branch the add answers", async () => {
     const user = userEvent.setup();
     mockApi();
     const form = await renderShop();
@@ -1169,13 +1184,15 @@ describe("Create a git branch too", () => {
     );
   });
 
-  it("is not said to be made when a warning says it could not be", async () => {
+  it("is named as the answer names it, not as the form shows it", async () => {
     const user = userEvent.setup();
-    const refused = "its branch could not be made: Demo board says “story/1076-ship-it exists”";
     mockApi({
       add: (body) =>
         json(
-          { id: 1076, title: String(body.title), warnings: [refused] } satisfies WorkItemAdded,
+          {
+            ...addedFor(body),
+            branch: { name: "story/1076-ship-it-2", repository: "webshop-infra" },
+          } satisfies WorkItemAdded,
           201,
         ),
     });
@@ -1188,7 +1205,50 @@ describe("Create a git branch too", () => {
     await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
     expect(notifications.map((n) => [n.text, n.intent])).toEqual([
       ["Added #1076: Ship it", "success"],
-      [`#1076 was created, but ${refused}`, "warning"],
+      ["Branch story/1076-ship-it-2 made in webshop-infra", "success"],
+    ]);
+  });
+
+  it.each([
+    ["a warning says why", ["its branch could not be made: Demo board says “main exists”"]],
+    ["nothing says why", []],
+  ])("is not said to be made where the answer names none: %s", async (_, warnings) => {
+    const user = userEvent.setup();
+    mockApi({
+      add: (body) =>
+        json({ ...addedFor(body), warnings, branch: null } satisfies WorkItemAdded, 201),
+    });
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      ["Added #1076: Ship it", "success"],
+      ...warnings.map((warning) => [`#1076 was created, but ${warning}`, "warning"]),
+    ]);
+  });
+
+  it("made but not linked: said to be made, then the tracker's warning", async () => {
+    const user = userEvent.setup();
+    const unlinked =
+      "its branch was created but not linked: TF401019: The work item could not be updated";
+    mockApi({
+      add: (body) => json({ ...addedFor(body), warnings: [unlinked] } satisfies WorkItemAdded, 201),
+    });
+    const form = await renderShop();
+    await user.type(form.input("Title"), "Ship it");
+    await user.click(form.checkbox(CREATE_BRANCH));
+
+    await user.click(form.button("Add"));
+
+    await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      ["Added #1076: Ship it", "success"],
+      ["Branch story/1076-ship-it made in webshop", "success"],
+      [`#1076 was created, but ${unlinked}`, "warning"],
     ]);
   });
 
@@ -1344,6 +1404,7 @@ describe("Add", () => {
               "its board column could not be set: Closed is not a column a new item can start in",
               "its image shot.png could not be uploaded to Demo board",
             ],
+            branch: null,
           } satisfies WorkItemAdded,
           201,
         ),
@@ -1378,6 +1439,7 @@ describe("Add", () => {
             id: null,
             title: "Ship it",
             warnings: ["its id was not in Demo board's answer, so nothing after the create ran"],
+            branch: null,
           } satisfies WorkItemAdded,
           201,
         ),
@@ -1437,7 +1499,9 @@ describe("Add", () => {
     expect(form.onClose).not.toHaveBeenCalled();
     expect(form.q.queryByRole("alertdialog", { hidden: true })).toBeNull();
 
-    await act(async () => added.answer(json({ id: 1076, title: "Ship it", warnings: [] }, 201)));
+    await act(async () =>
+      added.answer(json({ id: 1076, title: "Ship it", warnings: [], branch: null }, 201)),
+    );
     await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
   });
 

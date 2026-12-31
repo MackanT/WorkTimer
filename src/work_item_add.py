@@ -39,7 +39,11 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
      `branch_source` (empty: the repository's default branch) and linked to
      the item. A branch made whose link to the item failed (azure.py's and
      the Demo's "Branch '<x>' created, but linking it to #<n> failed:
-     <reason>", work_item_branches.not_linked) is a warning too.
+     <reason>", work_item_branches.not_linked) is a warning too. The answer
+     names the branch made (AddResult.branch: its name, the new id filled
+     in, and its repository), also one made but not linked, so a form says
+     "Branch <name> made in <repo>" from it, never from the warnings' words;
+     None when none was asked for or it could not be made.
 
   Each step that fails once the item exists adds a warning in plain words
   ("its board column could not be set: <the tracker's message>") and never
@@ -144,6 +148,17 @@ _LABEL = "Error: "
 
 
 @dataclass(frozen=True)
+class AddedBranch:
+    """A branch an add made for its new item, in its project's first
+    repository."""
+
+    name: str
+    """Its name, as made: the template filled in, the new id among it."""
+    repository: str
+    """The repository's name."""
+
+
+@dataclass(frozen=True)
 class AddResult:
     """What an add did: the item exists."""
 
@@ -155,6 +170,9 @@ class AddResult:
     warnings: tuple = ()
     """Each step that failed once the item existed, in plain words, the
     create's own warnings first."""
+    branch: AddedBranch | None = None
+    """The git branch made for it (also one made but not linked, which a
+    warning names); None when none was asked for or it could not be made."""
 
 
 class AddRefused(RuntimeError):
@@ -223,18 +241,20 @@ async def create(engine, customer: str, values: Mapping, *,
     answer, warnings = _answer(message, name)
     match = _NEW_ID.search(answer)
     wid = int(match.group(1)) if match else None
+    branch = None
     if wid is None:
         if _asked(engine, customer, new):
             warnings.append(NO_ID.format(tracker=name))
     else:
-        warnings += await asyncio.to_thread(
+        after, branch = await asyncio.to_thread(
             _after_create, engine, customer, new, wid, name, settings_folder)
+        warnings += after
     log.info(f"[ADD] {customer}: created {new.type} "
              f"{f'#{wid} ' if wid is not None else ''}'{new.title}' in {name}")
     for warning in warnings:
         log.warning(f"[ADD] {f'#{wid}' if wid is not None else new.title} ({customer}): "
                     f"{warning}")
-    return AddResult(wid, new.title, tuple(warnings))
+    return AddResult(wid, new.title, tuple(warnings), branch)
 
 
 # ── the create ──────────────────────────────────────────────────────────────
@@ -325,18 +345,23 @@ def _asked(engine, customer, new: _New) -> bool:
 # ── after the create ────────────────────────────────────────────────────────
 
 
-def _after_create(engine, customer, new: _New, wid: int, name, settings_folder) -> list:
-    """The steps after the create, in order, each one's warnings: a step
-    that raised is a warning too, and the next one still runs."""
+def _after_create(engine, customer, new: _New, wid: int, name, settings_folder) -> tuple:
+    """The steps after the create, in order: (each one's warnings, the
+    branch made or None). A step that raised is a warning too, and the next
+    one still runs."""
     warnings = []
     for step, what in ((_place_images, "its images could not be placed"),
-                       (_set_column, "its board column could not be set"),
-                       (_make_branch, "its branch could not be made")):
+                       (_set_column, "its board column could not be set")):
         try:
             warnings += step(engine, customer, new, wid, name, settings_folder)
         except Exception as exc:
             warnings.append(STEP_FAILED.format(what=what, reason=exc))
-    return warnings
+    try:
+        found, branch = _make_branch(engine, customer, new, wid, name, settings_folder)
+    except Exception as exc:
+        found, branch = [STEP_FAILED.format(what="its branch could not be made",
+                                            reason=exc)], None
+    return warnings + found, branch
 
 
 def _place_images(engine, customer, new: _New, wid, name, _folder) -> list:
@@ -393,18 +418,19 @@ def _set_column(engine, customer, new: _New, wid, name, _folder) -> list:
     return [] if ok else [COLUMN_NOT_SET.format(reason=_reason(message, name))]
 
 
-def _make_branch(engine, customer, new: _New, wid, name, settings_folder) -> list:
+def _make_branch(engine, customer, new: _New, wid, name, settings_folder) -> tuple:
     """The branch, when asked: in the first repository of the item's
     project, from the source branch (the repository's default when none is
-    given), linked to the item. Made but not linked: a warning too."""
+    given), linked to the item. (Its warnings, the branch made or None);
+    made but not linked: the branch, and a warning too."""
     if not new.branch:
-        return []
+        return [], None
     if not engine.capabilities(customer).branches:
-        return [BRANCH_NOT_MADE.format(reason=NO_BRANCHES.format(tracker=name))]
+        return [BRANCH_NOT_MADE.format(reason=NO_BRANCHES.format(tracker=name))], None
     manager = engine.manager
     repos = manager.list_repositories(customer, wid)
     if not repos:
-        return [BRANCH_NOT_MADE.format(reason=NO_REPOSITORIES)]
+        return [BRANCH_NOT_MADE.format(reason=NO_REPOSITORIES)], None
     repo = repos[0]
     template = new.branch_name or work_item_branches.branch_template(
         engine, customer, new.type, settings_folder)
@@ -413,12 +439,13 @@ def _make_branch(engine, customer, new: _New, wid, name, settings_folder) -> lis
     ok, message = manager.create_branch(customer, repo["id"], repo["project_id"], branch,
                                         source, wid)
     if not ok:
-        return [BRANCH_NOT_MADE.format(reason=_reason(message, name))]
-    _log(engine).info(f"[ADD] #{wid} ({customer}): {message} in {repo['name']}")
+        return [BRANCH_NOT_MADE.format(reason=_reason(message, name))], None
+    made = AddedBranch(name=branch, repository=_text(repo.get("name")))
+    _log(engine).info(f"[ADD] #{wid} ({customer}): {message} in {made.repository}")
     unlinked = work_item_branches.not_linked(message)
     if unlinked is not None:
-        return [BRANCH_NOT_LINKED.format(reason=_reason(unlinked, name))]
-    return []
+        return [BRANCH_NOT_LINKED.format(reason=_reason(unlinked, name))], made
+    return [], made
 
 
 # ── the form's choices (spec D7) ────────────────────────────────────────────

@@ -2495,6 +2495,16 @@ class AddWorkItem(BaseModel):
         description="The branch it is made from; null or \"\": the repository's default")
 
 
+class AddedBranch(BaseModel):
+    """The git branch an add made for its new item (POST /api/work-items),
+    in its project's first repository."""
+
+    name: str = Field(
+        description="The branch's name, as made, the new id filled in: \"Branch <name> made in "
+                    "<repo>\"")
+    repository: str = Field(description="The repository's name")
+
+
 class WorkItemAdded(BaseModel):
     """What an add made (POST /api/work-items): the item exists in the
     tracker. WorkTimer's copy gets it from the incremental sync the add
@@ -2507,6 +2517,10 @@ class WorkItemAdded(BaseModel):
     warnings: list[str] = Field(
         description="Each step that failed once the item existed, in plain words (\"its board "
                     "column could not be set: …\"): a warning toast; empty when all of it took")
+    branch: AddedBranch | None = Field(
+        description="The git branch made for it once it existed (asked with branch), also one "
+                    "made but not linked to it (a warning says so); null when none was asked "
+                    "for or it could not be made (a warning says why)")
 
 
 # ── Work-item settings (/api/settings/work-items/…, /api/settings/tags; next-ui-build-8 D10) ─

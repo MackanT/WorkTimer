@@ -31,7 +31,7 @@ from src.tracker_manager import TrackerManager
 from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP
 from src.trackers.jira import JiraProvider
 from src.ui.work_item_handlers import WorkItemHandlers, chip_tags
-from src.work_item_add import AddRefused, AddResult, add_customers, create
+from src.work_item_add import AddedBranch, AddRefused, AddResult, add_customers, create
 from src.work_item_images import API_STAGED, stage_image
 
 _log = logging.getLogger("test_work_item_add")
@@ -314,6 +314,8 @@ async def test_a_branch_is_made_with_the_item_and_linked(engine, monkeypatch):
 
     assert added.warnings == ()
     name = f"story/{added.id}-fix-the-lage-thing"
+    # The answer names it as made, so a form need not rebuild the name.
+    assert added.branch == AddedBranch(name, "webshop")
     assert _item(engine, SHOP, added.id)["branches"] == [
         {"repository": "webshop", "branch": name}]
     [(args, _)] = calls
@@ -329,6 +331,7 @@ async def test_a_branch_takes_the_forms_name_and_source_branch(engine, monkeypat
 
     [(args, _)] = calls
     assert args[2:4] == (f"feat/{added.id}-pay-later", "develop")
+    assert added.branch == AddedBranch(f"feat/{added.id}-pay-later", "webshop")
     assert _item(engine, SHOP, added.id)["branches"] == [
         {"repository": "webshop", "branch": f"feat/{added.id}-pay-later"}]
 
@@ -336,9 +339,9 @@ async def test_a_branch_takes_the_forms_name_and_source_branch(engine, monkeypat
 async def test_a_branch_not_asked_for_is_not_made(engine, monkeypatch):
     calls = _spy(engine, SHOP, "create_branch", monkeypatch)
 
-    await create(engine, SHOP, _story(branch=False, branch_name="feat/{{id}}"))
+    added = await create(engine, SHOP, _story(branch=False, branch_name="feat/{{id}}"))
 
-    assert calls == []
+    assert calls == [] and added.branch is None
 
 
 @pytest.mark.parametrize("customer, values, reason", [
@@ -352,7 +355,29 @@ async def test_a_branch_that_cannot_be_made_is_a_warning(engine, customer, value
     added = await create(engine, customer, {**values, "branch": True})
 
     assert added.warnings == (f"its branch could not be made: {reason}",)
+    assert added.branch is None
     assert added.id in _client(engine, customer)._items
+
+
+async def test_no_branch_without_the_new_id(engine, monkeypatch):
+    monkeypatch.setattr(_client(engine, SHOP), "create_item",
+                        lambda *args, **kwargs: (True, "Created User Story"))
+
+    added = await create(engine, SHOP, _story(title="x", branch=True))
+
+    assert added == AddResult(None, "x", (
+        "its id was not in Demo tracker's answer, so nothing after the create ran",), None)
+
+
+async def test_a_branch_whose_step_raised_is_none_and_a_warning(engine, monkeypatch):
+    def broken(*args):
+        raise OSError("the network went away")
+
+    monkeypatch.setattr(_client(engine, SHOP), "create_branch", broken)
+    added = await create(engine, SHOP, _story(title="x", branch=True))
+
+    assert added.warnings == ("its branch could not be made: the network went away",)
+    assert added.branch is None
 
 
 async def test_a_branch_made_but_not_linked_is_a_warning(engine, monkeypatch):
@@ -373,6 +398,8 @@ async def test_a_branch_made_but_not_linked_is_a_warning(engine, monkeypatch):
         "exist.",)
     [repo] = [r for r in client._repositories[WEBSHOP] if r["name"] == "webshop"]
     assert f"story/{added.id}-lost-link" in repo["branches"]
+    # Made: the answer names it, its warning beside it.
+    assert added.branch == AddedBranch(f"story/{added.id}-lost-link", "webshop")
 
 
 async def test_azures_unlinked_branch_wording_is_a_warning_too(engine, monkeypatch):
@@ -384,6 +411,7 @@ async def test_azures_unlinked_branch_wording_is_a_warning_too(engine, monkeypat
 
     assert added.warnings == ("its branch was created but not linked: TF401019: The work "
                               "item could not be updated",)
+    assert added.branch == AddedBranch(f"story/{added.id}-x", "webshop")
 
 
 async def test_each_failed_step_is_named_and_the_next_still_runs(engine, monkeypatch):
@@ -401,6 +429,7 @@ async def test_each_failed_step_is_named_and_the_next_still_runs(engine, monkeyp
         "its board column could not be set: Demo: a new item can't start in Closed",
     )
     assert len(_item(engine, SHOP, added.id)["branches"]) == 1
+    assert added.branch == AddedBranch(f"story/{added.id}-a-new-story", "webshop")
 
 
 # ── a Jira-shaped tracker's own warnings ────────────────────────────────────

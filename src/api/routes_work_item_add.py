@@ -24,9 +24,12 @@ NiceGUI's add dialog creates through too.
   for its own project and type (work_item_add.check: 422 for a project,
   type, state, parent or initial column they lack, a tag holding ";", which
   Azure would split in two, or a branch on a tracker without branches;
-  lengths as the Update's). 201 {id, title, warnings}: each
-  step that failed once the item existed is a warning. A refused create is
-  a 409 with the tracker's message, and nothing was made. The add writes
+  lengths as the Update's). 201 {id, title, warnings, branch}: each
+  step that failed once the item existed is a warning, and branch names the
+  git branch made (its name, the new id filled in, and its repository),
+  also one made but not linked, which a warning names too; null when none
+  was asked for or it could not be made. A refused create is a 409 with the
+  tracker's message, and nothing was made. The add writes
   nothing to WorkTimer's copy: as NiceGUI's add does, it starts the
   incremental sync (in the background, never waited for), which brings the
   new item into it; GET /api/tracker/sync says running from the answer on,
@@ -60,6 +63,7 @@ from .deps import ApiUser, CurrentUser
 from .models import (
     MAX_CUSTOMER_KEY,
     MAX_FIELD_CHARS,
+    AddedBranch,
     AddWorkItem,
     ApiError,
     NewWorkItem,
@@ -147,8 +151,9 @@ async def add_work_item(user: CurrentUser, body: AddWorkItem) -> JSONResponse:
     """Create the work item on the customer's own tracker, then its steps
     (staged images, the initial board column, the branch), and start the
     incremental sync that brings it into WorkTimer's copy. 201 with its id,
-    title and a warning for each step that failed once it existed; 409 with
-    the tracker's message when it refused the create."""
+    title, a warning for each step that failed once it existed and the
+    branch made; 409 with the tracker's message when it refused the
+    create."""
     customer = await _customer(user, body.customer_id)
     if customer is None:
         return _not_found(NO_SUCH_CUSTOMER)
@@ -171,7 +176,10 @@ async def add_work_item(user: CurrentUser, body: AddWorkItem) -> JSONResponse:
     _sync_after_add(engine)
     # One turn of the loop: the sync has begun (sync_running) before the answer.
     await asyncio.sleep(0)
-    return _answer(WorkItemAdded(id=added.id, title=added.title, warnings=list(added.warnings)),
+    made = added.branch
+    branch = AddedBranch(name=made.name, repository=made.repository) if made else None
+    return _answer(WorkItemAdded(id=added.id, title=added.title, warnings=list(added.warnings),
+                                 branch=branch),
                    status.HTTP_201_CREATED)
 
 

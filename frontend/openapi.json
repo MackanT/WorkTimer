@@ -689,6 +689,27 @@
         "title": "AddWorkItem",
         "type": "object"
       },
+      "AddedBranch": {
+        "description": "The git branch an add made for its new item (POST /api/work-items),\nin its project's first repository.",
+        "properties": {
+          "name": {
+            "description": "The branch's name, as made, the new id filled in: \"Branch <name> made in <repo>\"",
+            "title": "Name",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The repository's name",
+            "title": "Repository",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "repository"
+        ],
+        "title": "AddedBranch",
+        "type": "object"
+      },
       "AddedEntry": {
         "description": "The time entry an add saved, and what the tracker answered.",
         "properties": {
@@ -7720,6 +7741,17 @@
       "WorkItemAdded": {
         "description": "What an add made (POST /api/work-items): the item exists in the\ntracker. WorkTimer's copy gets it from the incremental sync the add\nstarts: GET /api/tracker/sync says running until it has ended.",
         "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AddedBranch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The git branch made for it once it existed (asked with branch), also one made but not linked to it (a warning says so); null when none was asked for or it could not be made (a warning says why)"
+          },
           "id": {
             "anyOf": [
               {
@@ -7749,7 +7781,8 @@
         "required": [
           "id",
           "title",
-          "warnings"
+          "warnings",
+          "branch"
         ],
         "title": "WorkItemAdded",
         "type": "object"
@@ -13744,7 +13777,7 @@
     },
     "/api/work-items": {
       "post": {
-        "description": "Create the work item on the customer's own tracker, then its steps\n(staged images, the initial board column, the branch), and start the\nincremental sync that brings it into WorkTimer's copy. 201 with its id,\ntitle and a warning for each step that failed once it existed; 409 with\nthe tracker's message when it refused the create.",
+        "description": "Create the work item on the customer's own tracker, then its steps\n(staged images, the initial board column, the branch), and start the\nincremental sync that brings it into WorkTimer's copy. 201 with its id,\ntitle, a warning for each step that failed once it existed and the\nbranch made; 409 with the tracker's message when it refused the\ncreate.",
         "operationId": "add_work_item",
         "requestBody": {
           "content": {

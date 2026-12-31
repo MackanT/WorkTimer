@@ -75,9 +75,10 @@
  *   their choices are in). It POSTs /api/work-items with what the form
  *   shows: no description, state, board column, parent or assignee as null
  *   (the API refuses ""). While it runs the drawer can't be closed. Done, the
- *   drawer closes, "Added #<id>: <title>" shows, then with a branch asked
- *   "Branch <name> made in <repo>" (its name with the new id filled in,
- *   unless a warning says it could not be made), and a warning for each step
+ *   drawer closes, "Added #<id>: <title>" shows, then "Branch <name> made
+ *   in <repo>" where the answer names a branch made (`branch`: the name as
+ *   the tracker made it, the new id filled in, and its repository; also one
+ *   made but not linked, whose warning follows), and a warning for each step
  *   that failed once the item existed ("#<id> was created, but its board
  *   column could not be set: …"); the Board and the Hierarchy load again when
  *   the sync the add started ends (the sync status is asked for at once: it
@@ -163,12 +164,6 @@ const BRANCH_TEMPLATE = "{{type}}/{{id}}-{{title}}";
 
 /** What Branch name keeps for the tracker to fill in: the new item's id. */
 const ID_PLACEHOLDER = "{{id}}";
-
-/**
- * How the add's warning for a branch it could not make starts
- * (src/work_item_add.py's BRANCH_NOT_MADE): no "Branch … made" then.
- */
-const BRANCH_NOT_MADE = "its branch could not be made";
 
 /** The longest title an add takes (models.MAX_TITLE_CHARS). */
 const MAX_TITLE_CHARS = 255;
@@ -721,19 +716,12 @@ export function AddWorkItemForm({
     if (!canAdd || fresh === null || place.customerId === null) return;
     setError(null);
     const body = bodyOf(place.customerId, fresh, values);
-    const madeIn = repositoryOf(fresh);
     add.mutate(body, {
       onSuccess: (added) => {
         notify(addedText(added), "success");
-        // The branch, its name with the new id: made unless a warning says otherwise.
-        const made =
-          body.branch &&
-          added.id !== null &&
-          !added.warnings.some((warning) => warning.startsWith(BRANCH_NOT_MADE));
-        if (made && madeIn !== null) {
-          const id = String(added.id);
-          const name = fillBranchName(body.branch_name ?? "", body.type, id, body.title);
-          notify(branchMadeText(name, madeIn.name), "success");
+        // The branch the tracker made, as the answer names it.
+        if (added.branch !== null) {
+          notify(branchMadeText(added.branch.name, added.branch.repository), "success");
         }
         for (const warning of added.warnings) notify(warningText(added, warning), "warning");
         // The add started a sync: the status says so, and the Board's check

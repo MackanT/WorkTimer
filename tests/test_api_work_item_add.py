@@ -516,7 +516,10 @@ def test_a_webshop_story_sends_what_the_form_shows(client, db):
                     parent=102, tags=["Bug", "Feature"], column="Resolved", branch=True)
 
     assert response.status_code == 201, response.text
-    assert response.json() == {"id": expected, "title": "Pay by card", "warnings": []}
+    # The branch as made, the new id filled in: the form's "Branch <name> made in <repo>".
+    assert response.json() == {"id": expected, "title": "Pay by card", "warnings": [],
+                               "branch": {"name": f"feat/{expected}-pay-by-card",
+                                          "repository": "webshop"}}
     item = _item(engine, SHOP, expected)
     assert (item["project"], item["type"], item["title"], item["state"], item["priority"],
             item["assigned_to"], item["parent_id"], item["description"]) == (
@@ -565,6 +568,7 @@ def test_an_item_in_another_project_with_nothing_but_its_type_and_title(client, 
                     title="Count the rows", description="", assignee="")
 
     assert response.status_code == 201, response.text
+    assert response.json()["branch"] is None  # none asked for
     item = _item(engine, SHOP, response.json()["id"])
     assert (item["project"], item["state"], item["assigned_to"], item["priority"],
             item["parent_id"], item["description"], item["tags"]) == (
@@ -610,7 +614,29 @@ def test_each_step_that_failed_once_the_item_exists_is_a_warning(client, db):
             reason=NEW_ITEM_COLUMN_MESSAGE.format(column="Closed")),
         work_item_add.BRANCH_NOT_MADE.format(reason="Source branch 'nope' not found"),
     ]
+    assert added["branch"] is None  # it could not be made
     assert _item(engine, SHOP, added["id"])["board_column"] == "New"  # it exists, in its first
+
+
+@pytest.mark.postgres
+def test_a_branch_made_but_not_linked_is_named_and_a_warning(client, db, monkeypatch):
+    engine = _ready(client)
+    ids = _ids(db)
+    provider = engine.manager.clients[SHOP]
+    real = provider.create_branch
+
+    def item_gone(*args):
+        provider._items.pop(args[-1])
+        return real(*args)
+
+    monkeypatch.setattr(provider, "create_branch", item_gone)
+    response = _add(client, ids[SHOP], type="User Story", title="Lost link", branch=True)
+
+    assert response.status_code == 201, response.text
+    added = response.json()
+    assert added["branch"] == {"name": f"feat/{added['id']}-lost-link", "repository": "webshop"}
+    assert added["warnings"] == [work_item_add.BRANCH_NOT_LINKED.format(
+        reason=f"Work item with ID {added['id']} does not exist.")]
 
 
 @pytest.mark.postgres

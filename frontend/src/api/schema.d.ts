@@ -1718,8 +1718,9 @@ export interface paths {
          * @description Create the work item on the customer's own tracker, then its steps
          *     (staged images, the initial board column, the branch), and start the
          *     incremental sync that brings it into WorkTimer's copy. 201 with its id,
-         *     title and a warning for each step that failed once it existed; 409 with
-         *     the tracker's message when it refused the create.
+         *     title, a warning for each step that failed once it existed and the
+         *     branch made; 409 with the tracker's message when it refused the
+         *     create.
          */
         post: operations["add_work_item"];
         delete?: never;
@@ -2252,6 +2253,23 @@ export interface components {
              * @description Its work-item type: one of the project's
              */
             type: string;
+        };
+        /**
+         * AddedBranch
+         * @description The git branch an add made for its new item (POST /api/work-items),
+         *     in its project's first repository.
+         */
+        AddedBranch: {
+            /**
+             * Name
+             * @description The branch's name, as made, the new id filled in: "Branch <name> made in <repo>"
+             */
+            name: string;
+            /**
+             * Repository
+             * @description The repository's name
+             */
+            repository: string;
         };
         /**
          * AddedEntry
@@ -6420,6 +6438,8 @@ export interface components {
          *     starts: GET /api/tracker/sync says running until it has ended.
          */
         WorkItemAdded: {
+            /** @description The git branch made for it once it existed (asked with branch), also one made but not linked to it (a warning says so); null when none was asked for or it could not be made (a warning says why) */
+            branch: components["schemas"]["AddedBranch"] | null;
             /**
              * Id
              * @description The new item's id in the customer's tracker; null when its answer named none (a warning says so)
