@@ -7,15 +7,18 @@
  *
  * - **Form defaults** (FormDefaultsCard.tsx, ticket 16): what a new work item
  *   starts with, per tracker and type.
+ * - **Description templates** (TemplatesCard.tsx, ticket 17): the text a new
+ *   work item's description starts with, per level.
  *
- * Description templates (ticket 17) and Contacts and assignees (ticket 18)
- * join below it, each a card of its own file, with its own test. Every save
- * goes through src/work_item_settings.py, as NiceGUI's cards' do, so both
- * apps show the same settings. The section, with its cards, is a chunk of its
+ * Contacts and assignees (ticket 18) joins below them, a card of its own
+ * file, with its own test, as each of these is. Every save goes through
+ * src/work_item_settings.py, as NiceGUI's cards' do, so both apps show the
+ * same settings. The section, with its cards, is a chunk of its
  * own (SettingsPage.tsx's lazy()).
  */
 import { makeStyles } from "@fluentui/react-components";
 import { FormDefaultsCard } from "./FormDefaultsCard";
+import { TemplatesCard } from "./TemplatesCard";
 
 const useStyles = makeStyles({
   cards: {
@@ -31,6 +34,7 @@ export function WorkItemsSection() {
   return (
     <div className={styles.cards}>
       <FormDefaultsCard />
+      <TemplatesCard />
     </div>
   );
 }

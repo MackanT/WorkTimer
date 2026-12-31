@@ -9,9 +9,16 @@
  * width the card and each of its fields are the screen's whole width, nothing
  * wider than it.
  *
- * The specs share one database and one settings folder: the save is on the
- * seed's Company DevOps, a tracker no customer uses, so no add form reads its
- * defaults, and each test puts them back afterwards, through the API.
+ * The Description templates card (ticket 17): a level's template saved is
+ * there after a reload, an edit not saved is kept while another level shows,
+ * and Reset to the shipped one asks first, then puts the shipped one back; at
+ * a phone's width its text box is the card's whole width.
+ *
+ * The specs share one database and one settings folder: the form-defaults
+ * save is on the seed's Company DevOps, a tracker no customer uses, so no add
+ * form reads its defaults; the template saved is Feature's, which no other
+ * spec reads. Each test puts back what it changed afterwards, through the
+ * API.
  */
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -19,8 +26,10 @@ import { discardRunningTimers, noUpdateBadge } from "./global-setup";
 
 type Settings = components["schemas"]["FormDefaultsSettings"];
 type Defaults = components["schemas"]["FormDefaults"];
+type Templates = components["schemas"]["DescriptionTemplates"];
 
 const PATH = "/api/settings/work-items/form-defaults";
+const TEMPLATES = "/api/settings/work-items/templates";
 
 /** The seed's trackers, by name: the first (both cards open on it), Jira and the Demo's. */
 const DEVOPS = "Company DevOps";
@@ -42,19 +51,43 @@ async function formDefaults(request: APIRequestContext): Promise<Settings> {
   return (await response.json()) as Settings;
 }
 
+async function templates(request: APIRequestContext): Promise<Templates> {
+  const response = await request.get(TEMPLATES);
+  if (!response.ok()) throw new Error(`${TEMPLATES} answered ${response.status()}`);
+  return (await response.json()) as Templates;
+}
+
+/** One level's template as the API answers it now. */
+async function template(request: APIRequestContext, level: string) {
+  return (await templates(request)).levels.find((one) => one.level === level)!;
+}
+
 /** Company DevOps's All types defaults as they were before the test. */
 let original: Defaults;
+/** The description templates as they were before the test. */
+let originalTemplates: Templates;
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
   await discardRunningTimers(request);
   const settings = await formDefaults(request);
   original = settings.trackers.find((t) => t.tracker === DEVOPS)!.types[0].defaults;
+  originalTemplates = await templates(request);
 });
 
 test.afterEach(async ({ request }) => {
   const response = await request.put(PATH, { data: { tracker: DEVOPS, type: "*", ...original } });
   if (!response.ok()) throw new Error(`${PATH} answered ${response.status()}`);
+  // Each level changed back: the shipped one by a reset, the user's own by saving it again.
+  const now = await templates(request);
+  for (const before of originalTemplates.levels) {
+    const after = now.levels.find((one) => one.level === before.level);
+    if (after && after.text === before.text && after.shipped === before.shipped) continue;
+    const back = before.shipped
+      ? await request.post(`${TEMPLATES}/reset`, { data: { level: before.level } })
+      : await request.put(TEMPLATES, { data: { level: before.level, text: before.text } });
+    if (!back.ok()) throw new Error(`${TEMPLATES} answered ${back.status()}`);
+  }
 });
 
 /** The open section: the region its heading names. */
@@ -64,6 +97,10 @@ function section(page: Page) {
 
 function card(page: Page) {
   return section(page).getByRole("region", { name: "Form defaults", exact: true });
+}
+
+function templatesCard(page: Page) {
+  return section(page).getByRole("region", { name: "Description templates", exact: true });
 }
 
 /** A notification (the shell's toasts are list items named by their text). */
@@ -184,6 +221,107 @@ test("a type offers its own columns, and a Jira tracker shows no column nor bran
   await expect(defaults.getByRole("button", { name: "Save defaults" })).toBeDisabled();
 });
 
+/** The templates card, its levels loaded. */
+async function openTemplates(page: Page): Promise<Locator> {
+  await openWorkItems(page);
+  const templates = templatesCard(page);
+  await expect(combobox(templates, "Level")).toBeVisible();
+  return templates;
+}
+
+test("a template saved is there after a reload, and an edit not saved waits on its level", async ({
+  page,
+  request,
+}) => {
+  const feature = await template(request, "Feature");
+  const epic = await template(request, "Epic");
+  const saved = "## What it does\n**Source:** {{source}}\n\n## Done when\n";
+  const draft = "## Epic, not saved\n";
+  const templates = await openTemplates(page);
+  const level = combobox(templates, "Level");
+  const box = textbox(templates, "Template");
+  const save = templates.getByRole("button", { name: "Save template" });
+  const reset = templates.getByRole("button", { name: "Reset to the shipped one" });
+
+  await level.selectOption("Feature");
+  await expect(box).toHaveValue(feature.text);
+  await expect(save).toBeDisabled();
+  await box.fill(saved);
+  await expect(save).toBeEnabled();
+
+  // Another level: its own text; Feature's edit waits, its level marked.
+  await level.selectOption("Epic");
+  await expect(box).toHaveValue(epic.text);
+  await expect(save).toBeDisabled();
+  expect(await optionTexts(level)).toContain("Feature (not saved)");
+  await box.fill(draft);
+
+  // Back on Feature: the edit as it was. Only Feature is saved.
+  await level.selectOption("Feature");
+  await expect(box).toHaveValue(saved);
+  await save.click();
+
+  await expect(
+    notification(page, "Feature template saved. New work items use it."),
+  ).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(reset).toBeEnabled();
+  expect(await template(request, "Feature")).toEqual({
+    level: "Feature",
+    text: saved,
+    shipped: false,
+  });
+  expect(await template(request, "Epic")).toEqual(epic);
+  expect(await optionTexts(level)).toContain("Epic (not saved)");
+
+  // A reload: the saved one is there, the edit not saved gone.
+  await page.reload();
+  const reloaded = templatesCard(page);
+  await combobox(reloaded, "Level").selectOption("Feature");
+  await expect(textbox(reloaded, "Template")).toHaveValue(saved);
+  await combobox(reloaded, "Level").selectOption("Epic");
+  await expect(textbox(reloaded, "Template")).toHaveValue(epic.text);
+});
+
+test("Reset to the shipped one asks first, then puts the shipped one back", async ({
+  page,
+  request,
+}) => {
+  // The shipped one: what a reset answers. Then the user's own for Feature.
+  const answer = await request.post(`${TEMPLATES}/reset`, { data: { level: "Feature" } });
+  expect(answer.ok()).toBe(true);
+  const shipped = (await answer.json()) as Templates["levels"][number];
+  expect(shipped.shipped).toBe(true);
+  const own = "## Our own feature\n";
+  const put = await request.put(TEMPLATES, { data: { level: "Feature", text: own } });
+  expect(put.ok()).toBe(true);
+  const templates = await openTemplates(page);
+  const box = textbox(templates, "Template");
+  const reset = templates.getByRole("button", { name: "Reset to the shipped one" });
+
+  await combobox(templates, "Level").selectOption("Feature");
+  await expect(box).toHaveValue(own);
+  await reset.click();
+  const confirm = page.getByRole("alertdialog", { name: "Reset the Feature template?" });
+  await expect(confirm).toContainText("It goes back to the one WorkTimer ships with.");
+
+  // Cancel: nothing changes.
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(box).toHaveValue(own);
+  expect((await template(request, "Feature")).text).toBe(own);
+
+  await reset.click();
+  await confirm.getByRole("button", { name: "Reset", exact: true }).click();
+
+  await expect(notification(page, "Feature template reset.")).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await expect(box).toHaveValue(shipped.text);
+  await expect(reset).toBeDisabled();
+  await expect(templates.getByRole("button", { name: "Save template" })).toBeDisabled();
+  expect(await template(request, "Feature")).toEqual(shipped);
+});
+
 test.describe("at a phone's width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -201,6 +339,25 @@ test.describe("at a phone's width", () => {
       expect(Math.abs(one.x - (box.x + 19))).toBeLessThan(1);
       expect(Math.abs(one.width - (box.width - 38))).toBeLessThan(1);
     }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
+  });
+
+  test("the templates card is inside the screen, its text box the card's whole width", async ({
+    page,
+  }) => {
+    const templates = await openTemplates(page);
+
+    const box = (await templates.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // The card's width less its padding (18 px) and border (1 px), as the Level field is at most.
+    const text = (await templates.locator(".fui-Textarea").boundingBox())!;
+    expect(Math.abs(text.x - (box.x + 19))).toBeLessThan(1);
+    expect(Math.abs(text.width - (box.width - 38))).toBeLessThan(1);
+    const level = (await templates.locator(".fui-Field").first().boundingBox())!;
+    expect(level.x + level.width).toBeLessThanOrEqual(box.x + box.width - 19 + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
