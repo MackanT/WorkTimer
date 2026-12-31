@@ -25,9 +25,9 @@ the change; tracker_defaults.yml is read when used and has nothing cached.
 A file that is missing reads as empty, except devops_contacts.yml and
 devops_tags.yml, which read as their shipped template (config/<file>.template),
 as the loader would create them: a first change keeps the template's entries.
-A file that is not YAML, or not a mapping, is refused with a ValueError
-before anything is written, since writing over it would drop what it holds;
-the reads give nothing from it.
+A file that is not YAML, or not a mapping, is refused with Unreadable (a
+ValueError) before anything is written, since writing over it would drop
+what it holds; the reads give nothing from it.
 
 Contacts: `default_assignee` is one of the customer's assignees; removing
 that person from the Assignees clears it. The contacts file's `default`
@@ -35,8 +35,20 @@ block is kept as it is and never read here (57's Q3).
 
 Tags: a tag's name is unique, case aside: an add or a rename onto a name
 another tag has is refused with NameTaken ("A tag named 'x' already
-exists."). An edit keeps the tag's place in the list, and an icon or colour
-left empty keeps the tag's own (its colour, else DEFAULT_TAG_COLOR).
+exists."). A name holding ";" is refused too, with HoldsSeparator ("A tag
+can't contain ;"): Azure DevOps separates its tags with ";", so it would get
+two (work_item_add refuses such a tag on an add). HoldsSeparator is a
+NameTaken, so whoever shows NameTaken's message (NiceGUI's tag dialog) shows
+this one as well. An edit keeps the tag's place in the list, and an icon or
+colour left empty keeps the tag's own (its colour, else DEFAULT_TAG_COLOR).
+
+What the settings cards offer (spec next-ui-build-8 D10, D15) is read here
+too, for the API's settings routes: each tracker's types for the form
+defaults (as NiceGUI's Form defaults card lists them), each with the add
+form's State and Initial board column choices for it (work_item_add.options,
+so a default chosen among them is one the add applies), the Source choices,
+and the levels the description templates are kept for (as NiceGUI's
+Description templates card lists them).
 
 Renames (spec next-ui-build-8 D3; 57's Q14): the files are keyed by name, so
 once a tracker or a customer is renamed (the API's PUT and NiceGUI's entity
@@ -84,12 +96,33 @@ logger = logging.getLogger(__name__)
 """Where a rename's warning goes when its caller names no log."""
 
 
+HOLDS_SEPARATOR = "A tag can't contain ;"
+"""A tag Azure DevOps would split in two (it separates its tags with ";")."""
+
+
 class NameTaken(ValueError):
-    """A tag add or rename onto a name another tag has (case aside)."""
+    """A tag add or rename onto a name another tag has (case aside), or one
+    no tag can have (HoldsSeparator)."""
+
+    def __init__(self, name: str, message: str | None = None):
+        super().__init__(message or f"A tag named '{name}' already exists.")
+        self.name = name
+
+
+class HoldsSeparator(NameTaken):
+    """A tag add or rename onto a name holding ";" (HOLDS_SEPARATOR)."""
 
     def __init__(self, name: str):
-        super().__init__(f"A tag named '{name}' already exists.")
-        self.name = name
+        super().__init__(name, HOLDS_SEPARATOR)
+
+
+class Unreadable(ValueError):
+    """The user's file is not YAML, or not a mapping: nothing is written over
+    it. `filename` names which."""
+
+    def __init__(self, filename: str, message: str):
+        super().__init__(message)
+        self.filename = filename
 
 
 # ── the files ───────────────────────────────────────────────────────────────
@@ -100,16 +133,17 @@ def _template_of(loader: ConfigLoader, filename: str) -> Path:
 
 
 def _parse(path: Path) -> dict:
-    """`path` as a mapping ({} for an empty file); ValueError when it is not
+    """`path` as a mapping ({} for an empty file); Unreadable when it is not
     YAML or not a mapping."""
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, UnicodeDecodeError) as ex:
-        raise ValueError(f"{path} is not valid YAML: {ex}") from ex
+        raise Unreadable(path.name, f"{path} is not valid YAML: {ex}") from ex
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise ValueError(f"{path} does not hold settings (a mapping of names to values)")
+        raise Unreadable(path.name,
+                         f"{path} does not hold settings (a mapping of names to values)")
     return data
 
 
@@ -254,19 +288,24 @@ def save_form_defaults(loader: ConfigLoader, tracker: str, level: str | None,
 # ── description templates (description_templates.yml) ───────────────────────
 
 
-def shipped_templates(loader: ConfigLoader) -> dict:
-    """{level: text}: the templates config_ui.yml ships ({} where it cannot
-    be read)."""
+def _add_form_field(loader: ConfigLoader, name: str) -> dict:
+    """The add form's field `name` as config_ui.yml ships it ({} without
+    one, or where the file cannot be read)."""
     try:
         ui_yaml = _parse(loader.user_path(SHIPPED_UI_FILE))
     except (OSError, ValueError):
         return {}
     fields = ((ui_yaml.get("board_devops_forms") or {}).get("add") or {}).get("fields") or []
-    for field in fields:
-        if isinstance(field, dict) and field.get("name") == "description_editor":
-            templates = field.get("templates") or {}
-            return {k: v for k, v in templates.items() if isinstance(v, str)}
-    return {}
+    return next((f for f in fields if isinstance(f, dict) and f.get("name") == name), {})
+
+
+def shipped_templates(loader: ConfigLoader) -> dict:
+    """{level: text}: the templates config_ui.yml ships ({} where it cannot
+    be read)."""
+    templates = _add_form_field(loader, "description_editor").get("templates")
+    if not isinstance(templates, dict):
+        return {}
+    return {k: v for k, v in templates.items() if isinstance(v, str)}
 
 
 def own_templates(loader: ConfigLoader) -> dict:
@@ -528,6 +567,15 @@ def _named(tags: list, name: str) -> dict | None:
     return next((t for t in tags if isinstance(t, dict) and _text(t.get("name")) == name), None)
 
 
+def _tag_name(value) -> str:
+    """A tag's name, stripped: ValueError when that leaves nothing,
+    HoldsSeparator when it holds ";"."""
+    name = _required(value, "Name")
+    if ";" in name:
+        raise HoldsSeparator(name)
+    return name
+
+
 def _refuse_taken(tags: list, name: str, own: dict | None = None) -> None:
     folded = name.casefold()
     for t in tags:
@@ -538,8 +586,8 @@ def _refuse_taken(tags: list, name: str, own: dict | None = None) -> None:
 def add_tag(loader: ConfigLoader, name: str, icon: str | None = None,
             color: str | None = None) -> Tag:
     """Add a tag after the others. NameTaken when one has its name, case
-    aside."""
-    name = _required(name, "Name")
+    aside; HoldsSeparator for a name holding ";"."""
+    name = _tag_name(name)
 
     def change(data):
         tags = _tag_list(data)
@@ -559,8 +607,8 @@ def edit_tag(loader: ConfigLoader, original: str, name: str, icon: str | None = 
     """Change the tag named `original` in its place: its name (a rename),
     its icon and colour, an empty one keeping the tag's own. A tag gone
     meanwhile is added anew. NameTaken for a new name another tag has, case
-    aside."""
-    name = _required(name, "Name")
+    aside; HoldsSeparator for a name holding ";"."""
+    name = _tag_name(name)
 
     def change(data):
         tags = _tag_list(data)
@@ -595,6 +643,165 @@ def reset_tags(loader: ConfigLoader) -> None:
     """Replace the tags with the shipped template's. FileNotFoundError
     without one."""
     _reset_to_template(loader, TAGS_FILE)
+
+
+# ── what the cards offer (the API's settings routes) ────────────────────────
+
+
+def sources(loader: ConfigLoader) -> list:
+    """Source's choices: the add form's, as config_ui.yml ships them (Teams,
+    Email, …); free entry is allowed besides."""
+    options = _add_form_field(loader, "source").get("options")
+    if not isinstance(options, list):
+        return []
+    return list(dict.fromkeys(_text(o) for o in options if _text(o)))
+
+
+def engine_types(engine, customers: Iterable | None = None) -> list:
+    """Every work-item type of the connected customers' tracker projects (all
+    of them, or those among `customers`), root → leaf, the task level
+    included (Basic's Issue, Scrum's Product Backlog Item, a Bug on the task
+    level …), each once, as NiceGUI's settings page lists them. Empty without
+    an engine or a connection."""
+    manager = getattr(engine, "manager", None) if engine is not None else None
+    clients = (manager.clients or {}) if manager else {}
+    wanted = None if customers is None else set(customers)
+    types: list = []
+    for customer in clients:
+        if wanted is not None and customer not in wanted:
+            continue
+        for project in engine.projects(customer) or [None]:
+            types += [t for level in engine.levels(customer, project) for t in level]
+    return list(dict.fromkeys(types))
+
+
+@dataclass(frozen=True)
+class DefaultsLevel:
+    """One of the Form defaults card's work-item types: ALL_TYPES ("All
+    types") or a type, with what its State and Initial board column offer:
+    the add form's choices for it (work_item_add.options), so a default
+    chosen among them is one the add applies."""
+
+    level: str
+    states: tuple = ()
+    """The type's states, as the add form offers them (All types: every
+    type's, each once); empty while no customer of the tracker that has the
+    type is connected."""
+    columns: tuple = ()
+    """Its initial board columns, as the add form offers them: none on the
+    task level or where the status is the column (Jira); All types: every
+    type's, each once."""
+
+
+@dataclass(frozen=True)
+class DefaultsTracker:
+    """One of the user's trackers on the Form defaults card."""
+
+    name: str
+    kind: str | None
+    """Its integration type (devops, jira, demo)."""
+    board_column: bool
+    """An Initial board column default applies: False on Jira, whose status
+    is its board column."""
+    branches: bool
+    """It makes git branches: a Branch name template applies."""
+    levels: tuple
+    """DefaultsLevel: All types first, then its types root → leaf."""
+
+
+def tracker_shows(kind: str | None) -> tuple[bool, bool]:
+    """(board_column, branches) for a tracker of integration type `kind`:
+    whether an Initial board column default applies (not on Jira, whose
+    status is its column) and a Branch name template (its type makes git
+    branches), as NiceGUI's Form defaults card shows and saves them."""
+    from .trackers.registry import get_provider_class
+
+    provider = get_provider_class(kind or "devops")
+    return kind != "jira", bool(provider and provider.capabilities().branches)
+
+
+def _type_places(engine, customers: list) -> dict:
+    """{type: (customer, project)}: each type of the connected `customers`'
+    tracker projects, root → leaf as engine_types lists them, with the first
+    customer and project that has it."""
+    manager = getattr(engine, "manager", None) if engine is not None else None
+    clients = (manager.clients or {}) if manager else {}
+    places: dict = {}
+    for customer in clients:
+        if customer not in customers:
+            continue
+        for project in engine.projects(customer) or [None]:
+            for level in engine.levels(customer, project):
+                for wtype in level:
+                    places.setdefault(wtype, (customer, project))
+    return places
+
+
+def _type_choices(engine, loader: ConfigLoader, place: tuple, wtype: str) -> tuple:
+    """(states, columns) the add form offers a `wtype` item at `place`
+    (customer, project); ((), ()) where they can't be had (logged)."""
+    from . import work_item_add
+
+    customer, project = place
+    try:
+        offered = work_item_add.options(engine, loader, customer, project, wtype,
+                                        with_repository=False)
+    except Exception as ex:
+        logger.warning(f"The {wtype} choices of {customer} could not be read: {ex}")
+        return (), ()
+    return tuple(offered.states), tuple(offered.columns)
+
+
+def form_default_trackers(engine, loader: ConfigLoader, trackers: Mapping,
+                          customer_trackers: Mapping) -> list:
+    """The Form defaults card's trackers: `trackers` {name: integration type}
+    in their order, each with All types and its types as NiceGUI's card lists
+    them (those of its connected customers' projects, as engine_types; with
+    none connected, its tracker type's own hierarchy), and for each type the
+    add form's State and Initial board column choices, from the first
+    connected customer and project that has it. `customer_trackers` is
+    {customer: its tracker's name}; `engine` the user's ready tracker engine
+    or None; `loader` the user's ConfigLoader. Blocking (Jira's statuses,
+    Azure's board columns once per board): run it in a worker thread."""
+    from .trackers.registry import get_provider_class
+
+    found = []
+    for name, kind in trackers.items():
+        customers = [c for c, t in customer_trackers.items() if t == name]
+        places = _type_places(engine, customers)
+        types = list(places)
+        if not types:  # none of its customers connected: its tracker type's own
+            provider = get_provider_class(kind or "devops")
+            types = list(dict.fromkeys(provider.type_hierarchy())) if provider else []
+        choices = {t: (_type_choices(engine, loader, places[t], t) if t in places else ((), ()))
+                   for t in types}
+        every = DefaultsLevel(
+            ALL_TYPES,
+            states=tuple(dict.fromkeys(s for states, _ in choices.values() for s in states)),
+            columns=tuple(dict.fromkeys(c for _, columns in choices.values() for c in columns)))
+        board_column, branches = tracker_shows(kind)
+        found.append(DefaultsTracker(
+            name=name, kind=kind or None, board_column=board_column, branches=branches,
+            levels=(every, *(DefaultsLevel(t, *choices[t]) for t in types if t != ALL_TYPES))))
+    return found
+
+
+def template_levels(loader: ConfigLoader, engine=None) -> list:
+    """The levels the Description templates card offers, as NiceGUI's lists
+    them: the connected projects' types (engine_types), every registered
+    tracker type's hierarchy, then any other level the user's templates have;
+    Epic, Feature and User Story when that leaves none."""
+    from .trackers.registry import available_providers, get_provider_class
+
+    levels = engine_types(engine)
+    for key in available_providers():
+        try:
+            hierarchy = get_provider_class(key).type_hierarchy()
+        except Exception:
+            continue
+        levels += [t for t in dict.fromkeys(hierarchy) if t not in levels]
+    levels += [level for level in read_templates(loader) if level not in levels]
+    return levels or ["Epic", "Feature", "User Story"]
 
 
 # ── renames (tracker_defaults.yml, devops_contacts.yml) ─────────────────────

@@ -292,6 +292,47 @@
         "title": "AddEntry",
         "type": "object"
       },
+      "AddPeople": {
+        "additionalProperties": false,
+        "description": "People to add to one of a customer's lists (POST /api/settings/\nwork-items/contacts/people): Add, or Fetch members' Import selected.",
+        "properties": {
+          "customer_id": {
+            "description": "The customer's key",
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "field": {
+            "description": "Which list",
+            "enum": [
+              "contacts",
+              "assignees"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "names": {
+            "description": "Each goes after the ones the list has, unless it has them already",
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "customer_id",
+          "field",
+          "names"
+        ],
+        "title": "AddPeople",
+        "type": "object"
+      },
       "AddProject": {
         "description": "Add a project to a customer (POST /api/projects).",
         "properties": {
@@ -340,6 +381,50 @@
           "name"
         ],
         "title": "AddProject",
+        "type": "object"
+      },
+      "AddTag": {
+        "additionalProperties": false,
+        "description": "A new tag (POST /api/settings/tags), after the others.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null: the default",
+            "title": "Color"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its icon's Material name; null or \"\": none",
+            "title": "Icon"
+          },
+          "name": {
+            "description": "Its name: unique, case aside (else 409), and without \";\", which Azure DevOps separates its tags with (else 422)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AddTag",
         "type": "object"
       },
       "AddTracker": {
@@ -1915,6 +2000,63 @@
         "title": "ConnectionTest",
         "type": "object"
       },
+      "ContactsCustomer": {
+        "description": "A customer on the Contacts and assignees card: one of the user's\nenabled customers linked to a tracker.",
+        "properties": {
+          "customer": {
+            "description": "The customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "The customer's key: what the changes name",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "tracker": {
+            "description": "Its tracker's name: \"Name or e-mail, as <tracker> knows them\", \"Members of <tracker>\"",
+            "title": "Tracker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "tracker"
+        ],
+        "title": "ContactsCustomer",
+        "type": "object"
+      },
+      "ContactsSettings": {
+        "description": "The Contacts and assignees card (GET /api/settings/work-items/\ncontacts).",
+        "properties": {
+          "customers": {
+            "description": "The user's enabled customers linked to a tracker, in the Time Tracker's order",
+            "items": {
+              "$ref": "#/components/schemas/ContactsCustomer"
+            },
+            "title": "Customers",
+            "type": "array"
+          },
+          "people": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomerPeople"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With customer_id: that customer's lists and default assignee; null without one"
+          }
+        },
+        "required": [
+          "customers",
+          "people"
+        ],
+        "title": "ContactsSettings",
+        "type": "object"
+      },
       "CreateBranch": {
         "additionalProperties": false,
         "description": "A branch to make for a work item (POST /api/work-items/{customer_id}/\n{item_id}/branches), from the tip of its source branch, linked to it.",
@@ -2072,6 +2214,64 @@
           "rates"
         ],
         "title": "CustomerDetails",
+        "type": "object"
+      },
+      "CustomerPeople": {
+        "description": "One customer's people, as the add form offers them.",
+        "properties": {
+          "assignees": {
+            "description": "Assignees, in their order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Assignees",
+            "type": "array"
+          },
+          "contacts": {
+            "description": "Contacts, in their order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Contacts",
+            "type": "array"
+          },
+          "customer": {
+            "description": "The customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "The customer's key: what the changes name",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "default_assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The default assignee, one of assignees; null for none",
+            "title": "Default Assignee"
+          },
+          "tracker": {
+            "description": "Its tracker's name: \"Name or e-mail, as <tracker> knows them\", \"Members of <tracker>\"",
+            "title": "Tracker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "tracker",
+          "contacts",
+          "assignees",
+          "default_assignee"
+        ],
+        "title": "CustomerPeople",
         "type": "object"
       },
       "CustomerProjects": {
@@ -2281,6 +2481,51 @@
         "title": "DeletedTracker",
         "type": "object"
       },
+      "DescriptionTemplate": {
+        "description": "One level's description template: the text a new work item's\ndescription starts with.",
+        "properties": {
+          "level": {
+            "description": "The level (a work-item type)",
+            "title": "Level",
+            "type": "string"
+          },
+          "shipped": {
+            "description": "The text is the one WorkTimer ships for the level (\"\" where none ships): \"Reset to the shipped one\" would change nothing",
+            "title": "Shipped",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "The user's own template for it, else the shipped one, its placeholders unfilled; \"\" without one (a new item's description starts empty)",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "text",
+          "shipped"
+        ],
+        "title": "DescriptionTemplate",
+        "type": "object"
+      },
+      "DescriptionTemplates": {
+        "description": "The Description templates card (GET /api/settings/work-items/\ntemplates).",
+        "properties": {
+          "levels": {
+            "description": "Level's choices: the connected projects' types, every tracker type's levels, then any other level with a template of the user's",
+            "items": {
+              "$ref": "#/components/schemas/DescriptionTemplate"
+            },
+            "title": "Levels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "levels"
+        ],
+        "title": "DescriptionTemplates",
+        "type": "object"
+      },
       "Disable": {
         "description": "Disable a project or a customer: it leaves the Time Tracker, and Add\nproject or Add customer can enable it again. Refused while a timer runs\non the project, or on any of the customer's projects.",
         "properties": {
@@ -2474,6 +2719,58 @@
         "title": "EditEntry",
         "type": "object"
       },
+      "EditTag": {
+        "additionalProperties": false,
+        "description": "A tag changed in its place (PUT /api/settings/tags): its name (a\nrename), icon and colour. One gone meanwhile is added anew.",
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its colour, #rrggbb; null: the tag's own",
+            "title": "Color"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its icon's Material name; null or \"\": the tag's own",
+            "title": "Icon"
+          },
+          "name": {
+            "description": "Its name: unique, case aside (else 409), and without \";\" (else 422)",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "original": {
+            "description": "The tag's name as it was when the drawer opened",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Original",
+            "type": "string"
+          }
+        },
+        "required": [
+          "original",
+          "name"
+        ],
+        "title": "EditTag",
+        "type": "object"
+      },
       "EnableCustomer": {
         "description": "Enable a disabled customer again (POST /api/customers/{id}/enable),\nwith its projects, settings and rates as they were.",
         "properties": {
@@ -2656,6 +2953,230 @@
           "customers"
         ],
         "title": "ExportTree",
+        "type": "object"
+      },
+      "FormDefaults": {
+        "description": "One tracker + type's form defaults, as stored: what a new work item of\nthat type on that tracker starts with (All types under the type's own,\nfield by field); null where none is stored.",
+        "properties": {
+          "branch_template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Branch name template ({{type}}, {{id}} and {{title}} fill in); null without one, and on a tracker without branches",
+            "title": "Branch Template"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Initial board column; null without a default, and on a tracker without one (board_column false)",
+            "title": "Column"
+          },
+          "contact_person": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Contact person; null without a default",
+            "title": "Contact Person"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Priority, 1–4; null without a default (or for a stored one outside 1–4)",
+            "title": "Priority"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source; null without a default",
+            "title": "Source"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "State (free entry); null without a default",
+            "title": "State"
+          }
+        },
+        "required": [
+          "state",
+          "priority",
+          "column",
+          "source",
+          "contact_person",
+          "branch_template"
+        ],
+        "title": "FormDefaults",
+        "type": "object"
+      },
+      "FormDefaultsSettings": {
+        "description": "The Form defaults card (GET /api/settings/work-items/form-defaults).",
+        "properties": {
+          "sources": {
+            "description": "Source's choices (free entry allowed), as the add form offers them",
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "state": {
+            "description": "As GET /api/tracker/sync says it: the types' states and columns come from the connected customers once ready",
+            "enum": [
+              "none",
+              "connecting",
+              "not_connected",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "trackers": {
+            "description": "The user's trackers, by name; empty: \"No trackers configured yet.\"",
+            "items": {
+              "$ref": "#/components/schemas/FormDefaultsTracker"
+            },
+            "title": "Trackers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "trackers",
+          "sources"
+        ],
+        "title": "FormDefaultsSettings",
+        "type": "object"
+      },
+      "FormDefaultsTracker": {
+        "description": "One of the user's trackers on the Form defaults card.",
+        "properties": {
+          "board_column": {
+            "description": "Initial board column shows: false on Jira, whose status is its column",
+            "title": "Board Column",
+            "type": "boolean"
+          },
+          "branches": {
+            "description": "It makes git branches: Branch name template shows",
+            "title": "Branches",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "devops",
+                  "jira",
+                  "demo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its type",
+            "title": "Kind"
+          },
+          "tracker": {
+            "description": "The tracker's name (its row under Settings › Trackers): what a save names",
+            "title": "Tracker",
+            "type": "string"
+          },
+          "types": {
+            "description": "Work item type's choices: All types first, then the tracker's types root → leaf (its connected customers' projects'; without one connected, its tracker type's own levels)",
+            "items": {
+              "$ref": "#/components/schemas/FormDefaultsType"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tracker",
+          "kind",
+          "board_column",
+          "branches",
+          "types"
+        ],
+        "title": "FormDefaultsTracker",
+        "type": "object"
+      },
+      "FormDefaultsType": {
+        "description": "One of Work item type's choices on the Form defaults card.",
+        "properties": {
+          "columns": {
+            "description": "Initial board column's choices: the add form's for the type (none on the task level, or where the status is the column; All types: every type's, each once); empty while no customer that has it is connected",
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/FormDefaults",
+            "description": "Its defaults as stored"
+          },
+          "label": {
+            "description": "\"All types\", else the type's name",
+            "title": "Label",
+            "type": "string"
+          },
+          "states": {
+            "description": "State's choices (free entry allowed): the add form's for the type, from the first connected customer and project that has it (All types: every type's, each once); empty while none is connected",
+            "items": {
+              "type": "string"
+            },
+            "title": "States",
+            "type": "array"
+          },
+          "type": {
+            "description": "\"*\" for All types, else the type's name: what a save names",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "label",
+          "states",
+          "columns",
+          "defaults"
+        ],
+        "title": "FormDefaultsType",
         "type": "object"
       },
       "GeneralSettings": {
@@ -4299,6 +4820,26 @@
         "title": "PasteRefused",
         "type": "object"
       },
+      "PeopleAdded": {
+        "description": "What an add did (POST …/contacts/people).",
+        "properties": {
+          "added": {
+            "description": "How many were added: \"Imported N member(s)\"; 0 when the list had them all",
+            "title": "Added",
+            "type": "integer"
+          },
+          "people": {
+            "$ref": "#/components/schemas/CustomerPeople",
+            "description": "The customer's people after it"
+          }
+        },
+        "required": [
+          "added",
+          "people"
+        ],
+        "title": "PeopleAdded",
+        "type": "object"
+      },
       "Project": {
         "description": "One of a customer's projects, enabled or not.",
         "properties": {
@@ -5182,6 +5723,24 @@
         "title": "ReportWorkItem",
         "type": "object"
       },
+      "ResetDescriptionTemplate": {
+        "additionalProperties": false,
+        "description": "A level back to its shipped template (POST /api/settings/work-items/\ntemplates/reset): the user's own for it goes.",
+        "properties": {
+          "level": {
+            "description": "The level",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "ResetDescriptionTemplate",
+        "type": "object"
+      },
       "RestorePreview": {
         "description": "What restoring a backup would do (GET /api/data/backups/{name}/restore):\nthe account now beside the backup. Nothing is written.",
         "properties": {
@@ -5418,6 +5977,168 @@
           "valid_from"
         ],
         "title": "SaveBonus",
+        "type": "object"
+      },
+      "SaveDefaultAssignee": {
+        "additionalProperties": false,
+        "description": "A customer's default assignee (PUT /api/settings/work-items/contacts/\ndefault-assignee).",
+        "properties": {
+          "customer_id": {
+            "description": "The customer's key",
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of its assignees; null or \"\": none",
+            "title": "Name"
+          }
+        },
+        "required": [
+          "customer_id",
+          "name"
+        ],
+        "title": "SaveDefaultAssignee",
+        "type": "object"
+      },
+      "SaveDescriptionTemplate": {
+        "additionalProperties": false,
+        "description": "One level's template (PUT /api/settings/work-items/templates), every\nother level as it is stored.",
+        "properties": {
+          "level": {
+            "description": "The level",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Level",
+            "type": "string"
+          },
+          "text": {
+            "description": "The template as markdown; \"\": none",
+            "maxLength": 1000000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "text"
+        ],
+        "title": "SaveDescriptionTemplate",
+        "type": "object"
+      },
+      "SaveFormDefaults": {
+        "additionalProperties": false,
+        "description": "One tracker + type's form defaults (PUT /api/settings/work-items/\nform-defaults): they replace that entry alone, every other one as it is\nstored. A value left out, null or \"\" keeps no default; with none left the\nentry goes.",
+        "properties": {
+          "branch_template": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Branch name template; not kept on a tracker without branches",
+            "title": "Branch Template"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Initial board column; not kept on a tracker without one (Jira)",
+            "title": "Column"
+          },
+          "contact_person": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Contact person",
+            "title": "Contact Person"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Priority, 1 the highest",
+            "title": "Priority"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source",
+            "title": "Source"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "State",
+            "title": "State"
+          },
+          "tracker": {
+            "description": "One of the user's trackers, by name",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Tracker",
+            "type": "string"
+          },
+          "type": {
+            "description": "\"*\" for All types, else a work-item type",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tracker",
+          "type"
+        ],
+        "title": "SaveFormDefaults",
         "type": "object"
       },
       "SaveOrder": {
@@ -5987,6 +6708,40 @@
         "title": "SyncStatus",
         "type": "object"
       },
+      "Tag": {
+        "description": "One of the user's tags (Settings › Tags): offered on a new work item,\nas an Azure DevOps tag or a Jira label.",
+        "properties": {
+          "color": {
+            "description": "Its colour, as stored (#rrggbb), the default without one",
+            "title": "Color",
+            "type": "string"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its icon's Material name (bug_report, star, …); null for none (the plain tag icon)",
+            "title": "Icon"
+          },
+          "name": {
+            "description": "The tag, as the tracker gets it",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "icon",
+          "color"
+        ],
+        "title": "Tag",
+        "type": "object"
+      },
       "TimeCustomer": {
         "description": "A customer's card: its enabled projects in the user's order (none for a\ncustomer without projects).",
         "properties": {
@@ -6324,6 +7079,63 @@
           "recommended"
         ],
         "title": "TrackerItem",
+        "type": "object"
+      },
+      "TrackerMember": {
+        "description": "One of the people the customer's tracker knows (Fetch members).",
+        "properties": {
+          "added": {
+            "description": "One of the customer's assignees already: ticked and locked",
+            "title": "Added",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Their display name, as an assignee is stored",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "added"
+        ],
+        "title": "TrackerMember",
+        "type": "object"
+      },
+      "TrackerMembers": {
+        "description": "Fetch members (GET /api/settings/work-items/contacts/members): the\npeople of the customer's tracker, every project of the customer's on\nAzure DevOps.",
+        "properties": {
+          "customer": {
+            "description": "The customer's name",
+            "title": "Customer",
+            "type": "string"
+          },
+          "customer_id": {
+            "description": "The customer's key",
+            "title": "Customer Id",
+            "type": "integer"
+          },
+          "members": {
+            "description": "By name, case aside; empty: \"No members found\"",
+            "items": {
+              "$ref": "#/components/schemas/TrackerMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "tracker": {
+            "description": "Its tracker's name: \"Members of <tracker>\"",
+            "title": "Tracker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer",
+          "tracker",
+          "members"
+        ],
+        "title": "TrackerMembers",
         "type": "object"
       },
       "TrackerOptions": {
@@ -10461,6 +11273,271 @@
         ]
       }
     },
+    "/api/settings/tags": {
+      "delete": {
+        "description": "Drop the tag of that name, and answer the tags (one gone already\nchanges nothing).",
+        "operationId": "delete_tag",
+        "parameters": [
+          {
+            "description": "The tag's name",
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The tag's name",
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "title": "Response Delete Tag",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was deleted: the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Tag",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "get": {
+        "description": "The user's tags, in their order.",
+        "operationId": "tags",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "title": "Response Tags",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Tags",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "post": {
+        "description": "Add the tag after the others, and answer the tags.",
+        "operationId": "add_tag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "title": "Response Add Tag",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was saved: another tag has the name, case aside (\"A tag named 'x' already exists.\"), or the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "description": "A name holding \";\" (\"A tag can't contain ;\"), or FastAPI's list for a request that fails validation"
+          }
+        },
+        "summary": "Add Tag",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "put": {
+        "description": "Change the tag named `original` in its place (its name, icon and\ncolour; an icon or colour left out keeps the tag's own), and answer the\ntags. One gone meanwhile is added anew.",
+        "operationId": "edit_tag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditTag"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "title": "Response Edit Tag",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was saved: another tag has the name, case aside (\"A tag named 'x' already exists.\"), or the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "description": "A name holding \";\" (\"A tag can't contain ;\"), or FastAPI's list for a request that fails validation"
+          }
+        },
+        "summary": "Edit Tag",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/tags/reset": {
+      "post": {
+        "description": "Replace the user's tags with the shipped ones, and answer them.",
+        "operationId": "reset_tags",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  },
+                  "title": "Response Reset Tags",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The shipped tags are missing (\"The shipped tags could not be found\")"
+          }
+        },
+        "summary": "Reset Tags",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
     "/api/settings/time": {
       "put": {
         "description": "Save the three time settings into the user's time_settings.yml, its\nother keys kept, and answer the general settings. Reports, /api/me and\nNiceGUI's tabs read them on their next look.",
@@ -10558,6 +11635,656 @@
         "summary": "Save Timezone",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/contacts": {
+      "get": {
+        "description": "The Contacts and assignees card: the customers linked to a tracker\nand, with a customer_id, that customer's lists and default assignee.",
+        "operationId": "contacts",
+        "parameters": [
+          {
+            "description": "The customer whose lists to answer too; none: the customers only",
+            "in": "query",
+            "name": "customer_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The customer whose lists to answer too; none: the customers only",
+              "title": "Customer Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactsSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such enabled customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "With customer_id: the customer has no tracker (\"<customer> has no tracker\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Contacts",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/contacts/default-assignee": {
+      "put": {
+        "description": "Make the name, one of the customer's assignees, its default assignee\n(null or \"\": none), and answer the lists.",
+        "operationId": "save_default_assignee",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDefaultAssignee"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPeople"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such enabled customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was saved: the customer has no tracker (\"<customer> has no tracker\"), or the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "description": "A name that is not one of the customer's assignees (\"<name> is not one of <customer>'s assignees\"), or FastAPI's list for a request that fails validation"
+          }
+        },
+        "summary": "Save Default Assignee",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/contacts/members": {
+      "get": {
+        "description": "Fetch members: the people the customer's own tracker knows, each\nmarked when it is one of the customer's assignees already.",
+        "operationId": "tracker_members",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "query",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackerMembers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such enabled customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The trackers are connecting (\"Connecting to <tracker>…\"), the customer's tracker is not connected (\"Not connected to <tracker>\"), the customer has no tracker (\"<customer> has no tracker\"), or the tracker could not list them, in its words"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Tracker Members",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/contacts/people": {
+      "delete": {
+        "description": "Take the person out of the customer's list, and answer the lists:\nremoving the default assignee from the Assignees leaves no default. One\nthe list lacks changes nothing.",
+        "operationId": "remove_person",
+        "parameters": [
+          {
+            "description": "The customer's key",
+            "in": "query",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "description": "The customer's key",
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Customer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Which list",
+            "in": "query",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "description": "Which list",
+              "enum": [
+                "contacts",
+                "assignees"
+              ],
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The person, as the list has them",
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The person, as the list has them",
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPeople"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such enabled customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was removed: the customer has no tracker (\"<customer> has no tracker\"), or the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Person",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "post": {
+        "description": "Add each of the names the customer's list lacks, after the ones it\nhas, and answer how many were added and the lists.",
+        "operationId": "add_people",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPeople"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleAdded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such enabled customer of the user's (\"No such customer\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was added: the customer has no tracker (\"<customer> has no tracker\"), or the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add People",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/form-defaults": {
+      "get": {
+        "description": "The Form defaults card: the user's trackers with their types, what\neach type's fields offer and its defaults as stored, and Source's\nchoices. Never waits for a connection: until ready, the types are each\ntracker type's own and offer no states or columns.",
+        "operationId": "form_defaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormDefaultsSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Form Defaults",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "put": {
+        "description": "Make the values the defaults of that tracker + type alone, and answer\nthem as saved: empty values are left out, and with none left the entry\ngoes. A column is not kept on Jira, nor a branch template on a tracker\nwithout branches.",
+        "operationId": "save_form_defaults",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveFormDefaults"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormDefaults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "No such tracker of the user's (\"No such tracker\")"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was saved: the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "description": "A request that fails validation (an empty tracker or type, a priority outside 1–4, a key it doesn't take): FastAPI's list"
+          }
+        },
+        "summary": "Save Form Defaults",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/templates": {
+      "get": {
+        "description": "The Description templates card: every level it offers, with its\ntemplate and whether that is the shipped one.",
+        "operationId": "description_templates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DescriptionTemplates"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          }
+        },
+        "summary": "Description Templates",
+        "tags": [
+          "work item settings"
+        ]
+      },
+      "put": {
+        "description": "Make the text the user's template for the level, every other level\nas it is stored, and answer the level.",
+        "operationId": "save_description_template",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDescriptionTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DescriptionTemplate"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was saved: the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Description Template",
+        "tags": [
+          "work item settings"
+        ]
+      }
+    },
+    "/api/settings/work-items/templates/reset": {
+      "post": {
+        "description": "Drop the user's own template for the level, so the shipped one\napplies, and answer the level.",
+        "operationId": "reset_description_template",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetDescriptionTemplate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DescriptionTemplate"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not signed in"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Nothing was reset: the user's file is not settings WorkTimer can read (\"Your <file> could not be read, so nothing was saved: …\")"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reset Description Template",
+        "tags": [
+          "work item settings"
         ]
       }
     },
