@@ -22,8 +22,6 @@ import {
   LAST_SYNC,
   NO_TRACKER_CUSTOMERS,
   NONE_SINCE,
-  OLD_TRACKER_SETTINGS,
-  OPEN_OLD_SETTINGS,
   SYNC_INTRO,
   SYNC_NOW,
   SYNC_POLL_MS,
@@ -32,8 +30,6 @@ import {
   SYNCING_ALL,
   TrackersSection,
   TRY_AGAIN,
-  WORK_ITEMS_TEXT,
-  WORK_ITEMS_TITLE,
 } from "./TrackersSection";
 
 type Tracker = components["schemas"]["Tracker"];
@@ -829,47 +825,14 @@ describe("Sync", () => {
 });
 
 describe("Work item settings", () => {
-  it("says they stay in the old Settings until the Board moves", () => {
+  // They have a section of their own, Settings › Work items (spec next-ui-build-8 D17).
+  it("have no card here: the section's cards are Tracker connections and Sync", () => {
     mockServer();
     const section = renderSection();
 
-    const card = section.card(WORK_ITEMS_TITLE);
-    expect(within(card).getByRole("heading", { level: 3 })).toHaveTextContent(WORK_ITEMS_TITLE);
-    expect(card).toHaveTextContent(WORK_ITEMS_TEXT);
-    expect(WORK_ITEMS_TEXT).toBe(
-      "Form defaults, description templates, contacts, assignees and tags move here with " +
-        "the Board. Until then they're in the old Settings.",
-    );
-  });
-
-  it("loads the old Settings on its Trackers tab, in this tab", () => {
-    mockServer();
-    const section = renderSection();
-
-    const link = within(section.card(WORK_ITEMS_TITLE)).getByRole("link", {
-      name: OPEN_OLD_SETTINGS,
-    });
-    expect(OLD_TRACKER_SETTINGS).toBe("/settings?tab=devops");
-    expect(link).toHaveAttribute("href", "/settings?tab=devops");
-    expect(link).not.toHaveAttribute("target");
-    // The mockup's arrow out of a box, after its text.
-    const icon = link.querySelector("[data-icon='external']");
-    expect(icon).not.toBeNull();
-    expect(link.lastChild?.contains(icon)).toBe(true);
-    expect(link).toHaveTextContent(/^Open the old Settings$/);
-
-    // A plain link: nothing stops the browser's page load.
-    let loads = false;
-    const listener = (event: MouseEvent) => {
-      loads = !event.defaultPrevented;
-      event.preventDefault(); // jsdom has no page load
-    };
-    window.addEventListener("click", listener);
-    try {
-      fireEvent.click(link);
-    } finally {
-      window.removeEventListener("click", listener);
-    }
-    expect(loads).toBe(true);
+    expect(screen.getAllByRole("region")).toEqual([section.connections(), section.sync()]);
+    expect(screen.queryByRole("region", { name: "Work item settings" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the old Settings" })).toBeNull();
+    expect(document.querySelector("a[href='/settings?tab=devops']")).toBeNull();
   });
 });
