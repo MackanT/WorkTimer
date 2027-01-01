@@ -10,11 +10,14 @@
  *   that never preview), the arrows moving between the two. It may be empty:
  *   "No description." then.
  * - **Images** (`images`; none for a tracker without attachments: no button,
- *   and a paste is the browser's): "Insert image" beside the tabs opens the
- *   browser's file picker (PNG, JPEG, GIF, WebP or BMP, several at once), and
- *   an image pasted into the Write box is taken too, unless the paste carries
- *   text (a spreadsheet's or a document's cells come with a picture of them:
- *   the text is pasted). Each goes to POST /api/work-item-images
+ *   a paste is the browser's and says nothing): "Insert image" beside the tabs
+ *   opens the browser's file picker (PNG, JPEG, GIF, WebP or BMP, several at
+ *   once), and an image pasted into the Write box is taken too, unless the
+ *   paste carries text (a spreadsheet's or a document's cells come with a
+ *   picture of them: D21 Q19). Then the text is pasted, and a notice under the
+ *   box says the picture was left out and Insert image adds one; it goes with
+ *   the next paste, Insert image or a refusal, which show their own message
+ *   or none. Each image goes to POST /api/work-item-images
  *   (uploadImage.ts, D9: the customer, the item or a new item's project, and
  *   `stage` for a Jira add), one at a time in the order asked, "Uploading the
  *   image…" with a spinner meanwhile, and its URL goes into the text as
@@ -26,7 +29,7 @@
  *   is left out of what it sends. A refusal shows the API's message under
  *   the box (413 over 10 MB, also said without sending; 415 not an image; 409
  *   the tracker's or the connection's); before a customer is chosen, Insert
- *   image and a paste say "Pick a customer first" and send nothing.
+ *   image and a pasted image say "Pick a customer first" and send nothing.
  */
 import {
   Button,
@@ -65,6 +68,8 @@ export const INSERT_IMAGE = "Insert image";
 export const CHOOSE_IMAGE = "The image to insert";
 export const UPLOADING_IMAGE = "Uploading the image…";
 export const PICK_A_CUSTOMER = "Pick a customer first";
+export const PICTURE_LEFT_OUT =
+  "Pasted the text. The picture that came with it was left out: Insert image adds one.";
 
 /** What the file picker offers: the types the upload takes (http_safety.IMAGE_TYPES). */
 const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp,image/bmp";
@@ -91,11 +96,14 @@ const DESCRIPTION_TABS: readonly { tab: DescriptionTab; label: string }[] = [
   { tab: "preview", label: "Preview" },
 ];
 
-/** What the field says about its images: "Pick a customer first", or a refusal. */
+/** What the field says about its images: "Pick a customer first", a refusal, or the notice. */
 interface Message {
-  intent: "warning" | "error";
+  intent: "info" | "warning" | "error";
   text: string;
 }
+
+/** The notice after a paste of text and a picture: the text pasted, the picture left out. */
+const LEFT_OUT: Message = { intent: "info", text: PICTURE_LEFT_OUT };
 
 /**
  * `text` with `![image](<url>)` in place of [start, end), on a line of its
@@ -110,10 +118,13 @@ function withImage(text: string, start: number, end: number, url: string) {
   return { next: before + inserted + after, at: before.length + inserted.length };
 }
 
-/** The images a paste carries; none when it carries text too, which is then pasted. */
-function pastedImages(data: DataTransfer | null): File[] {
-  if (!data || data.getData("text/plain") !== "") return [];
-  return Array.from(data.files ?? []).filter((file) => file.type.startsWith("image/"));
+/** What a paste carries: its images, and whether it carries text too (the text is then pasted). */
+function pasted(data: DataTransfer | null): { files: File[]; text: boolean } {
+  if (!data) return { files: [], text: false };
+  return {
+    files: Array.from(data.files ?? []).filter((file) => file.type.startsWith("image/")),
+    text: data.getData("text/plain") !== "",
+  };
 }
 
 const useStyles = makeStyles({
@@ -201,7 +212,7 @@ export interface DescriptionFieldProps {
   /** Read-only (not connected, or the form is saving): Preview still shows. */
   disabled: boolean;
   onChange: (value: string) => void;
-  /** Where images go; null for a tracker without attachments: no Insert image, no paste. */
+  /** Where images go; null for a tracker without attachments: no Insert image, paste or notice. */
   images: ImageTarget | null;
   /** Told true when an upload starts and false when the last one has ended. */
   onUploadingChange?: (uploading: boolean) => void;
@@ -314,11 +325,15 @@ export function DescriptionField({
     });
   };
 
+  /** The paste's notice goes; a refusal or "Pick a customer first" stays. */
+  const dropNotice = () => setMessage((shown) => (shown === LEFT_OUT ? null : shown));
+
   const choose = () => {
     if (images?.customerId === null) {
       setMessage({ intent: "warning", text: PICK_A_CUSTOMER });
       return;
     }
+    dropNotice();
     picker.current?.click();
   };
 
@@ -331,8 +346,18 @@ export function DescriptionField({
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!images) return;
-    const files = pastedImages(event.clipboardData);
-    if (files.length === 0) return;
+    const { files, text } = pasted(event.clipboardData);
+    if (files.length === 0) {
+      // Text alone: the browser pastes it.
+      dropNotice();
+      return;
+    }
+    if (text) {
+      // A spreadsheet's or a document's cells with a picture of them: the
+      // browser pastes the text, and the picture is said to be left out.
+      setMessage(LEFT_OUT);
+      return;
+    }
     event.preventDefault();
     take(files);
   };

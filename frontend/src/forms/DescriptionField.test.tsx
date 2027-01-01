@@ -10,6 +10,7 @@ import {
   DescriptionField,
   INSERT_IMAGE,
   PICK_A_CUSTOMER,
+  PICTURE_LEFT_OUT,
   UPLOADING_IMAGE,
   type ImageTarget,
 } from "./DescriptionField";
@@ -116,14 +117,34 @@ function renderField({ value = "", images = ON_ITEM, disabled = false }: FieldOp
   };
 }
 
+/** What a paste holds. */
+interface Clipboard {
+  files?: File[];
+  text?: string;
+}
+
+/** A paste's clipboardData holding `data` ("text" is user-event's name for the text). */
+function clipboardData(data: Clipboard) {
+  return {
+    files: data.files ?? [],
+    getData: (format: string) =>
+      format === "text/plain" || format === "text" ? (data.text ?? "") : "",
+  };
+}
+
+/** `data` as user-event's paste takes it, which pastes its text as a browser does. */
+function transfer(data: Clipboard): DataTransfer {
+  return clipboardData(data) as unknown as DataTransfer;
+}
+
 /** Pastes into the box what `data` holds; true when the browser pastes it itself. */
-function paste(box: HTMLElement, data: { files?: File[]; text?: string }): boolean {
-  return fireEvent.paste(box, {
-    clipboardData: {
-      files: data.files ?? [],
-      getData: (format: string) => (format === "text/plain" ? (data.text ?? "") : ""),
-    },
-  });
+function paste(box: HTMLElement, data: Clipboard): boolean {
+  return fireEvent.paste(box, { clipboardData: clipboardData(data) });
+}
+
+/** The notice that a paste's picture was left out, if it shows. */
+function leftOutNotice(): HTMLElement | null {
+  return screen.queryByText(PICTURE_LEFT_OUT);
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -306,6 +327,10 @@ describe("Insert image", () => {
     expect(field.queryInsert()).toBeNull();
     expect(screen.queryByLabelText(CHOOSE_IMAGE)).toBeNull();
     expect(paste(field.textarea(), { files: [png()] })).toBe(true);
+    // Text with a picture says nothing either: the field takes no images.
+    expect(paste(field.textarea(), { files: [png()], text: "Sum\t42" })).toBe(true);
+    expect(leftOutNotice()).toBeNull();
+    expect(document.querySelector(".fui-MessageBar")).toBeNull();
     expect(uploads).toEqual([]);
   });
 });
@@ -325,17 +350,22 @@ describe("pasting an image", () => {
       item_id: "113",
       name: "image.png",
     });
+    expect(leftOutNotice()).toBeNull();
   });
 
-  it("leaves a paste with text to the browser: a spreadsheet's cells come with a picture", () => {
+  it("leaves text alone, and a file that is not an image, to the browser, silent", async () => {
     mockUploads();
+    const user = userEvent.setup();
     const field = renderField({ value: "" });
 
-    expect(paste(field.textarea(), { files: [png()], text: "Sum\t42" })).toBe(true);
-    expect(paste(field.textarea(), { text: "plain text" })).toBe(true);
-    // A file that is not an image is not taken either.
+    await user.click(field.textarea());
+    await user.paste(transfer({ text: "plain text" }));
+
+    expect(field.textarea().value).toBe("plain text");
     const notes = new File(["notes"], "notes.txt", { type: "text/plain" });
     expect(paste(field.textarea(), { files: [notes] })).toBe(true);
+    expect(leftOutNotice()).toBeNull();
+    expect(document.querySelector(".fui-MessageBar")).toBeNull();
     expect(uploads).toEqual([]);
   });
 
@@ -357,6 +387,64 @@ describe("pasting an image", () => {
     await waitFor(() =>
       expect(field.textarea().value).toBe(`Steps: see below\n![image](${trackerUrl(1)})`),
     );
+  });
+});
+
+describe("a paste of text and a picture (a spreadsheet's or a document's cells)", () => {
+  it("pastes the text and says the picture was left out, sending nothing", async () => {
+    mockUploads();
+    const user = userEvent.setup();
+    const field = renderField({ value: "" });
+
+    await user.click(field.textarea());
+    await user.paste(transfer({ files: [png("one.png"), png("two.png")], text: "Sum\t42" }));
+
+    expect(field.textarea().value).toBe("Sum\t42");
+    // Under the box, in the field's message spot.
+    expect(leftOutNotice()?.closest(".fui-MessageBar")).not.toBeNull();
+    expect(leftOutNotice()).toHaveTextContent(
+      "Pasted the text. The picture that came with it was left out: Insert image adds one.",
+    );
+    expect(uploads).toEqual([]);
+    expect(field.told).toEqual([]);
+  });
+
+  it("goes with the next paste: text alone says nothing, an image alone uploads", async () => {
+    mockUploads();
+    const field = renderField({ value: "" });
+
+    expect(paste(field.textarea(), { files: [png()], text: "Sum\t42" })).toBe(true);
+    expect(leftOutNotice()).toBeInTheDocument();
+    expect(paste(field.textarea(), { text: "plain text" })).toBe(true);
+    expect(leftOutNotice()).toBeNull();
+
+    expect(paste(field.textarea(), { files: [png()], text: "Sum\t42" })).toBe(true);
+    expect(leftOutNotice()).toBeInTheDocument();
+    expect(paste(field.textarea(), { files: [png()] })).toBe(false);
+    expect(leftOutNotice()).toBeNull();
+    await waitFor(() => expect(field.textarea().value).toBe(`![image](${trackerUrl(1)})`));
+    expect(uploads).toHaveLength(1);
+    expect(leftOutNotice()).toBeNull();
+  });
+
+  it("goes with Insert image, and gives way to a refusal", async () => {
+    const refusal = "Only images (PNG, JPEG, GIF, WebP, BMP) can be attached here";
+    mockUploads(() => json({ detail: refusal }, 415));
+    const user = userEvent.setup();
+    const field = renderField();
+    const click = vi.spyOn(field.picker(), "click");
+
+    paste(field.textarea(), { files: [png()], text: "Sum\t42" });
+    expect(leftOutNotice()).toBeInTheDocument();
+    await user.click(field.insert());
+    expect(click).toHaveBeenCalledOnce();
+    expect(leftOutNotice()).toBeNull();
+
+    paste(field.textarea(), { files: [png()], text: "Sum\t42" });
+    expect(leftOutNotice()).toBeInTheDocument();
+    await user.upload(field.picker(), png());
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+    expect(leftOutNotice()).toBeNull();
   });
 });
 
