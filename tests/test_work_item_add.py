@@ -31,8 +31,10 @@ from src.tracker_manager import TrackerManager
 from src.trackers.demo import DATA_PLATFORM, HELPDESK, WEBSHOP
 from src.trackers.jira import JiraProvider
 from src.ui.work_item_handlers import WorkItemHandlers, chip_tags
-from src.work_item_add import AddedBranch, AddRefused, AddResult, add_customers, create
-from src.work_item_images import API_STAGED, stage_image
+from src.work_item_add import (
+    AddedBranch, AddRefused, AddResult, _user_key, add_customers, create,
+)
+from src.work_item_images import API_STAGED, NICEGUI_STAGED, stage_image
 
 _log = logging.getLogger("test_work_item_add")
 
@@ -45,6 +47,12 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 24
 OTHER_PNG = b"\x89PNG\r\n\x1a\n" + b"\x02" * 24
 
 HELP_ATTACHMENT = re.compile(r"\((https://demo\.invalid/rest/api/3/attachment/content/[^)]+)\)")
+
+GONE = ("an image could not be added: it was pasted over an hour ago or is no longer there, "
+        "so insert it again")
+"""The warning for a staged line the user no longer holds."""
+NOT_HELD = f"{NICEGUI_STAGED}{'0' * 32}"
+"""A staged URL no image waits under (as after a restart)."""
 
 
 def _row(customer, project):
@@ -293,6 +301,68 @@ async def test_another_users_staged_image_is_neither_taken_nor_sent(engine, stor
 
     assert "staged" not in _item(engine, HELP, added.id)["description"]
     assert list(store) == [theirs.rsplit("/", 1)[1]]
+    assert added.warnings == (GONE,)
+
+
+async def test_an_image_staged_over_an_hour_ago_is_left_out_with_a_warning(
+        engine, monkeypatch, store):
+    """D5's hour holds when the add reads the image: the item is made
+    without it, and the warning says so in plain words (D6)."""
+    now = [1000.0]
+    monkeypatch.setattr(work_item_images, "_now", lambda: now[0])
+    url = stage_image("shot.png", PNG, USER, prefix=API_STAGED)
+    now[0] += work_item_images.KEEP_SECONDS + 1
+    uploads = _spy(engine, HELP, "upload_attachment", monkeypatch)
+
+    added = await create(engine, HELP, {"type": "Story", "title": "Too late", "parent": 101,
+                                        "description": f"Steps\n\n![image]({url})\n\nEnd"})
+
+    assert added.warnings == (GONE,)
+    text = _item(engine, HELP, added.id)["description"]
+    assert "staged" not in text and text.startswith("Steps") and text.endswith("End")
+    assert uploads == [] and store == {}
+
+
+async def test_the_lines_no_longer_held_are_one_warning_and_a_held_one_is_placed(
+        engine, store):
+    held = stage_image("shot.png", PNG, USER, prefix=API_STAGED)
+    theirs = stage_image("theirs.png", OTHER_PNG, USER + 1)
+
+    added = await create(engine, HELP, {
+        "type": "Story", "title": "Some pictures", "parent": 101,
+        "description": (f"![a]({held})\n![b]({NOT_HELD})\n![c]({theirs})\n"
+                        f"![b again]({NOT_HELD})\nEnd")})
+
+    assert added.warnings == (
+        "2 images could not be added: they were pasted over an hour ago or are no longer "
+        "there, so insert them again",)
+    text = _item(engine, HELP, added.id)["description"]
+    [url] = HELP_ATTACHMENT.findall(text)
+    assert _client(engine, HELP).fetch_attachment(url)[0] == PNG
+    assert "staged" not in text and text.endswith("End")
+    assert list(store) == [theirs.rsplit("/", 1)[1]]
+
+
+def test_an_engine_that_names_no_user_raises_rather_than_acting_as_user_1():
+    """The staged store is per user: a fallback key would fail open."""
+    for engine in (SimpleNamespace(query_engine=SimpleNamespace()), SimpleNamespace(),
+                   SimpleNamespace(query_engine=SimpleNamespace(user_key=None))):
+        with pytest.raises(RuntimeError, match="names no user"):
+            _user_key(engine)
+    assert _user_key(SimpleNamespace(query_engine=SimpleNamespace(user_key=USER))) == USER
+
+
+async def test_an_add_on_an_engine_that_names_no_user_takes_no_staged_image(engine, store):
+    url = stage_image("shot.png", PNG, 1, prefix=API_STAGED)  # user 1's
+    engine.query_engine = SimpleNamespace()
+
+    added = await create(engine, HELP, {"type": "Story", "title": "Whose?", "parent": 101,
+                                        "description": f"![image]({url})"})
+
+    assert added.warnings == ("its images could not be placed: The tracker engine names no "
+                              "user, so no staged image is taken",)
+    assert list(store) == [url.rsplit("/", 1)[1]]  # still user 1's, waiting
+    assert "staged" not in _item(engine, HELP, added.id)["description"]
 
 
 async def test_a_webshop_add_places_a_staged_image_too(engine):
@@ -522,11 +592,26 @@ class _Forbidden:
         return {"errorMessages": ["You do not have permission to transition this issue."]}
 
 
+class _Required:
+    """Jira's 400 for a transition whose screen needs fields: several
+    messages, which _http_error_detail joins with "; "."""
+
+    status_code = 400
+    text = "fields required"
+
+    def json(self):
+        return {"errorMessages": ["The move needs a resolution."],
+                "errors": {"fixVersions": "Fix Version is required"}}
+
+
 @pytest.mark.parametrize("error, reason", [
     (requests.HTTPError(response=_Forbidden()),
      "You do not have permission to transition this issue."),
+    # One warning, not a second bare fragment after the "; ".
+    (requests.HTTPError(response=_Required()),
+     "The move needs a resolution. / fixVersions: Fix Version is required"),
     (requests.ConnectionError("Connection reset by peer"), "Connection reset by peer"),
-])
+], ids=["forbidden", "several messages", "exception"])
 async def test_a_state_move_that_raises_after_the_jira_create_is_a_warning(
         engine, jira, monkeypatch, error, reason):
     """The issue exists by then: answered as created with a warning, never as a
@@ -598,6 +683,16 @@ async def test_niceguis_add_creates_through_the_module(engine):
             item["description"]) == ("From NiceGUI", 102, 2, "Bug; Change Request", "")
     assert added.warnings == (
         "its board column could not be set: Demo: a new item can't start in Closed",)
+
+
+async def test_niceguis_add_warns_of_a_staged_image_no_longer_held(engine):
+    """NiceGUI's warning toast shows AddResult.warnings, as the API answers
+    them."""
+    added = await WorkItemHandlers(engine, _log).add_work_item(
+        _widgets(description_editor=f"Steps\n\n![image]({NOT_HELD})"))
+
+    assert added.warnings == (GONE,)
+    assert "staged" not in _item(engine, SHOP, added.id)["description"]
 
 
 async def test_niceguis_refused_add_raises_the_trackers_message(engine):

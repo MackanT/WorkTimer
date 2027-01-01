@@ -516,18 +516,34 @@ def delete_customer(loader: ConfigLoader, customer: str) -> bool:
 
 
 def _reset_to_template(loader: ConfigLoader, filename: str) -> None:
+    """Replace the user's `filename` with its shipped template's text, then
+    reload the loader. A file that holds that text already is left as it is
+    (nothing written, its mtime kept): a change that changes nothing writes
+    nothing. FileNotFoundError without a template."""
     template = _template_of(loader, filename)
     if not template.exists():
         raise FileNotFoundError(f"{template} not found")
     content = template.read_text(encoding="utf-8")
+    path = loader.user_path(filename)
     with _lock:
-        _write(loader.user_path(filename), lambda f: f.write(content))
+        if _text_of(path) != content:
+            _write(path, lambda f: f.write(content))
         _reload(loader, filename)
+
+
+def _text_of(path: Path) -> str | None:
+    """The file's text as a write of it would read back; None when it is
+    missing or cannot be read as text."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def reset_contacts(loader: ConfigLoader) -> None:
     """Replace the contacts file with its shipped template (NiceGUI's Reset
-    contacts). FileNotFoundError without one."""
+    contacts); one that holds it already is not written. FileNotFoundError
+    without one."""
     _reset_to_template(loader, CONTACTS_FILE)
 
 
@@ -640,8 +656,8 @@ def delete_tag(loader: ConfigLoader, name: str) -> bool:
 
 
 def reset_tags(loader: ConfigLoader) -> None:
-    """Replace the tags with the shipped template's. FileNotFoundError
-    without one."""
+    """Replace the tags with the shipped template's; a file that holds them
+    already is not written. FileNotFoundError without one."""
     _reset_to_template(loader, TAGS_FILE)
 
 

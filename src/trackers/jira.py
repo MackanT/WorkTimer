@@ -538,6 +538,20 @@ TRANSITION_FAILED = "The move to '{state}' failed: {reason}"
 """create_item's warning when the initial state's transition raised after the
 issue was created (its HTTP error's detail, or the exception)."""
 
+_WARNINGS_BETWEEN = "; "
+"""Between create_item's warnings in its message ("Created … — <warning>;
+<warning>"), which work_item_add splits on."""
+_WITHIN_A_WARNING = " / "
+"""What stands for "; " inside one warning: between the messages of a
+transition's error, which _http_error_detail joins with "; "."""
+
+
+def _one_warning(text) -> str:
+    """`text` as one of create_item's warnings: its "; " (as between the
+    messages _http_error_detail joins) made " / ", so it is not read as the
+    end of the warning."""
+    return str(text).replace(_WARNINGS_BETWEEN, _WITHIN_A_WARNING)
+
 
 def _http_error_detail(e: requests.HTTPError) -> str:
     """Jira packs useful validation errors into the response body — surface
@@ -1067,10 +1081,10 @@ class JiraProvider(TrackerProvider):
                 except Exception as e:
                     ok, msg = False, TRANSITION_FAILED.format(state=state, reason=e)
                 if not ok:
-                    warnings.append(msg)
+                    warnings.append(_one_warning(msg))
             msg = f"Created {type_key} with ID {new_id} ({key})"
             if warnings:
-                msg += " — " + "; ".join(warnings)
+                msg += " — " + _WARNINGS_BETWEEN.join(warnings)
             self.log.info(msg)
             return (True, msg)
         except requests.HTTPError as e:

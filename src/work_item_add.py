@@ -28,7 +28,8 @@ src/ui/work_item_forms.py), and so does the API's add (ticket 07).
      the API's /api/work-item-images/staged/<token>), uploaded to it and
      written into its description with the tracker's URLs; one the tracker
      does not take is dropped from the text, as is a staged line the user
-     does not hold (expired, or another user's);
+     no longer holds (staged over an hour ago, gone with a restart, or
+     another user's), with a warning to insert it again;
   2. the initial board column (`column`), on a tracker whose board column
      is its own (Azure: distinct_board_column), not on the task level;
   3. the branch (`branch`), on a tracker with branches (Azure Repos): in the
@@ -101,7 +102,7 @@ from . import work_item_branches, work_item_settings, work_items
 from .tracker_defaults import defaults_for
 from .trackers.base import TrackerCapabilities, board_key, suggest_branch_name
 from .trackers.jira import TRANSITION_FAILED
-from .work_item_images import strip_staged_image_lines, take_staged_images
+from .work_item_images import staged_line_urls, strip_staged_image_lines, take_staged_images
 
 ADD_KEYS = ("type", "title", "description", "state", "priority", "assignee", "parent",
             "project", "tags", "column", "branch", "branch_name", "branch_source")
@@ -112,6 +113,10 @@ TAG_SEPARATOR = "; "
 
 # The warnings, each of a step that failed once the item existed.
 IMAGE_NOT_UPLOADED = "its image {name} could not be uploaded to {tracker}"
+IMAGE_GONE = ("an image could not be added: it was pasted over an hour ago or is no longer "
+              "there, so insert it again")
+IMAGES_GONE = ("{count} images could not be added: they were pasted over an hour ago or are "
+               "no longer there, so insert them again")
 IMAGES_NOT_WRITTEN = "its images could not be written into its description: {reason}"
 COLUMN_NOT_SET = "its board column could not be set: {reason}"
 BRANCH_NOT_MADE = "its branch could not be made: {reason}"
@@ -367,11 +372,15 @@ def _after_create(engine, customer, new: _New, wid: int, name, settings_folder) 
 def _place_images(engine, customer, new: _New, wid, name, _folder) -> list:
     """The user's staged images the description shows, uploaded to the new
     item and written into its description with the tracker's URLs (one the
-    tracker did not take, dropped from it)."""
+    tracker did not take, dropped from it). A staged line the user no longer
+    holds stayed out of the create and is a warning (IMAGE_GONE)."""
     staged = take_staged_images(new.description, _user_key(engine))
+    held = {url for url, _name, _content in staged}
+    gone = [url for url in staged_line_urls(new.description) if url not in held]
+    warnings = [_gone(len(gone))] if gone else []
     if not staged:
-        return []
-    text, warnings = new.description, []
+        return warnings
+    text = new.description
     for url, file_name, content in staged:
         try:
             real = engine.upload_attachment(customer, file_name, content, wid)
@@ -383,7 +392,7 @@ def _place_images(engine, customer, new: _New, wid, name, _folder) -> list:
         else:
             text = re.sub(rf"!\[[^\]]*\]\({re.escape(url)}\)", "", text)
             warnings.append(IMAGE_NOT_UPLOADED.format(name=file_name, tracker=name))
-    # A staged line the user does not hold (expired, another's) stays out too.
+    # A staged line the user does not hold (expired, gone, another's) stays out too.
     text = strip_staged_image_lines(text)
     if text.strip() == strip_staged_image_lines(new.description).strip():
         return warnings  # what the create sent: nothing to write
@@ -392,6 +401,11 @@ def _place_images(engine, customer, new: _New, wid, name, _folder) -> list:
     if not ok:
         warnings.append(IMAGES_NOT_WRITTEN.format(reason=_reason(message, name)))
     return warnings
+
+
+def _gone(count: int) -> str:
+    """The warning for `count` staged lines the user no longer holds."""
+    return IMAGE_GONE if count == 1 else IMAGES_GONE.format(count=count)
 
 
 def _takes_column(engine, customer, new: _New) -> bool:
@@ -732,8 +746,14 @@ def _enabled(customer) -> bool:
 
 
 def _user_key(engine) -> int:
-    """The engine's user (one engine per user), as TrackerEngine tells it."""
-    return getattr(getattr(engine, "query_engine", None), "user_key", 1)
+    """The engine's user (one engine per user), as TrackerEngine tells it
+    (it always has one). RuntimeError for an engine that names none: the
+    staged store is per user, so falling back to another user's key would
+    fail open."""
+    key = getattr(getattr(engine, "query_engine", None), "user_key", None)
+    if key is None:
+        raise RuntimeError("The tracker engine names no user, so no staged image is taken")
+    return key
 
 
 def _log(engine) -> logging.Logger:

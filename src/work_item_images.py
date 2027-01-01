@@ -18,10 +18,13 @@ the API's /api/work-item-images routes (src/api/routes_work_item_images.py).
   bytes for the user who staged it, at most MAX_PER_USER (30) per user, and
   answers the URL its preview loads, NiceGUI's `/staged_image/<token>` or the
   API's `/api/work-item-images/staged/<token>`. An entry older than
-  KEEP_SECONDS (1 hour) is dropped when the next image is staged. Right
+  KEEP_SECONDS (1 hour) is gone: it is dropped when an image is staged,
+  read (`staged`) or taken, so neither a preview nor an add finds it. Right
   after the create, `take_staged_images` hands the user's staged images in
-  the description over for upload (both URL forms; consumed then), and
-  `strip_staged_image_lines` keeps their lines out of the create itself.
+  the description over for upload (both URL forms; consumed then),
+  `strip_staged_image_lines` keeps their lines out of the create itself,
+  and `staged_line_urls` names those lines, so an add can tell the ones no
+  longer held (work_item_add warns of them).
 - **The upload** (`upload`): checked, then staged (`stage` and no work item)
   or sent to the customer's own tracker (TrackerEngine.upload_attachment),
   answering the URL to put in the description. A refusal raises one of
@@ -66,7 +69,7 @@ _TOKEN = r"[0-9a-f]{32}"
 _STAGED_URL_RE = re.compile(
     rf"(?:{re.escape(NICEGUI_STAGED)}|{re.escape(API_STAGED)})({_TOKEN})")
 _STAGED_LINE_RE = re.compile(
-    rf"^\s*!\[[^\]]*\]\((?:{re.escape(NICEGUI_STAGED)}|{re.escape(API_STAGED)}){_TOKEN}\)\s*$",
+    rf"^\s*!\[[^\]]*\]\(((?:{re.escape(NICEGUI_STAGED)}|{re.escape(API_STAGED)}){_TOKEN})\)\s*$",
     flags=re.M)
 
 
@@ -158,8 +161,9 @@ def stage_image(file_name: str, content: bytes, user_key: int,
 
 def staged(token: str, user_key: int) -> Staged | None:
     """The user's staged image of that token, left waiting; None for any
-    other token, another user's included."""
+    other token, another user's and one older than KEEP_SECONDS included."""
     with _LOCK:
+        _prune()
         item = _STAGED.get(token)
     return item if item is not None and item.user_key == user_key else None
 
@@ -168,10 +172,11 @@ def take_staged_images(markdown_text: str, user_key: int) -> list[tuple[str, str
     """[(URL as the text has it, name, bytes)] for the user's staged images
     the text shows, in either URL form (NiceGUI's /staged_image/<token>, the
     API's /api/work-item-images/staged/<token>). They are consumed, so call
-    it only when the upload is about to happen. Another user's tokens and
-    unknown ones are left out."""
+    it only when the upload is about to happen. Another user's tokens,
+    unknown ones and ones older than KEEP_SECONDS are left out."""
     out, taken = [], {}
     with _LOCK:
+        _prune()
         for match in _STAGED_URL_RE.finditer(markdown_text or ""):
             url, token = match.group(0), match.group(1)
             item = taken.get(token) or _STAGED.get(token)
@@ -189,6 +194,13 @@ def strip_staged_image_lines(markdown_text: str) -> str:
     """The text without its staged-image lines, in either URL form: the
     create must not send the temporary relative URLs to the tracker."""
     return _STAGED_LINE_RE.sub("", markdown_text or "")
+
+
+def staged_line_urls(markdown_text: str) -> list[str]:
+    """The staged URLs of the text's staged-image lines (the lines
+    strip_staged_image_lines takes out), as the text has them, each once, in
+    their order; held or not."""
+    return list(dict.fromkeys(m.group(1) for m in _STAGED_LINE_RE.finditer(markdown_text or "")))
 
 
 async def upload(engine, user_key: int, customer: str, file_name: str | None, content: bytes,

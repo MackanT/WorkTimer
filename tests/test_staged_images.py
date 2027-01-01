@@ -98,6 +98,54 @@ def test_stage_prune_drops_old_entries(store):
     assert token not in store
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The store's clock (the server's, in seconds), moved by the test."""
+    now = [1000.0]
+    monkeypatch.setattr(images, "_now", lambda: now[0])
+    return now
+
+
+def test_an_image_staged_over_an_hour_ago_is_gone_when_read(store, clock):
+    """D5's hour holds when an image is read, not only when another one is
+    staged: the preview no longer finds it."""
+    url = stage_image("old.png", b"x", 1)
+    clock[0] += images.KEEP_SECONDS
+    assert images.staged(_token(url), 1) is not None  # an hour exactly: still waiting
+
+    clock[0] += 1
+    assert images.staged(_token(url), 1) is None
+    assert store == {}
+
+
+def test_an_image_staged_over_an_hour_ago_is_not_taken(store, clock):
+    old = stage_image("old.png", b"old", 1)
+    clock[0] += images.KEEP_SECONDS / 2
+    fresh = stage_image("new.png", b"new", 1, prefix=API_STAGED)
+    clock[0] += images.KEEP_SECONDS / 2 + 1  # old: over an hour; fresh: half of one
+
+    md = f"![a]({old})\n![b]({fresh})"
+    assert take_staged_images(md, 1) == [(fresh, "new.png", b"new")]
+    assert store == {}
+
+
+def test_the_staged_lines_are_named_held_or_not():
+    url = stage_image("a.png", b"x", 1)
+    gone = f"{API_STAGED}{'0' * 32}"
+    md = (
+        "Intro\n"
+        f"![a]({url})\n"
+        f"  ![b]({gone})  \n"
+        f"Inline ![a]({url}) is no line of its own\n"
+        f"![a again]({url})\n"
+        "![real](https://x.atlassian.net/rest/api/3/attachment/content/1)"
+    )
+
+    assert images.staged_line_urls(md) == [url, gone]  # each once, in their order
+    assert images.staged_line_urls(strip_staged_image_lines(md)) == []
+    assert images.staged_line_urls(None) == []
+
+
 def test_a_staged_image_is_served_to_its_own_user_only():
     url = stage_image("shot.jpg", b"jpeg", 1)
 

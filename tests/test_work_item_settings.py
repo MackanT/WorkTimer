@@ -14,6 +14,7 @@ do: a write that went astray would land in the copy, never in the checkout.
 """
 
 import logging
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -359,6 +360,37 @@ def test_the_tags_reset_to_the_template(loader):
     assert _file(loader, wis.TAGS_FILE) == TAGS_TEMPLATE
     assert [t.name for t in loader.get("devops_tags").devops_tags] == [
         t["name"] for t in TAGS_TEMPLATE["devops_tags"]]
+
+
+@pytest.mark.parametrize("reset, filename", [
+    (wis.reset_tags, wis.TAGS_FILE), (wis.reset_contacts, wis.CONTACTS_FILE),
+], ids=["tags", "contacts"])
+def test_a_reset_of_a_file_that_holds_its_template_writes_nothing(loader, reset, filename):
+    """A change that changes nothing writes nothing (ticket 02), the resets
+    too: the file, created from its template, keeps its mtime."""
+    path = loader.user_path(filename)
+    template = (REPO_CONFIG / f"{filename}.template").read_text("utf-8")
+    assert path.read_text("utf-8") == template  # as the loader created it
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))  # a stamp a write would change
+
+    reset(loader)
+
+    assert path.stat().st_mtime_ns == 1_000_000_000
+    assert path.read_text("utf-8") == template
+    assert not path.with_name(f"{filename}.saving").exists()
+
+
+def test_a_reset_of_a_changed_file_still_writes_the_template(loader):
+    path = loader.user_path(wis.TAGS_FILE)
+    wis.add_tag(loader, "Ops")
+    wis.delete_tag(loader, "Ops")  # the same tags, no longer the template's text
+    os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+
+    wis.reset_tags(loader)
+
+    assert path.stat().st_mtime_ns != 1_000_000_000
+    assert path.read_text("utf-8") == (REPO_CONFIG / "devops_tags.yml.template").read_text(
+        "utf-8")
 
 
 # ── renames (D3) ────────────────────────────────────────────────────────────
