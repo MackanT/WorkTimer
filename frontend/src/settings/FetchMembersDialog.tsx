@@ -18,8 +18,10 @@
  *   names to POST …/contacts/people as Assignees, a spinner in the button
  *   meanwhile; once done the dialog closes, "Imported N member(s)" is
  *   notified (N as the API counted: one added meanwhile elsewhere is not
- *   counted twice), and the card takes the lists it answered. A refusal
- *   stays in the dialog with its message.
+ *   counted twice), and the card takes the lists it answered, cancelling a
+ *   read of them on its way first, so that read can't put back the lists
+ *   from before the import (ContactsCard.tsx). A refusal stays in the
+ *   dialog with its message.
  * - **Nothing to tick:** "No members found" for a tracker that lists none.
  *   A refusal of the list (409: "Not connected to <tracker>", "<customer>
  *   has no tracker", or the tracker's own message) says "Could not fetch the
@@ -57,9 +59,6 @@ import { slate } from "../theme";
 type Customer = components["schemas"]["ContactsCustomer"];
 type People = components["schemas"]["CustomerPeople"];
 type Member = components["schemas"]["TrackerMember"];
-
-/** How often the dialog asks again while the trackers connect: api/polling.ts's, for its tests. */
-export { CONNECTING_POLL_MS };
 
 export const LOADING_MEMBERS = "Loading the members…";
 export const NO_MEMBERS = "No members found";

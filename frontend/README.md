@@ -170,11 +170,13 @@ section needs loads with it alone.
   Settings saves through too: each change reads the file fresh and changes one entry (CLAUDE.md),
   so both apps, and two tabs, show the same.
   - **Form defaults** (`FormDefaultsCard.tsx`): Tracker and Work item type ("All types", then the
-    tracker's types), then what a new item of that type starts with: State, Priority, Initial
+    tracker's types), then what a new item of that type starts with: State ("Status" where the
+    tracker's status is its board column, as on Jira, as the add form says it), Priority, Initial
     board column (hidden on Jira, and where the type has no columns unless one is stored), Source,
-    Contact person and Branch name template (trackers with branches). Save defaults and Undo
-    changes; another tracker or type drops the edits. While the trackers connect it asks again
-    every 2 s.
+    Contact person and Branch name template (trackers with branches). Save defaults sends only the
+    fields changed, so the entry's other fields keep what the file has, another tab's save of them
+    included; Undo changes puts the stored ones back, and another tracker or type drops the edits.
+    While the trackers connect it asks again every 2 s.
   - **Description templates** (`TemplatesCard.tsx`): Level, a monospace text box and the
     placeholders it fills in. An edit is kept per level while another shows ("<level> (not
     saved)"); Save template saves the shown level only, and Reset to the shipped one asks first.

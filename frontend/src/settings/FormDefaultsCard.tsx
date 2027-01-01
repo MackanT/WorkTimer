@@ -77,9 +77,6 @@ type Save = components["schemas"]["SaveFormDefaults"];
 /** GET /api/settings/work-items/form-defaults's query. */
 const FORM_DEFAULTS_KEY = ["settings", "work-items", "form-defaults"] as const;
 
-/** How often the card asks again while the trackers connect: api/polling.ts's, for tests. */
-export { CONNECTING_POLL_MS };
-
 /** All types' key: what a save names (src/tracker_defaults.py's ALL_TYPES). */
 export const ALL_TYPES = "*";
 

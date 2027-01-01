@@ -1,18 +1,25 @@
-import { FluentProvider } from "@fluentui/react-components";
+import { FluentProvider, Toaster } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
+import { CONNECTING_POLL_MS } from "../api/polling";
 import type { components } from "../api/schema";
 import { setNotifier, type Notification } from "../shell/notify";
 import { findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import {
+  ASSIGNEES,
+  ContactsCard,
+  DEFAULT_ASSIGNEE,
+  FETCH_MEMBERS,
+  TITLE as CARD_TITLE,
+} from "./ContactsCard";
+import {
   ADDED_ALREADY,
   CANCEL,
   CLOSE,
-  CONNECTING_POLL_MS,
   FetchMembersDialog,
   IMPORT,
   LOAD_MEMBERS_ERROR,
@@ -360,5 +367,97 @@ describe("closing", () => {
     await user.click(form.box("Sam Demo"));
     fireEvent.click(backdrop());
     expect(form.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe("in the Contacts and assignees card", () => {
+  const CONTACTS = "/api/settings/work-items/contacts";
+
+  /**
+   * The card's API: the customers, Demo Webshop's lists (Alex Demo its one assignee), its
+   * members and the import. The lists' second read waits for the test to answer it, with the
+   * lists as they were before the import.
+   */
+  function mockCard() {
+    calls = [];
+    let reads = 0;
+    let answerHeld: (response: Response) => void = () => {};
+    const held: { signal?: AbortSignal } = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input), "http://localhost");
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        calls.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
+        if (url.pathname === CONTACTS && method === "GET") {
+          if (!url.searchParams.has("customer_id")) {
+            return json({ customers: [SHOP], people: null });
+          }
+          reads += 1;
+          if (reads === 2) {
+            held.signal = init?.signal ?? undefined;
+            return new Promise<Response>((resolve) => (answerHeld = resolve));
+          }
+          return json({ customers: [SHOP], people: peopleWith([]) });
+        }
+        if (url.pathname === MEMBERS && method === "GET") return members();
+        if (url.pathname === PEOPLE && method === "POST") {
+          const names = body.names as string[];
+          return json({ added: names.length, people: peopleWith(names) } satisfies PeopleAdded);
+        }
+        return json({ detail: "Not found" }, 404);
+      }),
+    );
+    return {
+      reads: () => reads,
+      held,
+      /** The held read answers: the lists from before the import. */
+      answer: () => answerHeld(json({ customers: [SHOP], people: peopleWith([]) })),
+    };
+  }
+
+  /** The names the card's Assignees show as chips. */
+  function assignees(): string[] {
+    const card = screen.getByRole("region", { name: CARD_TITLE, hidden: true });
+    const list = within(card).getByRole("group", { name: ASSIGNEES, hidden: true });
+    return within(list)
+      .queryAllByRole("button", { name: /^Remove /, hidden: true })
+      .map((button) => button.getAttribute("aria-label")!.replace(/^Remove /, ""));
+  }
+
+  it("cancels a read of the lists on its way, so it can't put back the ones from before", async () => {
+    const user = userEvent.setup();
+    const api = mockCard();
+    render(
+      <FluentProvider theme={theme}>
+        <QueryClientProvider client={createQueryClient()}>
+          <ContactsCard />
+          <Toaster />
+        </QueryClientProvider>
+      </FluentProvider>,
+    );
+    await screen.findByRole("combobox", { name: DEFAULT_ASSIGNEE, hidden: true });
+    expect(assignees()).toEqual(["Alex Demo"]);
+    await user.click(screen.getByRole("button", { name: FETCH_MEMBERS, hidden: true }));
+    const dialog = await findOverlay(TITLE);
+    await user.click(await within(dialog).findByRole("checkbox", { name: "Sam Demo", hidden: true }));
+
+    // The window gets the focus back: the card asks for the lists again, and that read waits.
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(api.reads()).toBe(2));
+    await user.click(within(dialog).getByRole("button", { name: IMPORT, hidden: true }));
+
+    await waitFor(() => expect(texts()).toEqual(["Imported 1 member(s)"]));
+    await waitFor(() => expect(assignees()).toEqual(["Alex Demo", "Sam Demo"]));
+    expect(api.held.signal?.aborted).toBe(true);
+    // The read cancelled answers late, with the lists from before: they are not taken.
+    await act(async () => {
+      api.answer();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(assignees()).toEqual(["Alex Demo", "Sam Demo"]);
   });
 });

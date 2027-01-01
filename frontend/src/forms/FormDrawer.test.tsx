@@ -10,7 +10,18 @@ import { PHONE_QUERY } from "../shell/nav";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { theme } from "../theme";
 import { CustomerForm } from "./CustomerForm";
-import { FormDrawer, type Confirmation, type FormDrawerProps } from "./FormDrawer";
+import {
+  ADD_TITLE as TAG_ADD_TITLE,
+  DISCARD_TITLE as TAG_DISCARD_TITLE,
+  TagDrawer,
+} from "../settings/TagDrawer";
+import {
+  DISCARD,
+  FormDrawer,
+  KEEP_EDITING,
+  type Confirmation,
+  type FormDrawerProps,
+} from "./FormDrawer";
 import { ProjectForm } from "./ProjectForm";
 
 type Props = Partial<FormDrawerProps>;
@@ -253,27 +264,256 @@ describe("the form drawer", () => {
       expect(asked.onCancel).toHaveBeenCalledOnce();
     });
 
-    it("has buttons of its own words, which wait while it runs", async () => {
-      renderDrawer({
-        confirmation: confirmation({ cancelLabel: "Back", confirmLabel: "Remove", busy: true }),
-      });
+    it("has buttons of its own words, which wait while it runs, Esc too", async () => {
+      const user = userEvent.setup();
+      const asked = confirmation({ cancelLabel: "Back", confirmLabel: "Remove", busy: true });
+      const { onClose } = renderDrawer({ confirmation: asked });
       const question = inside(await findOverlay("Add project")).question()!;
 
       expect(within(question).getByRole("button", { name: "Back", hidden: true })).toBeDisabled();
       expect(within(question).getByRole("button", { name: "Remove", hidden: true }))
         .toBeDisabled();
+      await waitFor(() => expect(question.closest("[role=dialog]")).toContainElement(
+        document.activeElement as HTMLElement,
+      ));
+      await user.keyboard("{Escape}");
+      expect(asked.onCancel).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
     });
 
-    it("gives way to the discard question, and comes back on Keep editing", async () => {
+    it("is answered by Esc as its cancel button, not closing the drawer", async () => {
       const user = userEvent.setup();
-      renderDrawer({ dirty: true, confirmation: confirmation() });
+      const asked = confirmation();
+      const { onClose } = renderDrawer({ confirmation: asked });
+      const drawer = await findOverlay("Add project");
+      await waitFor(() => expect(drawer).toContainElement(document.activeElement as HTMLElement));
+
+      await user.keyboard("{Escape}");
+
+      expect(asked.onCancel).toHaveBeenCalledOnce();
+      expect(asked.onConfirm).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("stays on ✕, a click beside it and the back arrow, asking nothing more", async () => {
+      const user = userEvent.setup();
+      const asked = confirmation();
+      const onBack = vi.fn();
+      const { onClose } = renderDrawer({ dirty: true, confirmation: asked, onBack });
       const drawer = await findOverlay("Add project");
 
       await user.click(inside(drawer).button("Close"));
-      expect(inside(drawer).question()).toHaveAccessibleName("Discard your changes?");
-      await user.click(inside(drawer).button("Keep editing"));
+      fireEvent.click(document.querySelector(".fui-OverlayDrawer__backdrop")!);
+      await user.click(inside(drawer).button("Back"));
+
+      expect(within(drawer).getAllByRole("alertdialog", { hidden: true })).toHaveLength(1);
+      expect(inside(drawer).question()).toHaveAccessibleName("Change the hourly rate of Acme?");
+      expect(asked.onCancel).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it("asks nothing more on ✕ or a click beside it without changes either, and stays open", async () => {
+      const user = userEvent.setup();
+      const asked = confirmation();
+      const { onClose } = renderDrawer({ confirmation: asked });
+      const drawer = await findOverlay("Add project");
+
+      await user.click(inside(drawer).button("Close"));
+      fireEvent.click(document.querySelector(".fui-OverlayDrawer__backdrop")!);
 
       expect(inside(drawer).question()).toHaveAccessibleName("Change the hourly rate of Acme?");
+      expect(onClose).not.toHaveBeenCalled();
+      expect(asked.onCancel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("one question at a time", () => {
+    const WORDS = {
+      title: "Discard unsaved changes?",
+      text: "The new work item hasn’t been added yet.",
+    };
+
+    /**
+     * A changed form as the tag drawer and the add form are: its Cancel asks "Discard unsaved
+     * changes?" in the footer (its own confirmation), the words the drawer asks in on ✕, Esc and
+     * a click beside it; a button in its body asks a question of `bodyTitle`.
+     */
+    function Asking({
+      onClose,
+      onBack,
+      bodyTitle = "Change the hourly rate of Acme?",
+    }: {
+      onClose: () => void;
+      onBack?: () => void;
+      bodyTitle?: string;
+    }) {
+      const [asking, setAsking] = useState<string | null>(null);
+      const [open, setOpen] = useState(true);
+      if (!open) return null;
+      const close = () => {
+        onClose();
+        setOpen(false);
+      };
+      const question: Confirmation | null = asking
+        ? {
+            title: asking,
+            children: asking === WORDS.title ? WORDS.text : undefined,
+            cancelLabel: KEEP_EDITING,
+            confirmLabel: DISCARD,
+            danger: true,
+            onCancel: () => setAsking(null),
+            onConfirm: close,
+          }
+        : null;
+      return (
+        <FormDrawer
+          title="Add a tag"
+          dirty
+          discard={WORDS}
+          onClose={close}
+          onBack={onBack}
+          confirmation={question}
+          footer={
+            <>
+              <Button onClick={() => setAsking(WORDS.title)}>Cancel</Button>
+              <Button appearance="primary">Save</Button>
+            </>
+          }
+        >
+          <Field label="Name">
+            <Input defaultValue="Spike" />
+          </Field>
+          <Button onClick={() => setAsking(bodyTitle)}>Ask</Button>
+        </FormDrawer>
+      );
+    }
+
+    function renderAsking(bodyTitle?: string) {
+      const onClose = vi.fn();
+      const onBack = vi.fn();
+      render(
+        <FluentProvider theme={theme}>
+          <Asking onClose={onClose} onBack={onBack} bodyTitle={bodyTitle} />
+        </FluentProvider>,
+      );
+      return { onClose, onBack };
+    }
+
+    /** The questions the footer shows: one at most. */
+    function questions(drawer: HTMLElement) {
+      return within(drawer).queryAllByRole("alertdialog", { hidden: true });
+    }
+
+    /** The form is back: no question, its own buttons in the footer. */
+    function expectTheForm(drawer: HTMLElement) {
+      expect(inside(drawer).question()).toBeNull();
+      expect(inside(drawer).button("Cancel")).toBeInTheDocument();
+      expect(inside(drawer).button("Save")).toBeInTheDocument();
+      expect(within(drawer).getByRole("textbox", { name: "Name", hidden: true })).toHaveValue(
+        "Spike",
+      );
+    }
+
+    it("Esc during the form's own question is its Keep editing: the form back, nothing asked", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderAsking();
+      const drawer = await findOverlay("Add a tag");
+
+      await user.click(inside(drawer).button("Cancel"));
+      expect(inside(drawer).question()).toHaveAccessibleName(WORDS.title);
+      expect(inside(drawer).button(KEEP_EDITING)).toHaveFocus();
+      await user.keyboard("{Escape}");
+
+      expectTheForm(drawer);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("✕, a click beside it and the back arrow ask nothing more: one Keep editing gets back", async () => {
+      const user = userEvent.setup();
+      const { onClose, onBack } = renderAsking();
+      const drawer = await findOverlay("Add a tag");
+      await user.click(inside(drawer).button("Cancel"));
+
+      await user.click(inside(drawer).button("Close"));
+      fireEvent.click(document.querySelector(".fui-OverlayDrawer__backdrop")!);
+      await user.click(inside(drawer).button("Back"));
+      expect(questions(drawer)).toHaveLength(1);
+      expect(inside(drawer).question()).toHaveTextContent(WORDS.text);
+
+      await user.click(inside(drawer).button(KEEP_EDITING));
+
+      expectTheForm(drawer);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it("Esc during the drawer's own question is its Keep editing, the cursor back in its field", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderAsking();
+      const drawer = await findOverlay("Add a tag");
+      const name = within(drawer).getByRole("textbox", { name: "Name", hidden: true });
+      await waitFor(() => expect(name).toHaveFocus());
+
+      await user.keyboard("{Escape}");
+      expect(inside(drawer).question()).toHaveAccessibleName(WORDS.title);
+      expect(inside(drawer).button(KEEP_EDITING)).toHaveFocus();
+      await user.keyboard("{Escape}");
+
+      expectTheForm(drawer);
+      expect(name).toHaveFocus();
+      expect(onClose).not.toHaveBeenCalled();
+      // Esc reaches the drawer again: it asks again, and Discard leaves.
+      await user.keyboard("{Escape}");
+      expect(inside(drawer).question()).toHaveAccessibleName(WORDS.title);
+      await user.click(inside(drawer).button(DISCARD));
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("a question the form asks while the drawer's shows takes its place", async () => {
+      const user = userEvent.setup();
+      const { onClose } = renderAsking();
+      const drawer = await findOverlay("Add a tag");
+      await user.click(inside(drawer).button("Close"));
+      expect(inside(drawer).question()).toHaveAccessibleName(WORDS.title);
+
+      await user.click(inside(drawer).button("Ask"));
+      expect(questions(drawer)).toHaveLength(1);
+      expect(inside(drawer).question()).toHaveAccessibleName("Change the hourly rate of Acme?");
+      await user.click(inside(drawer).button(KEEP_EDITING));
+
+      expectTheForm(drawer);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("holds for the tag drawer's Cancel: Esc is back to the form at once", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(
+        <FluentProvider theme={theme}>
+          <QueryClientProvider client={createQueryClient()}>
+            <TagDrawer tags={[]} beforeSave={async () => {}} onSaved={() => {}} onClose={onClose} />
+          </QueryClientProvider>
+        </FluentProvider>,
+      );
+      const drawer = await findOverlay(TAG_ADD_TITLE);
+      const name = within(drawer).getByRole("textbox", { name: /^Name/, hidden: true });
+      await user.type(name, "Spike");
+
+      await user.click(inside(drawer).button("Cancel"));
+      expect(inside(drawer).question()).toHaveAccessibleName(TAG_DISCARD_TITLE);
+      await user.keyboard("{Escape}");
+      expect(inside(drawer).question()).toBeNull();
+      expect(name).toHaveValue("Spike");
+
+      await user.click(inside(drawer).button("Cancel"));
+      await user.click(inside(drawer).button("Close"));
+      fireEvent.click(document.querySelector(".fui-OverlayDrawer__backdrop")!);
+      expect(questions(drawer)).toHaveLength(1);
+      await user.click(inside(drawer).button(KEEP_EDITING));
+      expect(inside(drawer).question()).toBeNull();
+      expect(inside(drawer).button("Save")).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
     });
   });
 

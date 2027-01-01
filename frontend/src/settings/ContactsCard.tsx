@@ -32,11 +32,13 @@
  * file's `default` block (decision 57's Q2, Q3): those stay NiceGUI's.
  *
  * Each change answers the customer's lists as they are after it, which the
- * card shows. A refusal is an error toast with the API's message, and the
- * card asks for the lists again (another tab may have changed them). Text
- * typed and not added stays while another customer is shown (the mockup's).
- * While a change runs, Customer, Add, the ✕s and Default assignee wait for
- * it; the inputs take the next name meanwhile.
+ * card shows; a read of them on its way is cancelled first (when a change
+ * starts, and when Fetch members' import answers), so it can never put back
+ * the lists from before the change. A refusal is an error toast with the
+ * API's message, and the card asks for the lists again (another tab may have
+ * changed them). Text typed and not added stays while another customer is
+ * shown (the mockup's). While a change runs, Customer, Add, the ✕s and
+ * Default assignee wait for it; the inputs take the next name meanwhile.
  */
 import {
   Button,
@@ -407,7 +409,12 @@ function ContactsForm({ customers }: { customers: Customer[] }) {
         {fetching && (
           <FetchMembersDialog
             customer={shown}
-            onImported={(answer) => takeAnswer(queryClient, answer)}
+            onImported={(answer) => {
+              // A read on its way (a window's focus meanwhile) must not put back the lists from
+              // before the import: cancelled first, as the card's own changes do.
+              void settle(answer.customer_id);
+              takeAnswer(queryClient, answer);
+            }}
             onClose={() => setFetching(false)}
           />
         )}

@@ -4,9 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
+import { CONNECTING_POLL_MS } from "../api/polling";
 import type { components } from "../api/schema";
 import { useBoardTabs, useSyncStatus } from "../board/useBoard";
-import { CONNECTING_POLL_MS } from "../settings/FormDefaultsCard";
 import { PHONE_QUERY } from "../shell/nav";
 import { setNotifier, type Notification } from "../shell/notify";
 import { anyOverlay, findOverlay } from "../test/overlays";

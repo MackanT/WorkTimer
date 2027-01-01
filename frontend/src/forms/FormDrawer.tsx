@@ -33,6 +33,15 @@
  * and add work-item forms' "Discard unsaved changes?"); the back arrow asks
  * the same before it goes back. While the form saves (busy) the drawer stays
  * open.
+ *
+ * One question at a time (spec next-ui-build-8, ticket 28): while one shows
+ * in the footer, the drawer's discard question or the form's own (a
+ * `confirmation`, such as the tag drawer's or the add form's Cancel asking
+ * "Discard unsaved changes?"), Esc answers it as its cancel button does (not
+ * while it runs), and ✕, a click beside the drawer and the back arrow ask
+ * nothing more, so one Keep editing always gets back to the form. A question
+ * the form asks while the drawer's shows (from a button in its body) takes
+ * its place.
  */
 import {
   Button,
@@ -294,13 +303,10 @@ export function FormDrawer({
   useFirstFieldFocus(body, openedOnPhone);
   // Leaving with changes: the discard question waits for an answer.
   const [leaving, setLeaving] = useState<Leaving | null>(null);
+  // One question at a time: one the form asks meanwhile takes the discard question's place.
+  if (leaving && confirmation) setLeaving(null);
 
   const leave = (how: Leaving) => (how === "back" && onBack ? onBack() : onClose());
-  const request = (how: Leaving) => {
-    if (busy || leaving) return;
-    if (dirty) setLeaving(how);
-    else leave(how);
-  };
 
   const discard: Confirmation | null = leaving && {
     title: discardWords?.title ?? DISCARD_TITLE,
@@ -314,7 +320,14 @@ export function FormDrawer({
       leave(leaving);
     },
   };
-  const question = discard ?? confirmation ?? null;
+  const question = confirmation ?? discard ?? null;
+
+  // ✕, Esc, a click beside it or the back arrow; while a question waits, none asks another.
+  const request = (how: Leaving) => {
+    if (busy || question) return;
+    if (dirty) setLeaving(how);
+    else leave(how);
+  };
 
   return (
     <OverlayDrawer
@@ -325,7 +338,13 @@ export function FormDrawer({
       style={{ width: phone ? "100vw" : `${width}px` }}
       backdrop={{ className: styles.backdrop }}
       onOpenChange={(_, data) => {
-        if (!data.open) request("close");
+        if (data.open) return;
+        // Esc answers the question in the footer as its cancel button does (Keep editing).
+        if (question) {
+          if (data.type === "escapeKeyDown" && !question.busy) question.onCancel();
+          return;
+        }
+        request("close");
       }}
     >
       <DrawerHeader className={mergeClasses(styles.header, onBack && styles.headerBack)}>
@@ -384,12 +403,29 @@ export function FormDrawer({
   );
 }
 
-/** A confirmation in the footer: its title, its text and its two buttons; Cancel focused. */
+/**
+ * A confirmation in the footer: its title, its text and its two buttons; Cancel focused. Once
+ * answered, the cursor goes back where it was when it asked (the field Esc was pressed in, or
+ * ✕) while that is still there and nothing else took it, so Esc reaches the drawer again.
+ */
 function Question({ confirmation }: { confirmation: Confirmation }) {
   const styles = useStyles();
   const titleId = useId();
   const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => cancel.current?.focus(), []);
+  useEffect(() => {
+    const button = cancel.current;
+    if (!button) return;
+    const doc = button.ownerDocument;
+    const before = doc.activeElement;
+    button.focus();
+    return () => {
+      const active = doc.activeElement;
+      if (active && active !== doc.body) return;
+      if (before instanceof HTMLElement && before !== doc.body && before.isConnected) {
+        before.focus();
+      }
+    };
+  }, []);
   const { busy = false } = confirmation;
   return (
     <div role="alertdialog" aria-labelledby={titleId} className={styles.question}>
