@@ -2,13 +2,15 @@
  * The drawer every form opens in (spec next-ui-build-2 C9, decision 30; the
  * mockup's Drawer mode): Fluent's OverlayDrawer from the right, 440 px wide
  * (480 px for the customer form and Manage entries, 640 px for a work item's
- * update drawer, spec next-ui-build-7 D13), full screen on a phone; the page
- * behind it dimmed lightly and not clickable.
+ * update drawer, spec next-ui-build-7 D13, and for the add work-item form,
+ * AddWorkItemForm.tsx, spec next-ui-build-8 D11), full screen on a phone; the
+ * page behind it dimmed lightly and not clickable.
  *
  * A header with the title, a sub-line with the customer's dot (none without a
  * colour) and ✕, and a back arrow when the form was opened from another; a
  * form can put a line above the title (`eyebrow`: a work item's priority,
- * id, type and customer) and one under it (`actions`: its Open in
+ * id, type and customer, or the add form's "NEW WORK ITEM · <TYPE>" with the
+ * customer's badge) and one under it (`actions`: its Open in
  * <tracker>). A body that scrolls; a footer with the form's buttons. A
  * question the form asks (a confirmation) shows in the footer in their
  * place, under a line in the accent, with its text and two buttons, so
@@ -27,9 +29,10 @@
  *
  * ✕, Esc and a click beside the drawer close it at once while nothing
  * changed. With changes they ask "Discard your changes?" in the footer (Keep
- * editing / Discard), or the form's own words for it (`discard`: the work
- * item's "Discard unsaved changes?"); the back arrow asks the same before it
- * goes back. While the form saves (busy) the drawer stays open.
+ * editing / Discard), or the form's own words for it (`discard`: the update
+ * and add work-item forms' "Discard unsaved changes?"); the back arrow asks
+ * the same before it goes back. While the form saves (busy) the drawer stays
+ * open.
  */
 import {
   Button,

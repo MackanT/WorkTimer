@@ -20,6 +20,12 @@
  * placed on it, so that after the sync its description shows the tracker's
  * image, drawn from the app's proxy.
  *
+ * At a phone's width (spec D21 Q25, ticket 26): the add drawer opened by each
+ * way in, the Board's "Add work item", a card's ＋ and its ⋮ menu's "Add
+ * Task", takes the whole screen, and nothing in it (the fields, the tag
+ * chips, the description box, Add and Cancel) reaches past its right edge.
+ * Each is closed with Cancel: that test adds nothing.
+ *
  * The specs share one seeded database and one Demo tracker, which deletes
  * nothing: every item added here stays for the specs after this one. So the
  * where-from adds are on Data Platform, under items no other spec counts the
@@ -596,4 +602,96 @@ test("a Demo Helpdesk sub-task's pasted image is staged, then shows in it after 
   // Nothing changed: Cancel closes it.
   await opened.getByRole("button", { name: "Cancel" }).click();
   await expect(opened).toHaveCount(0);
+});
+
+test.describe("at a phone's width", () => {
+  const PHONE = { width: 390, height: 844 };
+  test.use({ viewport: PHONE });
+
+  /** Its left and right edges inside the screen's width (scrolled down to or not). */
+  async function expectInsideWidth(part: Locator) {
+    await expect(part).toBeVisible();
+    const box = (await part.boundingBox())!;
+    expect(box.x, `${part}`).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, `${part}`).toBeLessThanOrEqual(PHONE.width);
+  }
+
+  /**
+   * The add form, its choices in: the whole screen once it has slid in from
+   * the right, and nothing in it past the screen's right edge, nor anything
+   * that scrolls sideways. Then Cancel, nothing changed, closes it.
+   */
+  async function expectWholeScreen(page: Page, form: Locator) {
+    await expect.poll(async () => await form.boundingBox()).toMatchObject({
+      x: 0,
+      width: PHONE.width,
+    });
+    const tags = form.getByRole("group", { name: "Tags" }).getByRole("button");
+    await expect(tags.first()).toBeVisible();
+    const fields = await form.getByRole("combobox").all();
+    // Customer, Tracker project, Work item type, Parent, Assigned To, State, Priority at least.
+    expect(fields.length).toBeGreaterThanOrEqual(7);
+    for (const part of [
+      ...fields,
+      form.getByRole("textbox", { name: "Title" }),
+      ...(await tags.all()),
+      form.getByRole("textbox", { name: "Description" }),
+      form.getByRole("button", { name: "Insert image" }),
+      form.getByRole("button", { name: "Add", exact: true }),
+      form.getByRole("button", { name: "Cancel", exact: true }),
+    ]) {
+      await expectInsideWidth(part);
+    }
+    // Nothing wider than the screen: neither the drawer's body nor the page scrolls sideways.
+    const body = form.locator(".fui-DrawerBody");
+    expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      PHONE.width,
+    );
+
+    await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+
+  test("the add drawer takes the whole screen from each way in", async ({ page, request }) => {
+    const shop = await customerId(request, PLATFORM);
+    const { id: parent } = ALERT_ISSUE;
+    const adds: Request[] = [];
+    page.on("request", (sent) => {
+      if (isAdd(sent)) adds.push(sent);
+    });
+    await openPlatform(page, "/next/board");
+    const form = addForm(page);
+
+    // The Board's Add work item.
+    await expectInsideWidth(addButton(page));
+    await addButton(page).click();
+    await expect(form).toHaveAccessibleName("New Issue");
+    await expectPresets(form, shop, "Issue", "");
+    await expectWholeScreen(page, form);
+
+    // A card's ＋, beside the ⋮ in the one column shown (To Do, the first).
+    const issue = card(column(page, "To Do"), parent);
+    const plus = issue.getByRole("button", { name: `Add Task under #${parent}`, exact: true });
+    await plus.scrollIntoViewIfNeeded();
+    await expectInsideWidth(plus);
+    await plus.click();
+    await expect(form).toHaveAccessibleName("New Task");
+    await expectPresets(form, shop, "Task", String(parent));
+    await expectWholeScreen(page, form);
+
+    // The card's ⋮ menu's Add Task, there for touch.
+    const more = issue.getByRole("button", { name: `More for #${parent}`, exact: true });
+    await expectInsideWidth(more);
+    await more.click();
+    const item = page.getByRole("menuitem", { name: "Add Task", exact: true });
+    await expectInsideWidth(item);
+    await item.click();
+    await expect(form).toHaveAccessibleName("New Task");
+    await expectPresets(form, shop, "Task", String(parent));
+    await expectWholeScreen(page, form);
+
+    // Nothing was added.
+    expect(adds).toEqual([]);
+  });
 });

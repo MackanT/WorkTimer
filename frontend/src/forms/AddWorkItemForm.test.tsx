@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
 import type { components } from "../api/schema";
 import { useBoardTabs, useSyncStatus } from "../board/useBoard";
+import { CONNECTING_POLL_MS } from "../settings/FormDefaultsCard";
 import { PHONE_QUERY } from "../shell/nav";
 import { setNotifier, type Notification } from "../shell/notify";
 import { anyOverlay, findOverlay } from "../test/overlays";
@@ -206,6 +207,12 @@ interface Call {
 interface Answers {
   /** The trackers' state in GET /api/work-items/new's answers (ready unless said). */
   state?: NewWorkItem["state"];
+  /**
+   * How many of GET /api/work-items/new's first answers, of the customers and
+   * of a customer's choices each, say the trackers connect (the customers'
+   * state, a customer's 409 "Connecting to Demo board…"); ready after them.
+   */
+  connecting?: number;
   /** The customers it offers (CUSTOMERS unless said). */
   customers?: NewWorkItemCustomer[];
   /** The form defaults, by type. */
@@ -271,7 +278,17 @@ function mockApi(answers: Answers = {}) {
       calls.push({ method, path: url.pathname, query, body });
       const count = calls.filter((call) => call.path === url.pathname).length;
       if (method === "GET" && url.pathname === "/api/work-items/new") {
-        if (query.customer_id === undefined) return json({ state, customers, choices: null });
+        // The customers' request, or a customer's choices', and how many of its kind so far.
+        const theCustomers = query.customer_id === undefined;
+        const nth = asked(url.pathname).filter(
+          (call) => (call.query.customer_id === undefined) === theCustomers,
+        ).length;
+        if (nth <= (answers.connecting ?? 0)) {
+          return theCustomers
+            ? json({ state: "connecting", customers: [], choices: null } satisfies NewWorkItem)
+            : json({ detail: "Connecting to Demo board…" }, 409);
+        }
+        if (theCustomers) return json({ state, customers, choices: null });
         const own = answers.choices?.(query);
         if (own) return own;
         const choices = choicesFor(
@@ -317,6 +334,11 @@ function changed(change: (choices: NewWorkItemChoices) => Partial<NewWorkItemCho
 
 function asked(path: string, method = "GET"): Call[] {
   return calls.filter((call) => call.method === method && call.path === path);
+}
+
+/** How often the customers the form offers were asked for (GET /api/work-items/new alone). */
+function customerRequests(): number {
+  return asked("/api/work-items/new").filter((call) => !("customer_id" in call.query)).length;
 }
 
 /** The choices asked for: each customer's request's query. */
@@ -754,6 +776,57 @@ describe("the fields", () => {
     const connecting = await renderForm({}, "New work item");
     expect(await connecting.q.findByText(CONNECTING)).toBeInTheDocument();
     expect(optionTexts(connecting.select("Customer"))).toEqual([CUSTOMER_PLACEHOLDER]);
+  });
+
+  it("ask again while the trackers connect, and offer the customers once they are", async () => {
+    mockApi({ connecting: 1 });
+    const form = await renderForm({}, "New work item");
+    expect(await form.q.findByText(CONNECTING)).toBeInTheDocument();
+    expect(optionTexts(form.select("Customer"))).toEqual([CUSTOMER_PLACEHOLDER]);
+
+    await waitFor(
+      () =>
+        expect(optionTexts(form.select("Customer"))).toEqual([
+          CUSTOMER_PLACEHOLDER,
+          "Demo Webshop",
+          "Demo Helpdesk",
+          "Acme",
+        ]),
+      { timeout: CONNECTING_POLL_MS + 3000 },
+    );
+    expect(form.q.queryByText(CONNECTING)).toBeNull();
+    expect(customerRequests()).toBe(2);
+    expect(choiceRequests()).toEqual([]);
+  });
+
+  it("show a preset customer's form once the trackers connect, then ask no more", async () => {
+    mockApi({ connecting: 1 });
+    const form = await renderForm({ customerId: SHOP }, "New work item");
+    expect(await form.q.findByText(CONNECTING)).toBeInTheDocument();
+    // The customer's own choices were refused the same way.
+    expect(await form.q.findByText("Connecting to Demo board…")).toBeInTheDocument();
+    expect(form.querySelect("Work item type")).toBeNull();
+
+    // Without being reopened: asked again, the same customer and its choices.
+    expect(
+      await form.q.findByRole(
+        "combobox",
+        { name: "Work item type", hidden: true },
+        { timeout: CONNECTING_POLL_MS + 3000 },
+      ),
+    ).toHaveValue("User Story");
+    await findOverlay("New User Story");
+    expect(form.q.queryByText("Connecting to Demo board…")).toBeNull();
+    // The customers' answer, asked again beside it, may come a moment later.
+    await waitFor(() => expect(form.q.queryByText(CONNECTING)).toBeNull());
+    expect(form.select("Customer")).toHaveValue(String(SHOP));
+    expect(customerRequests()).toBe(2);
+    expect(choiceRequests()).toEqual([{ customer_id: "6" }, { customer_id: "6" }]);
+
+    // Connected: no more asking, a whole interval later.
+    await act(() => new Promise((resolve) => setTimeout(resolve, CONNECTING_POLL_MS + 500)));
+    expect(customerRequests()).toBe(2);
+    expect(choiceRequests()).toHaveLength(2);
   });
 
   it("say so when no customer's tracker is connected", async () => {

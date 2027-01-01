@@ -8,9 +8,10 @@
  * #<id>" and "＋ Task").
  *
  * - **The drawer:** the update drawer's (FormDrawer, 640 px, full screen on a
- *   phone, the fields in one column there). Its header: "NEW WORK ITEM ·
- *   <TYPE>" with the customer's badge in its colour ("<customer> ·
- *   <project>" for a customer with several projects), and the title typed,
+ *   phone, the fields in one column there, none wider than its column: a
+ *   select's long option, a parent's title, is cut off). Its header: "NEW
+ *   WORK ITEM · <TYPE>" with the customer's badge in its colour ("<customer>
+ *   · <project>" for a customer with several projects), and the title typed,
  *   else "New <type>".
  * - **The choices:** GET /api/work-items/new (D7). Without a customer it
  *   answers the customers the form offers (every enabled customer whose own
@@ -20,7 +21,12 @@
  *   ones shown meanwhile, Add waiting). Each opening asks anew. Customer
  *   starts on the preset one, else empty and required ("Pick a customer");
  *   a customer whose choices can't be had says why (the API's 409: "Not
- *   connected to <tracker>"), and Add waits.
+ *   connected to <tracker>"), and Add waits. While the trackers connect
+ *   (the customers' answer says `connecting`, a customer's is the 409
+ *   "Connecting to <tracker>…") the form says so and asks again every 2 s
+ *   (Form defaults' CONNECTING_POLL_MS, spec D21 Q24): once they are
+ *   connected it shows the customers and the choices without being
+ *   reopened, and asks no more.
  * - **The fields:** Customer; Tracker project (only for a customer with
  *   several: the preset one, else the main one); Work item type (root →
  *   leaf; the preset one, else the project's preferred one, and a type kept
@@ -111,11 +117,12 @@ import {
 } from "@fluentui/react-components";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, errorMessage } from "../api/client";
+import { api, ApiError, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
-import { SignedOutError } from "../api/session";
+import { isSignedOut, SignedOutError } from "../api/session";
 import { SYNC_STATUS_KEY } from "../board/boardKeys";
 import { PRIORITIES } from "../board/labels";
+import { CONNECTING_POLL_MS } from "../settings/FormDefaultsCard";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
@@ -184,6 +191,21 @@ const NEW_KEY = ["work-item-new"] as const;
 
 /** What an opening shows is asked for anew, and kept only while it is open. */
 const ONCE = { gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+
+/** The start of the 409 a customer's choices get while the trackers connect. */
+const CONNECTING_TO = "Connecting to ";
+
+/** Whether a customer's choices were refused because the trackers are still connecting. */
+function refusedWhileConnecting(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.message.startsWith(CONNECTING_TO)
+  );
+}
+
+/** A choices query's `refetchInterval`: every 2 s while the trackers connect, else none. */
+function whileConnecting(connecting: boolean): number | false {
+  return connecting && !isSignedOut() ? CONNECTING_POLL_MS : false;
+}
 
 function defaultAssigneeText(customer: string): string {
   return `Your default assignee for ${customer}.`;
@@ -492,8 +514,13 @@ const useStyles = makeStyles({
     display: "grid",
     gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
     gap: "12px",
+    // Each field no wider than its column: a select is as wide as its longest
+    // option (a parent's title), which took it past a phone's screen.
+    "& > *": { minWidth: 0 },
   },
   fieldsPhone: { gridTemplateColumns: "minmax(0, 1fr)" },
+  // A select in its field, no wider than it (its longest option cut off).
+  select: { minWidth: 0 },
   // Title and Parent take the whole row.
   wide: { gridColumn: "1 / -1" },
   loading: { gridColumn: "1 / -1", justifySelf: "start" },
@@ -612,6 +639,8 @@ export function AddWorkItemForm({
     queryKey: NEW_KEY,
     queryFn: ({ signal }) => api.get("/api/work-items/new", { signal }),
     ...ONCE,
+    // The customers follow once the trackers are connected.
+    refetchInterval: (query) => whileConnecting(query.state.data?.state === "connecting"),
   });
   const asked = useQuery({
     queryKey: [...NEW_KEY, place.customerId, place.project, place.type],
@@ -624,6 +653,8 @@ export function AddWorkItemForm({
     // Another project's or type's choices: the ones before stay shown meanwhile.
     placeholderData: keepPreviousData,
     ...ONCE,
+    // The customer's choices, refused while the trackers connect, follow once they are.
+    refetchInterval: (query) => whileConnecting(refusedWhileConnecting(query.state.error)),
   });
   const add = useMutation({
     mutationFn: (body: AddWorkItem) => api.post("/api/work-items", { body }),
@@ -1112,10 +1143,12 @@ interface CustomerFieldProps {
 
 /** Customer: required, "Pick a customer" until one is chosen. */
 function CustomerField({ customers, chosen, chosenName, disabled, onChange }: CustomerFieldProps) {
+  const styles = useStyles();
   const offered = customers.some((one) => one.customer_id === chosen);
   return (
     <Field label="Customer" required>
       <Select
+        className={styles.select}
         value={chosen === null ? "" : String(chosen)}
         disabled={disabled}
         onChange={(_, data) => onChange(Number(data.value))}
@@ -1152,10 +1185,16 @@ interface ChoiceProps {
 
 /** A select, its value among its options ("None" while it has none). */
 function Choice({ label, value, options, className, disabled, onChange }: ChoiceProps) {
+  const styles = useStyles();
   const offered = options.some(([option]) => option === value);
   return (
     <Field label={label} className={className}>
-      <Select value={value} disabled={disabled} onChange={(_, data) => onChange(data.value)}>
+      <Select
+        className={styles.select}
+        value={value}
+        disabled={disabled}
+        onChange={(_, data) => onChange(data.value)}
+      >
         {!offered && (
           <option value={value} disabled>
             {value === "" ? "None" : value}
