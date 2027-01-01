@@ -14,7 +14,10 @@ user at a time, Jira's calls waiting TEST_SECONDS at most.
 Each write restarts the user's tracker connection (C5), counted here, not
 run (tests/test_tracker_startup.py covers the restart); request ids make a
 repeat count once; row-level security makes another user's tracker not
-found. A token never comes back (C3): token-shaped values go through every
+found. A rename carries the tracker's form defaults to the new name in the
+signed-in user's tracker_defaults.yml (spec next-ui-build-8 D3); a refused
+one moves nothing, and a new name with defaults of its own keeps them, with
+a warning. A token never comes back (C3): token-shaped values go through every
 write and a failing Test connection, and neither the answers nor the
 captured log hold them. Test connection never reaches a network: the
 providers' connect() is replaced, except the Demo tracker's, which has none.
@@ -41,6 +44,7 @@ import main
 from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth, pg_database
 from src import globals as wt_globals
+from src import work_item_settings as wis
 from src.api import routes_tracker
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
@@ -644,6 +648,104 @@ def test_a_repeated_update_with_the_same_request_id_counts_once(client, app_db, 
     assert again.json() == first.json()
     assert "Board" in _listed(client)  # not renamed again
     assert restarts == [1]
+
+
+# ── A rename carries the form defaults (spec next-ui-build-8 D3) ────────────
+
+
+def _defaults_of(user_key: int) -> dict:
+    """The user's own form defaults, tracker_defaults.yml read fresh."""
+    return wis.read_form_defaults(core_app.get_config_loader(user_key))
+
+
+def _defaults_file(user_key: int):
+    return core_app.get_config_loader(user_key).user_path(wis.FORM_DEFAULTS_FILE)
+
+
+@pytest.mark.postgres
+def test_a_rename_carries_the_trackers_form_defaults(client, app_db, tmp_path, caplog):
+    _seed(_data_layer(1, tmp_path))
+    loader = core_app.get_config_loader(1)
+    wis.save_form_defaults(loader, "Board", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Board", "Bug", {"state": "New", "contact_person": "Ada"})
+    wis.save_form_defaults(loader, "Jira", "*", {"source": "Teams"})
+    before = _defaults_of(1)
+
+    response = client.put("/api/trackers/Board", json=_update(name=" Azure board "))
+
+    assert (response.status_code, response.json()["name"]) == (200, "Azure board")
+    assert _defaults_of(1) == {"Azure board": before["Board"], "Jira": before["Jira"]}
+    assert not [r for r in caplog.records if r.name.startswith("Settings.")]  # no warning
+
+
+@pytest.mark.postgres
+def test_an_update_keeping_the_trackers_name_moves_nothing(client, app_db, tmp_path):
+    _seed(_data_layer(1, tmp_path))
+    wis.save_form_defaults(core_app.get_config_loader(1), "Board", "*", {"priority": 3})
+    before = _defaults_file(1).read_text("utf-8")
+
+    response = client.put("/api/trackers/Board", json=_update(token_expires="2027-03-31"))
+
+    assert response.status_code == 200
+    assert _defaults_file(1).read_text("utf-8") == before
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("body, status", [
+    (_update(name="Bare"), 409),  # another tracker's name
+    (_update(name="Azure board", address=""), 422),  # a value it needs
+])
+def test_a_refused_tracker_rename_moves_no_form_defaults(client, app_db, tmp_path, body, status):
+    _seed(_data_layer(1, tmp_path))
+    wis.save_form_defaults(core_app.get_config_loader(1), "Board", "*", {"priority": 3})
+    before = _defaults_file(1).read_text("utf-8")
+
+    response = client.put("/api/trackers/Board", json=body)
+
+    assert response.status_code == status
+    assert _defaults_file(1).read_text("utf-8") == before
+
+
+@pytest.mark.postgres
+def test_a_new_tracker_name_with_form_defaults_of_its_own_keeps_them(client, app_db, tmp_path,
+                                                                    caplog):
+    """Defaults left under a name no tracker has now: the rename is done,
+    nothing is merged, and the user's log says why the defaults stayed."""
+    _seed(_data_layer(1, tmp_path))
+    loader = core_app.get_config_loader(1)
+    wis.save_form_defaults(loader, "Board", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Azure board", "*", {"priority": 1})
+    before = _defaults_of(1)
+
+    response = client.put("/api/trackers/Board", json=_update(name="Azure board"))
+
+    assert (response.status_code, response.json()["name"]) == (200, "Azure board")
+    assert _defaults_of(1) == before
+    assert [(r.levelno, r.getMessage()) for r in caplog.records
+            if r.name == "Settings.user1"] == [
+        (logging.WARNING,
+         "Tracker renamed to 'Azure board', but 'Azure board' has form defaults of its own: "
+         "they are kept, and those of 'Board' stay under 'Board' in tracker_defaults.yml")]
+
+
+@pytest.mark.postgres
+def test_a_tracker_rename_moves_the_signed_in_users_own_form_defaults(client, app_db, hosted,
+                                                                      tmp_path):
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+    her_key = client.get("/api/me", headers=ada).json()["user_key"]
+    _data_layer(her_key, tmp_path).insert_tracker("Board", "devops", org_url="hers",
+                                                  pat_token=TYPED_TOKEN)
+    _seed(_data_layer(1, tmp_path))
+    wis.save_form_defaults(core_app.get_config_loader(her_key), "Board", "*", {"priority": 4})
+    wis.save_form_defaults(core_app.get_config_loader(1), "Board", "*", {"priority": 3})
+    owners = _defaults_file(1).read_text("utf-8")
+
+    response = client.put("/api/trackers/Board", headers=ada, json=_update(
+        name="Her board", address="hers"))
+
+    assert response.status_code == 200
+    assert _defaults_of(her_key) == {"Her board": {"*": {"priority": 4}}}
+    assert _defaults_file(1).read_text("utf-8") == owners  # user 1's Board keeps its own
 
 
 # ── A token the server can't encrypt (ticket 14) ────────────────────────────

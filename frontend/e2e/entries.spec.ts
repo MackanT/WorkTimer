@@ -457,7 +457,11 @@ test("Manage entries edits an entry and deletes one, and the card's hours follow
   await edited.getByRole("button", { name: /^Delete the entry of / }).click();
   const question = list
     .getByRole("listitem")
-    .getByRole("alertdialog", { name: /^Delete this entry\? 0\.50 h on \w{3} \d{1,2} \w{3}$/ });
+    // A day in another year than today's carries its year ("Thu 31 Dec 2026" in a week that
+    // spans New Year).
+    .getByRole("alertdialog", {
+      name: /^Delete this entry\? 0\.50 h on \w{3} \d{1,2} \w{3}( \d{4})?$/,
+    });
   await expect(question).toBeVisible();
   await expect(list.getByRole("alertdialog")).toHaveCount(1);
   await question.getByRole("button", { name: "Delete", exact: true }).click();

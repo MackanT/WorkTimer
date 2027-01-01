@@ -10,9 +10,12 @@ Two pinned quirks are reviewed diffs on Postgres (Phase 2):
 One is a reviewed diff of 6.6.0 (spec next-ui-build-2 decision 36): a project
 name the customer has is refused, in the data layer and on the Add project
 form (``test_a_project_name_the_customer_has_is_refused``, and the page test
-at the end).
+at the end). Since 6.12.0 (spec next-ui-build-8 D3) the Update customer and
+Update tracker forms carry a renamed one's contacts and form defaults to the
+new name in the user's own files (the last page test).
 """
 
+import asyncio
 import logging
 
 import pandas as pd
@@ -230,4 +233,106 @@ async def test_the_add_project_form_shows_the_refusal(app_on_pg, user, caplog):
     # The user fixture fails a test on any ERROR log: this one is expected.
     for record in [r for r in caplog.records if r.levelno >= logging.ERROR
                    and r.getMessage().endswith("Error in add project: Build already exists")]:
+        caplog.records.remove(record)
+
+
+# ── Renames carry their settings (spec next-ui-build-8 D3), on a page ───────
+
+
+@pytest.fixture
+def own_settings(app_on_pg, tmp_path, monkeypatch):
+    """User 1's settings files in tmp_path, not the checkout's config/: set
+    before the page's loader is made (app_on_pg forgot the loaders)."""
+    monkeypatch.setenv("WORKTIMER_SETTINGS_DIR", str(tmp_path / "settings"))
+
+
+async def _until(condition, what: str) -> None:
+    for _ in range(100):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"never {what}")
+
+
+@pytest.mark.module_under_test(root)
+@pytest.mark.asyncio(loop_scope="module")
+async def test_niceguis_renames_carry_the_contacts_and_the_form_defaults(
+        app_on_pg, own_settings, user, app_url, tmp_path, caplog):
+    """Data Input's Update customer and Update tracker: after a rename the
+    customer's contacts, assignees and default assignee, and the tracker's
+    form defaults, are the new name's in the user's own files; a refused
+    rename moves nothing. Its own customers and tracker: the seed is the
+    module's."""
+    from src import work_item_settings as wis
+    from src.core import app as core_app
+    from src.pages.add_data import open_entity_dialog
+    from src.pg_connection import PgConfig, Pools
+    from src.pg_database import PgDatabase
+
+    pools = Pools(PgConfig(app_url), max_size=1)
+    db = PgDatabase(pools, logging.getLogger("smoke.seed"), secrets_dir=str(tmp_path))
+    db.insert_tracker("Rename Board", "devops", org_url="rename")
+    db.insert_customer("Rename AB", "2026-01-01", 1000)
+    db.insert_customer("Taken AB", "2026-01-01", 1000)
+    pools.close()
+    loader = core_app.get_config_loader(1)  # the page's: the same, shared
+    assert loader.user_folder == tmp_path / "settings"
+    wis.add_person(loader, "Rename AB", "contacts", "Ada")
+    wis.add_person(loader, "Rename AB", "assignees", "ada@rename.test")
+    wis.set_default_assignee(loader, "Rename AB", "ada@rename.test")
+    wis.save_form_defaults(loader, "Rename Board", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Rename Board", "Bug", {"state": "New"})
+    contacts, defaults = wis.customer_contacts(loader, "Rename AB"), wis.read_form_defaults(loader)
+
+    await user.open("/time")  # not "/": its redirect builds the page in a second client
+    await page_built()
+    core = core_app._app_cores[user.client.id]
+    assert core.config_loader is loader
+
+    async def update_form(entity: str, name: str):
+        """The entity's Update tab opened on `name`: its New Name input, once
+        filled with the name, and its Update button."""
+        with user.client:
+            await open_entity_dialog(core, entity, "update", presets={f"{entity}_name": name})
+            panel = max((e for e in user.client.elements.values()
+                         if isinstance(e, ui.tab_panel) and e.props.get("name") == "update"),
+                        key=lambda e: e.id)
+            [new_name] = [e for e in panel.descendants()
+                          if isinstance(e, ui.input) and e.props.get("label") == "New Name"]
+            [update] = [e for e in panel.descendants()
+                        if isinstance(e, ui.button) and e.text == "Update"]
+        await _until(lambda: new_name.value == name, f"showed {name} as its new name")
+        return new_name, update
+
+    # A customer: a refused rename first (another customer's name), then one that is done.
+    new_name, update = await update_form("customer", "Rename AB")
+    with user.client:
+        new_name.value = "Taken AB"
+    UserInteraction(user, {update}, None).click()
+    await user.should_see("Error:", retries=50)
+    assert wis.customer_contacts(loader, "Rename AB") == contacts
+    assert wis.customer_contacts(loader, "Taken AB") == wis.Contacts()
+    with user.client:
+        new_name.value = "Renamed AB"
+    UserInteraction(user, {update}, None).click()
+    await user.should_see("customer Rename AB updated!", retries=50)
+    await _until(lambda: wis.customer_contacts(loader, "Renamed AB") == contacts,
+                 "moved the contacts")
+    assert wis.customer_contacts(loader, "Rename AB") == wis.Contacts()
+    assert loader.get("devops_contacts").customers["Renamed AB"].default_assignee == (
+        "ada@rename.test")
+
+    # A tracker.
+    new_name, update = await update_form("tracker", "Rename Board")
+    with user.client:
+        new_name.value = "Renamed Board"
+    UserInteraction(user, {update}, None).click()
+    await user.should_see("tracker Rename Board updated!", retries=50)
+    await _until(lambda: wis.read_form_defaults(loader) == {
+        "Renamed Board": defaults["Rename Board"]}, "moved the form defaults")
+
+    # The refused rename logged its error at ERROR, which the user fixture
+    # fails a test on: this one is expected.
+    for record in [r for r in caplog.records if r.levelno >= logging.ERROR
+                   and r.getMessage().startswith("Error in update customer: ")]:
         caplog.records.remove(record)

@@ -10,13 +10,12 @@ import sys
 import pytest
 from starlette.requests import Request
 
-from src import importer, pat_crypto
+from src import importer, pat_crypto, work_item_images
 from src.http_safety import FILE_HEADERS, file_response, image_type, is_cross_site
 from src.pages.add_data import _same_place
 from src.trackers.azure import AzureDevOpsProvider
 from src.trackers.base import TrackerProvider
 from src.trackers.jira import JiraProvider
-from src.ui import work_item_forms
 
 LOG = logging.getLogger("tests.http_safety")
 
@@ -149,16 +148,16 @@ def test_a_stored_secret_only_goes_back_where_it_came_from():
 
 
 def test_staged_images_are_images_capped_per_user(monkeypatch):
-    monkeypatch.setattr(work_item_forms, "_STAGED_IMAGES", {})
+    monkeypatch.setattr(work_item_images, "_STAGED", {})
     with pytest.raises(ValueError, match="Only images"):
-        work_item_forms.stage_image("page.html", b"<html>", 1)
+        work_item_images.stage_image("page.html", b"<html>", 1)
     with pytest.raises(ValueError, match="too large"):
-        work_item_forms.stage_image("big.png", b"x" * (work_item_forms.STAGED_MAX_BYTES + 1), 1)
-    for _ in range(work_item_forms.STAGED_MAX_PER_USER):
-        work_item_forms.stage_image("a.png", b"png", 1)
+        work_item_images.stage_image("big.png", b"x" * (work_item_images.MAX_BYTES + 1), 1)
+    for _ in range(work_item_images.MAX_PER_USER):
+        work_item_images.stage_image("a.png", b"png", 1)
     with pytest.raises(ValueError, match="Too many"):
-        work_item_forms.stage_image("a.png", b"png", 1)
-    work_item_forms.stage_image("a.png", b"png", 2)  # another user's own allowance
+        work_item_images.stage_image("a.png", b"png", 1)
+    work_item_images.stage_image("a.png", b"png", 2)  # another user's own allowance
 
 
 def test_an_export_that_unpacks_too_far_is_refused(tmp_path, monkeypatch):

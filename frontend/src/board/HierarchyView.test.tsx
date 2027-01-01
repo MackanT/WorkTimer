@@ -7,6 +7,7 @@ import { createQueryClient } from "../api/client";
 import type { components } from "../api/schema";
 import { theme } from "../theme";
 import { TABS_KEY } from "./boardKeys";
+import type { BoardCard, NewItem } from "./Card";
 import {
   CLOSED_HINT,
   DONE_LEGEND,
@@ -19,10 +20,17 @@ import type { BoardTab, BoardTabs } from "./useBoard";
 
 type BoardTree = components["schemas"]["BoardTree"];
 type TreeRow = components["schemas"]["BoardTreeRow"];
+type BoardItems = components["schemas"]["BoardItems"];
 
 // ── The seed's Demo trackers, as GET /api/board and /api/board/tree give them ──
 
-function tab(key: string, customerId: number, types: string[], preferred: string): BoardTab {
+function tab(
+  key: string,
+  customerId: number,
+  types: string[],
+  preferred: string,
+  movesState: string[] = [],
+): BoardTab {
   const [customer, project = null] = key.split(" · ");
   return {
     key,
@@ -37,7 +45,7 @@ function tab(key: string, customerId: number, types: string[], preferred: string
     last_sync: "2026-11-28T11:40:00+01:00",
     types,
     preferred_type: preferred,
-    moves_state: [],
+    moves_state: movesState,
   };
 }
 
@@ -50,8 +58,8 @@ const TABS: BoardTabs = {
   syncing: false,
   tabs: [
     tab(HELPDESK, 7, ["Sub-task", "Story", "Epic"], "Story"),
-    tab(WEBSHOP, 6, ["Task", "User Story", "Feature", "Epic"], "User Story"),
-    tab(EMPTY_TAB, 6, ["Task", "Issue", "Epic"], "Issue"),
+    tab(WEBSHOP, 6, ["Task", "User Story", "Feature", "Epic"], "User Story", ["Task"]),
+    tab(EMPTY_TAB, 6, ["Task", "Issue", "Epic"], "Issue", ["Task"]),
   ],
   combined_levels: ["Epics", "Features", "Working items", "Tasks"],
 };
@@ -284,6 +292,8 @@ interface Server {
   trees: URLSearchParams[];
   /** The tree for a request; the seed's trees by default. */
   answer: (tab: string, focus: number | null, closed: boolean) => Response;
+  /** Each GET /api/board/items' query (the level below a focused item). */
+  items: URLSearchParams[];
 }
 
 let server: Server;
@@ -298,13 +308,53 @@ function seedAnswer(tabKey: string, focus: number | null, closed: boolean): Resp
   return tree === null ? json(NO_FOCUS, 404) : json(tree);
 }
 
+/**
+ * A type's board as GET /api/board/items gives it: one card of the type's,
+ * whose child_level is the seed's level below it.
+ */
+function itemsAnswer(query: URLSearchParams): Response {
+  const below: Record<string, BoardCard["child_level"]> = {
+    Epic: { name: "Features", type: "Feature" },
+    Feature: { name: "Stories", type: "User Story" },
+    "User Story": { name: "Tasks", type: "Task" },
+  };
+  const type = query.get("type") ?? "";
+  const card: BoardCard = {
+    customer_id: 6,
+    customer: "Demo Webshop",
+    project: "Webshop",
+    board: WEBSHOP,
+    id: 999,
+    type,
+    title: "Another of the type",
+    state: "New",
+    column: "New",
+    done_half: false,
+    priority: 2,
+    assignee: null,
+    parent: null,
+    children: [],
+    child_level: below[type] ?? null,
+  };
+  const items: BoardItems = {
+    state: "ready",
+    columns: [{ name: "New", split: false, cards: [card] }],
+    done: { column: "Closed", count: 0, recent: [] },
+  };
+  return json(items);
+}
+
 function mockServer(answer: Server["answer"] = seedAnswer): Server {
-  server = { trees: [], answer };
+  server = { trees: [], answer, items: [] };
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/board") return json(TABS);
+      if (url.pathname === "/api/board/items") {
+        server.items.push(url.searchParams);
+        return itemsAnswer(url.searchParams);
+      }
       if (url.pathname !== "/api/board/tree") return json({ detail: "Not found" }, 404);
       server.trees.push(url.searchParams);
       const focus = url.searchParams.get("focus");
@@ -326,20 +376,44 @@ function lastTree() {
 
 const FILTERS: BoardFilters = { ...START_FILTERS, tab: WEBSHOP, type: "User Story" };
 
-/** The view on `tab`'s filters, the page's tabs already loaded. */
-function renderView(tabKey: string | null = WEBSHOP) {
+/**
+ * The view on `tab`'s filters, the page's tabs (`tabs`) already loaded; with
+ * `adds`, the page's add and its add-under listener (onAdd, onAddUnder) too.
+ */
+function renderView(tabKey: string | null = WEBSHOP, { adds = false, tabs = TABS } = {}) {
   const queryClient = createQueryClient();
-  queryClient.setQueryData(TABS_KEY, TABS);
+  queryClient.setQueryData(TABS_KEY, tabs);
   const onOpen = vi.fn<(item: WorkItemRef) => void>();
+  const onAdd = vi.fn<(item: NewItem) => void>();
+  const onAddUnder = vi.fn<(item: NewItem | null) => void>();
   const view = (key: string | null) => (
     <FluentProvider theme={theme}>
       <QueryClientProvider client={queryClient}>
-        <HierarchyView filters={{ ...FILTERS, tab: key }} onOpen={onOpen} />
+        <HierarchyView
+          filters={{ ...FILTERS, tab: key }}
+          onOpen={onOpen}
+          onAdd={adds ? onAdd : undefined}
+          onAddUnder={adds ? onAddUnder : undefined}
+        />
       </QueryClientProvider>
     </FluentProvider>
   );
   const result = render(view(tabKey));
-  return { ...result, onOpen, showTab: (key: string | null) => result.rerender(view(key)) };
+  return {
+    ...result,
+    onOpen,
+    onAdd,
+    onAddUnder,
+    showTab: (key: string | null) => result.rerender(view(key)),
+  };
+}
+
+/** The tabs with `key`'s tracker not connected. */
+function down(key: string): BoardTabs {
+  return {
+    ...TABS,
+    tabs: TABS.tabs.map((each) => (each.key === key ? { ...each, connected: false } : each)),
+  };
 }
 
 function findTree() {
@@ -797,6 +871,152 @@ describe("Focus and Closed", () => {
     );
     await waitFor(() => expect(shownIds()).toEqual(WEBSHOP_CLOSED.map((each) => each.id)));
     expect(focusSelect()).toHaveValue("0");
+  });
+});
+
+describe("＋ Task", () => {
+  it("adds a row under each working item that takes tasks, one level deeper", async () => {
+    mockServer();
+    const user = userEvent.setup();
+    const { onAdd, onOpen } = renderView(WEBSHOP, { adds: true });
+    await findTree();
+
+    // The stories without tasks to fold: where their fold would be.
+    const adds = screen.getAllByRole("button", { name: /^Add Task under #/ });
+    expect(adds.map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Add Task under #106",
+      "Add Task under #107",
+      "Add Task under #109",
+      "Add Task under #113",
+    ]);
+    const add = screen.getByRole("button", { name: "Add Task under #106" });
+    expect(add).toHaveTextContent(/^Task$/);
+    expect(add.closest("div")!.style.paddingLeft).toBe("90px");
+    expect(rowOf(106).closest("li")!.contains(add)).toBe(true);
+    // None on the upper levels; none among the rows (it is no item).
+    expect(shownIds()).toHaveLength(10);
+
+    await user.click(add);
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "Task",
+      parent: 106,
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("sits after the unfolded tasks of an item that has some", async () => {
+    mockServer();
+    const user = userEvent.setup();
+    const { onAdd } = renderView(WEBSHOP, { adds: true });
+    await findTree();
+    expect(screen.queryByRole("button", { name: "Add Task under #103" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "2 tasks under #103" }));
+
+    const add = screen.getByRole("button", { name: "Add Task under #103" });
+    expect(add.closest("div")!.style.paddingLeft).toBe("116px");
+    // After its last task, before the next story.
+    const order = rowOf(105).compareDocumentPosition(add);
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(add.compareDocumentPosition(rowOf(106)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await user.click(add);
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: 6,
+      project: "Webshop",
+      type: "Task",
+      parent: 103,
+    });
+  });
+
+  it("is not on a Jira-like tree, without the page's add, or while the tracker is down", async () => {
+    mockServer();
+    const first = renderView(HELPDESK, { adds: true });
+    await findTree();
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+    first.unmount();
+
+    const second = renderView(WEBSHOP);
+    await findTree();
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+    second.unmount();
+
+    renderView(WEBSHOP, { adds: true, tabs: down(WEBSHOP) });
+    await findTree();
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+  });
+});
+
+describe("Add under #<id>", () => {
+  it("tells the page the add under the focused item: its level below, it the parent", async () => {
+    mockServer();
+    const user = userEvent.setup();
+    const { onAddUnder } = renderView(WEBSHOP, { adds: true });
+    await findTree();
+    expect(onAddUnder).toHaveBeenLastCalledWith(null);
+    expect(server.items).toHaveLength(0);
+
+    await user.selectOptions(focusSelect(), "Feature #102: One-page checkout");
+
+    await waitFor(() =>
+      expect(onAddUnder).toHaveBeenLastCalledWith({
+        customerId: 6,
+        project: "Webshop",
+        type: "User Story",
+        parent: 102,
+      }),
+    );
+    // The level below, from the Feature board's cards.
+    expect([...server.items[0].entries()]).toEqual([
+      ["tab", WEBSHOP],
+      ["type", "Feature"],
+    ]);
+
+    await user.selectOptions(focusSelect(), "Epic #101: Checkout redesign");
+    await waitFor(() =>
+      expect(onAddUnder).toHaveBeenLastCalledWith({
+        customerId: 6,
+        project: "Webshop",
+        type: "Feature",
+        parent: 101,
+      }),
+    );
+
+    await user.selectOptions(focusSelect(), "Whole tree");
+    await waitFor(() => expect(onAddUnder).toHaveBeenLastCalledWith(null));
+  });
+
+  it("tells it for the tree's default focus too, and none once the view is gone", async () => {
+    mockServer((_tab, focus) => json(treeOf(WEBSHOP_OPEN, focus ?? 101, 101)));
+    const { onAddUnder, unmount } = renderView(WEBSHOP, { adds: true });
+    await findTree();
+
+    await waitFor(() =>
+      expect(onAddUnder).toHaveBeenLastCalledWith({
+        customerId: 6,
+        project: "Webshop",
+        type: "Feature",
+        parent: 101,
+      }),
+    );
+
+    unmount();
+
+    expect(onAddUnder).toHaveBeenLastCalledWith(null);
+  });
+
+  it("tells none while the tracker is down, and asks for nothing", async () => {
+    mockServer((_tab, focus) => json(treeOf(WEBSHOP_OPEN, focus ?? 101, 101)));
+    const { onAddUnder } = renderView(WEBSHOP, { adds: true, tabs: down(WEBSHOP) });
+    await findTree();
+    await waitFor(() => expect(focusSelect()).toHaveValue("101"));
+
+    expect(onAddUnder).not.toHaveBeenCalledWith(expect.objectContaining({ parent: 101 }));
+    expect(server.items).toHaveLength(0);
   });
 });
 

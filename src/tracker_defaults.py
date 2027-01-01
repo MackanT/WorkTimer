@@ -13,6 +13,11 @@ switches customer or level. Schema:
 
 A field the selected tracker (or level) doesn't show is simply ignored —
 the file stores intent, the form decides relevance.
+
+This module reads the file; every change goes through
+src/work_item_settings.py's `save_form_defaults`, which reads the file fresh
+and changes one tracker + level entry (spec next-ui-build-8 D2), so two tabs
+never write back each other's stale copy.
 """
 
 from pathlib import Path
@@ -46,17 +51,24 @@ def load_tracker_defaults(config_folder) -> dict:
             return {}
         out: dict = {}
         for tname, entry in trackers.items():
-            if not isinstance(entry, dict):
-                continue
-            if entry and all(not isinstance(v, dict) for v in entry.values()):
-                out[tname] = {ALL_TYPES: entry}  # legacy flat form
-            else:
-                out[tname] = {
-                    k: v for k, v in entry.items() if isinstance(v, dict)
-                }
+            levels = normalise_entry(entry)
+            if levels is not None:
+                out[tname] = levels
         return out
     except Exception:
         return {}
+
+
+def normalise_entry(entry) -> dict | None:
+    """One tracker's entry as {level_or_*: {field: value}}: a legacy flat
+    entry ({field: value} directly under the tracker) as the "*" level, and
+    anything under it that is not a level's mapping left out. None for an
+    entry that is not a mapping."""
+    if not isinstance(entry, dict):
+        return None
+    if entry and all(not isinstance(v, dict) for v in entry.values()):
+        return {ALL_TYPES: dict(entry)}  # legacy flat form
+    return {k: dict(v) for k, v in entry.items() if isinstance(v, dict)}
 
 
 def defaults_for(trackers: dict, tracker_name: str, work_item_type) -> dict:
@@ -67,16 +79,3 @@ def defaults_for(trackers: dict, tracker_name: str, work_item_type) -> dict:
     if work_item_type:
         merged.update(entry.get(str(work_item_type)) or {})
     return merged
-
-
-def save_tracker_defaults(config_folder, trackers: dict) -> None:
-    """Persist the whole {tracker_name: {field: value}} map (empty values
-    should be dropped by the caller — absent means 'no default')."""
-    path = Path(config_folder) / _FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        yaml.safe_dump(
-            {"trackers": trackers}, allow_unicode=True, sort_keys=False
-        ),
-        encoding="utf-8",
-    )

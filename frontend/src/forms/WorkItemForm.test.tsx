@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
@@ -9,11 +9,13 @@ import type { BoardTab, BoardTabs } from "../board/useBoard";
 import { setNotifier, type Notification } from "../shell/notify";
 import { anyOverlay, findOverlay } from "../test/overlays";
 import { theme } from "../theme";
+import { CHOOSE_IMAGE, INSERT_IMAGE, UPLOADING_IMAGE } from "./DescriptionField";
 import { FormHost, FormOpener } from "./FormHost";
 import { WorkItemForm } from "./WorkItemForm";
 
 type WorkItemDetail = components["schemas"]["WorkItemDetail"];
 type WorkItemUpdated = components["schemas"]["WorkItemUpdated"];
+type WorkItemBranches = components["schemas"]["WorkItemBranches"];
 
 const SHOP = 6;
 const HELP = 7;
@@ -70,6 +72,7 @@ const STORY: WorkItemDetail = {
   tracker: "Demo board",
   kind: "demo",
   connected: true,
+  branches: true,
   message: null,
   state_options: ["New", "Active", "Resolved", "Closed", "Removed"],
   column_options: ["New", "Active", "Resolved", "Closed"],
@@ -94,6 +97,7 @@ const JIRA: WorkItemDetail = {
   priority: 3,
   tracker: "Acme Jira",
   kind: "jira",
+  branches: false,
   state_options: ["To Do", "In Progress", "In Review", "Done"],
   column_options: [],
   assignee_options: ["lena@acme.example"],
@@ -133,11 +137,12 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** What the form asked, by method and path, with the JSON it sent. */
+/** What the form asked, by method and path, with the JSON it sent (an image: its query). */
 interface Call {
   method: string;
   path: string;
   body?: Record<string, unknown>;
+  query?: Record<string, string>;
 }
 
 interface Answers {
@@ -145,6 +150,25 @@ interface Answers {
   detail?: () => Response;
   /** PATCH's answer, given the body sent. */
   update?: (body: Record<string, unknown>) => Response;
+  /** POST /api/work-item-images's answer (the n-th image); else its URL in the tracker. */
+  image?: (n: number) => Response | Promise<Response>;
+  /** POST …/branches's answer, given the body sent; else the branch made and linked. */
+  branch?: (body: Record<string, unknown>) => Response;
+}
+
+/** GET …/branches: what a branch for the item can be made of (the Demo Webshop's). */
+const BRANCHES: WorkItemBranches = {
+  repositories: [
+    { id: "repo-shop", name: "webshop", default_branch: "main", branches: ["main", "develop"] },
+    { id: "repo-infra", name: "webshop-infra", default_branch: "main", branches: ["main"] },
+  ],
+  suggested: "story/113-suggest-products-while-typing",
+  message: null,
+};
+
+/** The tracker's URL for the n-th image uploaded (an Azure DevOps attachment's shape). */
+function imageUrl(n: number): string {
+  return `https://demo.invalid/_apis/wit/attachments/0000000${n}-0000-4000-8000-000000000000`;
 }
 
 let calls: Call[] = [];
@@ -173,7 +197,13 @@ function mockApi(detail: WorkItemDetail, answers: Answers = {}) {
     vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input), "http://localhost");
       const method = init?.method ?? "GET";
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      // JSON; an image's body is the image itself.
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (method === "POST" && url.pathname === "/api/work-item-images") {
+        calls.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams) });
+        const n = calls.filter((call) => call.path === url.pathname).length;
+        return answers.image ? answers.image(n) : json({ url: imageUrl(n) }, 201);
+      }
       calls.push({ method, path: url.pathname, body });
       if (method === "GET" && url.pathname === "/api/board") return json(TABS);
       const own = `/api/work-items/${detail.customer_id}/${detail.id}`;
@@ -182,6 +212,14 @@ function mockApi(detail: WorkItemDetail, answers: Answers = {}) {
       }
       if (url.pathname === own && method === "PATCH") {
         return answers.update ? answers.update(body) : updated(detail, body);
+      }
+      if (url.pathname === `${own}/branches` && method === "GET") return json(BRANCHES);
+      if (url.pathname === `${own}/branches` && method === "POST") {
+        if (answers.branch) return answers.branch(body);
+        return json(
+          { name: body.name, repository: "webshop", warning: null, message: "Branch made" },
+          201,
+        );
       }
       return json({ detail: "Not found" }, 404);
     }),
@@ -245,6 +283,7 @@ function inside(drawer: HTMLElement) {
         name,
         hidden: true,
       }),
+    picker: () => q.getByLabelText<HTMLInputElement>(CHOOSE_IMAGE),
     sends: () => drawer.ownerDocument.querySelector(".fui-DrawerFooter")?.textContent ?? "",
   };
 }
@@ -414,50 +453,6 @@ describe("the description", () => {
     );
   });
 
-  it("previews as Markdown, raw HTML left out", async () => {
-    const user = userEvent.setup();
-    const description =
-      "## Acceptance\n\n- Works offline\n- **Syncs** later\n\n" +
-      "Some <b>bold HTML</b> text.\n\n<script>alert(1)</script>\n\nThe end.";
-    const item = { ...STORY, description };
-    mockApi(item);
-    const form = await renderForm(item);
-
-    await user.click(form.tab("Preview"));
-
-    expect(form.tab("Preview")).toHaveAttribute("aria-selected", "true");
-    const preview = await waitFor(() => {
-      const found = form.drawer.querySelector("[data-preview]");
-      expect(found?.querySelector("h4")).toHaveTextContent("Acceptance");
-      return found as HTMLElement;
-    });
-    // The drawer's title is its h2: the description's ## sits two below it.
-    const items = within(preview).getAllByRole("listitem", { hidden: true });
-    expect(items.map((li) => li.textContent)).toEqual(["Works offline", "Syncs later"]);
-    expect(preview.querySelector("strong")).toHaveTextContent("Syncs");
-    // Raw HTML is left out: its tags, and a block of it whole; the text around them stays.
-    expect(preview.querySelector("b, script")).toBeNull();
-    expect(preview).toHaveTextContent("Some bold HTML text.");
-    expect(preview).not.toHaveTextContent("alert");
-    expect(preview).toHaveTextContent("The end.");
-    expect(form.q.queryByRole("textbox", { name: "Description", hidden: true })).toBeNull();
-
-    await user.click(form.tab("Write"));
-    expect(form.textarea().value).toBe(description);
-  });
-
-  it("moves between Write and Preview with the arrows", async () => {
-    const user = userEvent.setup();
-    mockApi(STORY);
-    const form = await renderForm(STORY);
-
-    form.tab("Write").focus();
-    await user.keyboard("{ArrowRight}");
-
-    expect(form.tab("Preview")).toHaveAttribute("aria-selected", "true");
-    expect(form.tab("Preview")).toHaveFocus();
-  });
-
   it("may be empty: the preview says so, and Update empties it", async () => {
     const user = userEvent.setup();
     mockApi(STORY);
@@ -473,6 +468,87 @@ describe("the description", () => {
     expect(writes()[0].body).toEqual({ description: "" });
   });
 });
+
+describe("images in the description", () => {
+  /** A small PNG, as a file picked or pasted. */
+  const shot = () => new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+
+  for (const [tracker, detail] of [
+    ["the Demo's Webshop (Azure's)", STORY],
+    ["Jira", JIRA],
+  ] as const) {
+    it(`go on the item at once on ${tracker}, and Update sends them`, async () => {
+      const user = userEvent.setup();
+      mockApi(detail);
+      const form = await renderForm(detail);
+
+      expect(form.button(INSERT_IMAGE)).toBeEnabled();
+      form.textarea().setSelectionRange(detail.description.length, detail.description.length);
+      await user.upload(form.picker(), shot());
+
+      const text = `${detail.description}\n![image](${imageUrl(1)})`;
+      await waitFor(() => expect(form.textarea().value).toBe(text));
+      // Uploaded on the item: its id known, nothing staged and no project.
+      const image = calls.find((call) => call.path === "/api/work-item-images");
+      expect(image?.query).toEqual({
+        customer_id: String(detail.customer_id),
+        item_id: String(detail.id),
+        name: "shot.png",
+      });
+      expect(form.sends()).toContain("Update sends only: Description.");
+      await user.click(form.button("Update"));
+
+      await waitFor(() => expect(form.onClose).toHaveBeenCalledOnce());
+      expect(writes().filter((call) => call.method === "PATCH")[0].body).toEqual({
+        description: text,
+      });
+    });
+  }
+
+  it("make Update wait while one uploads", async () => {
+    const user = userEvent.setup();
+    let answer: (response: Response) => void = () => {};
+    mockApi(STORY, { image: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const form = await renderForm(STORY);
+    await user.selectOptions(form.select("Priority"), "3");
+    expect(form.button("Update")).toBeEnabled();
+
+    fireEventPaste(form.textarea(), shot());
+
+    expect(await form.q.findByText(UPLOADING_IMAGE)).toBeInTheDocument();
+    expect(form.button("Update")).toBeDisabled();
+    await act(async () => answer(json({ url: imageUrl(1) }, 201)));
+    await waitFor(() => expect(form.button("Update")).toBeEnabled());
+    expect(form.sends()).toContain("Update sends only: Priority, Description.");
+    expect(form.textarea().value).toContain(`![image](${imageUrl(1)})`);
+  });
+
+  it("show the API's refusal under the box, the drawer as it was", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY, { image: () => json({ detail: "Could not upload the image to Demo board" }, 409) });
+    const form = await renderForm(STORY);
+
+    await user.upload(form.picker(), shot());
+
+    expect(await form.q.findByText("Could not upload the image to Demo board")).toBeInTheDocument();
+    expect(form.textarea().value).toBe(STORY.description);
+    expect(form.sends()).toContain("No changes yet.");
+  });
+
+  it("can't be inserted while the tracker is not connected", async () => {
+    const offline = { ...STORY, connected: false, message: "Not connected to Demo board" };
+    mockApi(offline);
+    const form = await renderForm(offline);
+
+    expect(form.queryButton(INSERT_IMAGE)).toBeNull();
+    expect(form.q.queryByLabelText(CHOOSE_IMAGE)).toBeNull();
+  });
+});
+
+/** Pastes `image` into `box`, as a screenshot is: an image file and no text. */
+function fireEventPaste(box: HTMLElement, image: File) {
+  fireEvent.paste(box, { clipboardData: { files: [image], getData: () => "" } });
+}
 
 describe("the footer", () => {
   it("says nothing changed yet, Update disabled", async () => {
@@ -739,6 +815,118 @@ describe("the footer", () => {
   });
 });
 
+describe("Create branch", () => {
+  const TITLE = "Create a branch for #113";
+
+  it("shows beside Open in for an item whose tracker makes branches", async () => {
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+
+    const button = form.button("Create branch");
+    expect(button).toBeEnabled();
+    // In the header, after Open in.
+    const open = form.q.getByRole("link", { name: "Open in Demo", hidden: true });
+    expect(open.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is not there for a tracker without branches, nor while it is not connected", async () => {
+    mockApi(JIRA);
+    const jira = await renderForm(JIRA);
+    expect(jira.queryButton("Create branch")).toBeNull();
+    cleanup();
+
+    mockApi(HELPDESK);
+    const helpdesk = await renderForm(HELPDESK);
+    expect(helpdesk.queryButton("Create branch")).toBeNull();
+    cleanup();
+
+    // Connected false and branches true cannot come from the API; the button needs both.
+    const offline = { ...STORY, connected: false };
+    mockApi(offline);
+    const form = await renderForm(offline);
+    expect(form.queryButton("Create branch")).toBeNull();
+  });
+
+  it("opens the dialog over the drawer, its Esc closing the dialog only", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+    // An unsaved change: the drawer would ask before closing.
+    await user.selectOptions(form.select("Priority"), "4");
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("combobox", { name: "Repository", hidden: true }),
+      ).toHaveValue("repo-shop"),
+    );
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toContain(
+      "GET /api/work-items/6/113/branches",
+    );
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    // The drawer is still open, as it was: no discard question, the change kept.
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.q.queryByRole("alertdialog", { hidden: true })).toBeNull();
+    expect(form.select("Priority").value).toBe("4");
+    expect(writes()).toEqual([]);
+  });
+
+  it("makes the branch, says so, and leaves the drawer open", async () => {
+    const user = userEvent.setup();
+    mockApi(STORY);
+    const form = await renderForm(STORY);
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    const create = await within(dialog).findByRole("button", { name: "Create", hidden: true });
+    await user.click(create);
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(writes()).toEqual([
+      {
+        method: "POST",
+        path: "/api/work-items/6/113/branches",
+        body: { repository: "repo-shop", name: BRANCHES.suggested, source: "main" },
+      },
+    ]);
+    expect(notifications.map((n) => [n.text, n.intent])).toEqual([
+      [`Branch ${BRANCHES.suggested} made in webshop`, "success"],
+    ]);
+    expect(form.onClose).not.toHaveBeenCalled();
+    expect(form.button("Create branch")).toBeEnabled();
+  });
+
+  it("keeps the tracker's refusal in the dialog", async () => {
+    const user = userEvent.setup();
+    const REFUSAL = "Demo board says “Branch create refused: a branch named 'x' already exists”";
+    mockApi(STORY, { branch: () => json({ detail: REFUSAL }, 409) });
+    const form = await renderForm(STORY);
+
+    await user.click(form.button("Create branch"));
+    const dialog = await findOverlay(TITLE);
+    await user.click(await within(dialog).findByRole("button", { name: "Create", hidden: true }));
+
+    expect(await within(dialog).findByText(REFUSAL)).toBeInTheDocument();
+    expect(notifications).toEqual([]);
+    // Not the drawer's error: the drawer shows none.
+    expect(form.drawer).not.toHaveTextContent(REFUSAL);
+
+    // Esc then closes the dialog, the drawer still open.
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("textbox", { name: "Branch name", hidden: true }),
+      ).toHaveFocus(),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(form.onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe("unsaved changes", () => {
   it("close at once with nothing changed", async () => {
     const user = userEvent.setup();
@@ -796,6 +984,7 @@ describe("not connected", () => {
   const OFFLINE: WorkItemDetail = {
     ...STORY,
     connected: false,
+    branches: false,
     message: "Not connected to Demo board",
     state_options: ["Active"],
   };

@@ -37,7 +37,10 @@
  *
  * The Board opens a work item's update drawer there (spec next-ui-build-7
  * D13, ticket 17): a card's title, a child, a Done-popup row and a tree row,
- * with the item's customer and id (ids repeat across customers).
+ * with the item's customer and id (ids repeat across customers). It opens the
+ * add form there too (spec next-ui-build-8 D11, ticket 11), with any of a
+ * customer, its tracker project, a type and a parent preset: without a
+ * customer, Customer starts empty and required.
  *
  * The open form goes, as it went with the page that held the host before:
  * when the tab is signed out (the banner says why), and when another page is
@@ -61,6 +64,7 @@ import type { components } from "../api/schema";
 import { useSignedOut } from "../api/session";
 import type { ReportRange } from "../reports/format";
 import type { DayRange } from "../time/format";
+import { AddWorkItemForm } from "./AddWorkItemForm";
 import { BonusForm } from "./BonusForm";
 import { CustomerForm, type CustomerDraft } from "./CustomerForm";
 import { EntriesList } from "./EntriesList";
@@ -113,7 +117,13 @@ export type FormRequest =
    */
   | { kind: "export"; range?: ReportRange; customers?: number[] }
   /** A work item's update drawer, from the Board: its customer's key and its id there. */
-  | { kind: "workItem"; customerId: number; id: number };
+  | { kind: "workItem"; customerId: number; id: number }
+  /**
+   * The add form, from the Board: the customer's key (none: Customer starts
+   * empty and required), one of its tracker projects, the type and the parent
+   * (an item's id in the customer's tracker) preset.
+   */
+  | { kind: "addWorkItem"; customerId?: number; project?: string; type?: string; parent?: number };
 
 export interface OpenFormOptions {
   /**
@@ -394,6 +404,18 @@ export function FormHost({ page, children }: FormHostProps) {
           <WorkItemForm
             key={open.key}
             item={{ customerId: form.customerId, id: form.id }}
+            onClose={close}
+          />
+        );
+        break;
+      case "addWorkItem":
+        shown = (
+          <AddWorkItemForm
+            key={open.key}
+            customerId={form.customerId}
+            project={form.project}
+            type={form.type}
+            parent={form.parent}
             onClose={close}
           />
         );

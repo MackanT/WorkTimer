@@ -317,7 +317,8 @@ def test_the_detail_of_a_webshop_story(client, db):
         "priority": 2,
         "description": "Show the order summary beside the payment form. A made-up work item "
                        "of the Demo tracker.",
-        "tracker": TRACKER, "kind": "demo", "connected": True, "message": None,
+        "tracker": TRACKER, "kind": "demo", "connected": True, "branches": True,
+        "message": None,
         "state_options": ["New", "Active", "Resolved", "Closed", "Removed"],
         # The board's columns, then its Done column.
         "column_options": ["New", "Active", "Resolved", "Closed"],
@@ -361,7 +362,8 @@ def test_the_detail_of_a_helpdesk_item(client, db):
         "assignee": "Robin Demo", "priority": 2,
         "description": "Reset a password without calling support. A made-up issue of the "
                        "Jira-like Demo.",
-        "tracker": TRACKER, "kind": "demo", "connected": True, "message": None,
+        "tracker": TRACKER, "kind": "demo", "connected": True, "branches": False,
+        "message": None,
         "state_options": ["To Do", "In Progress", "In Review", "Done"],
         "column_options": [],  # its status is its column
         # Not in the contacts list: the default's, then the current one.

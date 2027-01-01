@@ -25,6 +25,11 @@
  * Each card's customer colour and tracker ("Open in …") come from GET
  * /api/board's tabs, which the page has loaded already.
  *
+ * **Adding under a card** (spec next-ui-build-8 D12, ticket 13): the page's
+ * `onAdd` goes to each card whose customer's tracker is connected (its ＋ and
+ * its ⋮ menu's Add <type>, Card.tsx); a card of a tracker not connected has
+ * neither, as the Done zone's rows and the dragged copy never do.
+ *
  * **Moving a card** (spec D11; decision 56's Q7 a, Q9, Q17), through useMove,
  * which shows the move at once and sends it (useMove.ts says what follows):
  * - **Drag and drop** (@dnd-kit, as Edit order's rows, time/EditOrder.tsx): a
@@ -97,7 +102,7 @@ import { SignedOutError } from "../api/session";
 import { usePhoneLayout } from "../shell/nav";
 import { slate } from "../theme";
 import { itemsKey } from "./boardKeys";
-import { Card, type BoardCard, type TrackerKind } from "./Card";
+import { Card, type BoardCard, type NewItem, type TrackerKind } from "./Card";
 import { DONE_NAME, DoneZone, type DoneZoneProps } from "./DoneZone";
 import type { BoardFilters, BoardViewProps, WorkItemRef } from "./types";
 import { useBoardTabs, type BoardTab } from "./useBoard";
@@ -479,13 +484,20 @@ const useStyles = makeStyles({
   skeletonHead: { width: "45%", height: "20px" },
 });
 
-/** The view's region: the board `filters` names, its cards calling `onOpen`. */
-export const Columns: FunctionComponent<BoardViewProps> = ({ filters, onOpen }) => {
+export interface ColumnsProps extends BoardViewProps {
+  /** Open the add form for an item under a card (its ＋ and its ⋮ menu); none, no card adds. */
+  onAdd?: (item: NewItem) => void;
+}
+
+/** The view's region: the board `filters` names, its cards calling `onOpen` and `onAdd`. */
+export const Columns: FunctionComponent<ColumnsProps> = ({ filters, onOpen, onAdd }) => {
   const styles = useStyles();
   const items = useBoardItems(filters);
   return (
     <section aria-label={COLUMNS_NAME} className={styles.view}>
-      {boardChosen(filters) && <Content items={items} filters={filters} onOpen={onOpen} />}
+      {boardChosen(filters) && (
+        <Content items={items} filters={filters} onOpen={onOpen} onAdd={onAdd} />
+      )}
     </section>
   );
 };
@@ -494,10 +506,11 @@ interface ContentProps {
   items: ReturnType<typeof useBoardItems>;
   filters: BoardFilters;
   onOpen: (item: WorkItemRef) => void;
+  onAdd?: (item: NewItem) => void;
 }
 
 /** The board, or its skeleton while it loads, or why it could not load. */
-function Content({ items, filters, onOpen }: ContentProps) {
+function Content({ items, filters, onOpen, onAdd }: ContentProps) {
   const { data, error } = items;
   if (data === undefined) {
     if (error instanceof SignedOutError) return null; // its banner says so
@@ -512,7 +525,7 @@ function Content({ items, filters, onOpen }: ContentProps) {
   }
   // Not ready: the toolbar's notice says why.
   if (data.state !== "ready") return null;
-  return <Board items={data} filters={filters} onOpen={onOpen} />;
+  return <Board items={data} filters={filters} onOpen={onOpen} onAdd={onAdd} />;
 }
 
 /** Skeleton cards while the board loads. */
@@ -538,6 +551,7 @@ interface BoardProps {
   items: BoardItems;
   filters: BoardFilters;
   onOpen: (item: WorkItemRef) => void;
+  onAdd?: (item: NewItem) => void;
 }
 
 /** A chip at a phone's width: a column, or the Done zone. */
@@ -569,11 +583,13 @@ interface CardsProps {
   /** Move to… chosen. */
   onMove: (card: BoardCard, from: string, to: MoveTarget) => void;
   onOpen: (item: WorkItemRef) => void;
+  /** Add under a card: given to the cards whose customer's tracker is connected. */
+  onAdd?: (item: NewItem) => void;
   refocus: Refocus | null;
 }
 
 /** The columns and the Done zone; at a phone's width, the chips and the one chosen. */
-function Board({ items, filters, onOpen }: BoardProps) {
+function Board({ items, filters, onOpen, onAdd }: BoardProps) {
   const styles = useStyles();
   const phone = usePhoneLayout();
   const customers = useCustomers();
@@ -610,6 +626,7 @@ function Board({ items, filters, onOpen }: BoardProps) {
       move(card, from, to);
     },
     onOpen,
+    onAdd,
     refocus,
   };
 
@@ -848,11 +865,13 @@ function DraggableCard({
   targets,
   onMove,
   onOpen,
+  onAdd,
   refocus,
   order,
 }: CardsProps & { card: BoardCard; from: string; order: number }) {
   const key = cardKey(card);
-  const disabled = !drags || !customers.connectedOf(card.customer_id);
+  const connected = customers.connectedOf(card.customer_id);
+  const disabled = !drags || !connected;
   const { setNodeRef, setActivatorNodeRef, listeners, attributes, isDragging } = useDraggable({
     id: key,
     data: { card, from, order } satisfies DragData,
@@ -875,6 +894,7 @@ function DraggableCard({
       onOpen={onOpen}
       moves={targets(from)}
       onMove={(to) => onMove(card, from, to)}
+      onAdd={connected ? onAdd : undefined}
       drag={
         disabled
           ? undefined

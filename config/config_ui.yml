@@ -215,7 +215,8 @@ board_devops_forms:
         label: Description
         type: editor_with_preview
         language: markdown
-        optional: False
+        # Optional (spec next-ui-build-8 D6): an empty one sends none.
+        optional: True
         parent_fields: [source, contact_person]
         render_function: render_and_sanitize_markdown
         # Placeholders: {{today}} = creation date; {{source}} / {{contact_person}}

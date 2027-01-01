@@ -13,6 +13,12 @@ decision 53 Q10):
 8. the description templates save only the level shown;
 10. Theme has no "Chip background" picker, and no element reads bg-None.
 
+And build 8's D2 (spec next-ui-build-8): every save of the work-item settings
+reads its file fresh and changes one entry (src/work_item_settings.py, whose
+own tests are tests/test_work_item_settings.py), so the form-defaults card
+keeps what another tab saved after it opened, and removing the default
+assignee from the Assignees clears the default.
+
 The page tests run the app on a throwaway Postgres database as user 1, its
 settings folder a temporary one, as tests/test_time_settings.py's do.
 """
@@ -648,6 +654,59 @@ async def test_saving_a_template_keeps_the_levels_already_in_the_file(app_on_pg,
 
     assert yaml.safe_load(path.read_text("utf-8")) == {"templates": {
         "Epic": "MY EPIC", "Story": "MY STORY", "Feature": "MY FEATURE"}}
+
+
+# ── build 8 D2: read fresh, change one ──────────────────────────────────────
+
+
+@on_a_page
+async def test_the_form_defaults_card_keeps_what_another_tab_saved_after_it_opened(
+        app_on_pg, user):
+    from nicegui import ui
+
+    from src import work_item_settings
+
+    _link_a_tracker(app_on_pg.db)
+    core = await _open(user, "/settings")
+    card = _card(user, "Work-item form defaults")
+    [priority] = [e for e in card.descendants()
+                  if isinstance(e, ui.select) and e.props.get("label") == "Priority"]
+    # Another tab, or the API, saves after this card loaded the file.
+    work_item_settings.save_form_defaults(core.config_loader, "Other", "*", {"priority": 4})
+    work_item_settings.save_form_defaults(core.config_loader, "Ops DevOps", "Epic",
+                                          {"state": "New"})
+
+    with user.client:
+        priority.value = 2
+    _click(user, _button(card, "Save"))
+    await user.should_see("Defaults saved for 'Ops DevOps' (all types)")
+
+    assert yaml.safe_load((app_on_pg.settings / "tracker_defaults.yml").read_text("utf-8")) == {
+        "trackers": {"Other": {"*": {"priority": 4}},
+                     "Ops DevOps": {"Epic": {"state": "New"}, "*": {"priority": 2}}}}
+
+
+@on_a_page
+async def test_removing_the_default_assignee_clears_the_default(app_on_pg, user):
+    from nicegui import ui
+
+    await _open(user, "/settings")
+    # The template's Example Customer A, its default alice.
+    chip = next(e for e in _of(user, ui.label)
+                if e.text == "alice@company.com").parent_slot.parent
+    [default] = [e for e in _of(user, ui.select) if e.props.get("label") == "Default Assignee"]
+    assert default.value == "alice@company.com"
+
+    _click(user, next(e for e in chip.descendants() if isinstance(e, ui.button)))
+
+    await _until(lambda: not [e for e in _of(user, ui.label) if e.text == "alice@company.com"],
+                 "alice's chip to go")
+    stored = yaml.safe_load((app_on_pg.settings / "devops_contacts.yml").read_text("utf-8"))
+    entry = stored["customers"]["Example Customer A"]
+    assert entry["assignees"] == ["bob@company.com", "charlie@company.com"]
+    assert entry["default_assignee"] is None
+    [default] = [e for e in _of(user, ui.select) if e.props.get("label") == "Default Assignee"]
+    assert default.value is None and default.options == entry["assignees"]
 
 
 # ── fix 10: Theme's Chip background ─────────────────────────────────────────

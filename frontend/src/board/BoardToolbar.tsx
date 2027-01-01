@@ -7,6 +7,17 @@
  *   it, in the user's zone; and Sync now. While a sync runs, whoever started
  *   it, both read "Syncing…" and the button is disabled, as it is until the
  *   trackers are ready.
+ * - **AddWorkItemButton**, after it (spec next-ui-build-8 D12, ticket 13;
+ *   decision 57's Q1, Q4; the mockup, Main.dc.html 106, 857–876), while there
+ *   is a board to show: "Add work item", which opens the add form with the
+ *   tab's customer, its tracker project and the type shown (the type chips',
+ *   also in the Hierarchy); on the combined board with no customer (Customer
+ *   empty and required), unless every tab is one customer's, the user's one
+ *   tracker customer, which it presets then (no project or type). On the
+ *   Hierarchy with an item focused it reads "Add under #<id>": that item the
+ *   parent, the level below it the type (HierarchyView.tsx's `onAddUnder`).
+ *   None while the tab's tracker is not connected (its banner explains), nor
+ *   on a combined board none of whose trackers is.
  * - **BoardNotice**, instead of the toolbar while there is no board to show:
  *   "Connecting to your trackers…", the first sync's "Syncing…" with nothing
  *   cached, or "No customers with tracker data available." (NiceGUI's text)
@@ -40,6 +51,7 @@ import {
 import { Link } from "react-router";
 import { Icon } from "../shell/icons";
 import { slate } from "../theme";
+import type { NewItem } from "./Card";
 import type { BoardFilters, BoardView } from "./types";
 import type { BoardTab, SyncNow, SyncStatus } from "./useBoard";
 
@@ -63,6 +75,7 @@ export const SEARCH_LABEL = "Search the board";
 export const SEARCH_PLACEHOLDER = "Title, #id, assignee, parent…";
 export const INCL_DONE = "Incl. done";
 export const COMBINED = "Combined";
+export const ADD_WORK_ITEM = "Add work item";
 
 /** The mockup's "Not connected" on a tab (Tailwind's orange-300). */
 const NOT_CONNECTED_COLOUR = "#fdba74";
@@ -87,6 +100,11 @@ function lastSyncText(iso: string): string {
   const clock = wallClock(iso);
   if (!clock) return iso;
   return `${clock.day} ${MONTHS[clock.month - 1]} ${clock.year}, ${clock.time}`;
+}
+
+/** "Add under #207": the focused Hierarchy's add. */
+function addUnderText(parent: number): string {
+  return `Add under #${parent}`;
 }
 
 /** The last sync that ended, incremental or full; null for none since the trackers connected. */
@@ -272,6 +290,57 @@ export function SyncLine({ status, sync }: SyncLineProps) {
         {sync.busy ? SYNCING : SYNC_NOW}
       </Button>
     </div>
+  );
+}
+
+// ── Add work item ───────────────────────────────────────────────────────────
+
+export interface AddWorkItemButtonProps {
+  view: BoardView;
+  /** GET /api/board's tabs. */
+  tabs: readonly BoardTab[];
+  /** The tab shown. */
+  tab: BoardTab;
+  /** What the views show: the tab's type, and whether Combined applies. */
+  filters: BoardFilters;
+  /**
+   * The Hierarchy's focused item, as the add under it (HierarchyView.tsx's
+   * `onAddUnder`); null without one. Only the Hierarchy's counts.
+   */
+  under: NewItem | null;
+  /** Open the add form with these presets. */
+  onAdd: (item: NewItem) => void;
+}
+
+/** What the toolbar's add presets; null where it shows not (no connected tracker to add to). */
+function toolbarAdd({ view, tabs, tab, filters, under }: AddWorkItemButtonProps): NewItem | null {
+  if (filters.combined) {
+    if (!tabs.some((each) => each.connected)) return null;
+    // The user's one tracker customer is preset; with several, Customer starts empty.
+    const customers = new Set(tabs.map((each) => each.customer_id));
+    return customers.size === 1 ? { customerId: tab.customer_id } : {};
+  }
+  if (!tab.connected) return null;
+  if (view === "hierarchy" && under !== null) return under;
+  return {
+    customerId: tab.customer_id,
+    project: tab.project ?? undefined,
+    type: filters.type ?? undefined,
+  };
+}
+
+/** Add work item, or "Add under #<id>" on a focused Hierarchy; none for a tracker not connected. */
+export function AddWorkItemButton(props: AddWorkItemButtonProps) {
+  const item = toolbarAdd(props);
+  if (item === null) return null;
+  return (
+    <Button
+      appearance="primary"
+      icon={<Icon name="plus" size={16} strokeWidth={2} />}
+      onClick={() => props.onAdd(item)}
+    >
+      {item.parent === undefined ? ADD_WORK_ITEM : addUnderText(item.parent)}
+    </Button>
   );
 }
 

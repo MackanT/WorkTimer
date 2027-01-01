@@ -8,13 +8,21 @@
  *   label and its type ("Demo Webshop · Webshop · User Story");
  * - the priority dot (an image named "Priority: High", 1 Critical … 4 Low;
  *   none without a priority), the id, and "✓ Done" in a split column's Done
- *   half; at the end the ⋮ menu, "More for #<id>", on every width:
+ *   half; at the end its ＋ and the ⋮ menu, "More for #<id>", on every width:
+ *   - ＋, "Add <type> under #<id>" (spec next-ui-build-8 D12, ticket 13): the
+ *     add form for a new item on the level below the card's (`child_level`'s
+ *     type, "Add Task under #103"), the card its parent, in its customer's
+ *     tracker project (`onAdd`). None on the lowest level, and none without
+ *     `onAdd` (Columns.tsx gives it only to the cards of a connected
+ *     tracker; the dragged copy has none);
  *   - MOVE TO (a group named "Move to"): the board's columns other than its
  *     own, then its Done column where there is one (`moves`, useMove's
  *     moveTargets), each calling `onMove`;
  *   - "Open in Azure DevOps / Jira / Demo": a link to GET
  *     /api/work-items/{customer_id}/{item_id}/open (spec D8, which answers
  *     303 to the item's page) in a new tab, so no popup is blocked;
+ *   - "Add <type>" ("Add Task"), where the card has its ＋: the same add,
+ *     always in the menu, for touch;
  * - the title, a button that opens the item (`onOpen`: the update drawer,
  *   ticket 17);
  * - the parent line, "<type> #<id> – <title>";
@@ -38,6 +46,7 @@
  */
 import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import {
+  Button,
   createFocusOutlineStyle,
   makeStyles,
   Menu,
@@ -67,6 +76,19 @@ export type BoardCard = components["schemas"]["BoardCard"];
 /** A tracker's kind, as GET /api/board's tabs give it. */
 export type TrackerKind = NonNullable<BoardTab["kind"]>;
 
+/**
+ * A new item's presets, as the add form takes them (FormHost's addWorkItem
+ * request): the customer's key (none: Customer starts empty), one of its
+ * tracker projects (none: its main one), the type and the parent (an item's
+ * id in the customer's tracker).
+ */
+export interface NewItem {
+  customerId?: number;
+  project?: string;
+  type?: string;
+  parent?: number;
+}
+
 export const UNASSIGNED = "Unassigned";
 export const DONE_HALF = "✓ Done";
 /** The ⋮ menu's group of the columns a card can move to (drawn as MOVE TO). */
@@ -91,6 +113,16 @@ function idText(id: number): string {
 /** "Open in Azure DevOps" (Jira, Demo); "Open in its tracker" when the customer has none any more. */
 function openInText(kind: TrackerKind | null): string {
   return `Open in ${kind === null ? "its tracker" : TRACKER_NAMES[kind]}`;
+}
+
+/** The ⋮ menu's add: "Add Task". */
+function addText(type: string): string {
+  return `Add ${type}`;
+}
+
+/** The ＋'s name: "Add Task under #103". */
+function addUnderText(type: string, id: number): string {
+  return `${addText(type)} under ${idText(id)}`;
 }
 
 /** The children line: "3 Tasks", "1 Task" (the level's name and its type). */
@@ -201,6 +233,15 @@ const useStyles = makeStyles({
     width: "28px",
     height: "28px",
     margin: "-4px -4px -4px 0",
+    color: slate[300],
+  },
+  // The ＋ beside it, as small.
+  add: {
+    flexShrink: 0,
+    minWidth: "28px",
+    width: "28px",
+    height: "28px",
+    margin: "-4px 0",
     color: slate[300],
   },
   title: {
@@ -317,6 +358,11 @@ export interface CardProps {
   moves: MoveTarget[];
   /** Move the card (Move to…). */
   onMove: (to: MoveTarget) => void;
+  /**
+   * Open the add form for an item under this card (its ＋ and the ⋮ menu's
+   * Add <type>); none, neither shows (a tracker not connected, the dragged copy).
+   */
+  onAdd?: (item: NewItem) => void;
   /** Its parts for dragging it; none where it does not drag (a tracker not connected). */
   drag?: CardDrag;
   /**
@@ -336,6 +382,7 @@ export function Card({
   onOpen,
   moves,
   onMove,
+  onAdd,
   drag,
   refocus,
 }: CardProps) {
@@ -347,6 +394,17 @@ export function Card({
   const priority = card.priority === null ? null : PRIORITIES[card.priority];
   const open = (id: number) => onOpen({ customerId: card.customer_id, id });
   const href = buildUrl(OPEN_ROUTE, { customer_id: card.customer_id, item_id: card.id });
+  // An item on the level below, the card its parent: none on the lowest level.
+  const addType = onAdd === undefined ? null : (card.child_level?.type ?? null);
+  const add = () => {
+    if (addType === null) return;
+    onAdd?.({
+      customerId: card.customer_id,
+      project: card.project ?? undefined,
+      type: addType,
+      parent: card.id,
+    });
+  };
 
   const article = useRef<HTMLElement | null>(null);
   const more = useRef<HTMLButtonElement>(null);
@@ -403,6 +461,17 @@ export function Card({
         </span>
         {card.done_half && <span className={styles.doneHalf}>{DONE_HALF}</span>}
         <span className={styles.spacer} />
+        {addType !== null && (
+          <Button
+            appearance="subtle"
+            size="small"
+            className={styles.add}
+            icon={<Icon name="plus" size={18} strokeWidth={2} />}
+            aria-label={addUnderText(addType, card.id)}
+            title={addUnderText(addType, card.id)}
+            onClick={add}
+          />
+        )}
         <Menu positioning={{ position: "below", align: "end" }}>
           <MenuTrigger disableButtonEnhancement>
             <MenuButton
@@ -439,6 +508,11 @@ export function Card({
               >
                 {openInText(kind)}
               </MenuItemLink>
+              {addType !== null && (
+                <MenuItem icon={<Icon name="plus" size={18} strokeWidth={2} />} onClick={add}>
+                  {addText(addType)}
+                </MenuItem>
+              )}
             </MenuList>
           </MenuPopover>
         </Menu>

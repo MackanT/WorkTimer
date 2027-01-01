@@ -11,7 +11,11 @@ never connecting).
 The user's tracker connection restarts after an add with a tracker, an
 update that touches it and an enable (C8), and not otherwise; request ids
 make a repeat count once, per user; row-level security makes another user's
-customer not found. NiceGUI's insert_customer is as it was (C5).
+customer not found. NiceGUI's insert_customer is as it was (C5). A rename
+carries the customer's contacts, assignees and default assignee to the new
+name in the signed-in user's devops_contacts.yml (spec next-ui-build-8 D3);
+a refused one moves nothing, and a new name with contacts of its own keeps
+them, with a warning.
 
 The app is put together as main.py does it (main.install_routes) on a plain
 FastAPI app; its users live on throwaway databases of the dev Postgres, hosted
@@ -32,6 +36,7 @@ import main
 from _access import ADA, BOB, CONFIG, token, verifier
 from src import api, auth
 from src import globals as wt_globals
+from src import work_item_settings as wis
 from src.api import routes_customers
 from src.api.requests import RequestIds
 from src.auth import ACCESS_HEADER, AuthConfig
@@ -763,6 +768,122 @@ def test_a_repeated_update_with_the_same_request_id_counts_once(client, app_db, 
     assert again.json() == first.json()
     assert db.get_customer_details(acme).tracker_project == "Web"  # not changed again
     assert restarts == [1]
+
+
+# ── A rename carries the contacts (spec next-ui-build-8 D3) ────────────────
+
+
+def _contacts_of(user_key: int, customer: str) -> wis.Contacts:
+    """The customer's contacts, assignees and default in the user's own
+    devops_contacts.yml, read fresh."""
+    return wis.customer_contacts(core_app.get_config_loader(user_key), customer)
+
+
+def _give_contacts(user_key: int, customer: str, *people: str) -> None:
+    """Each of `people` as the customer's contact and assignee, the first its
+    default assignee, in the user's own file."""
+    loader = core_app.get_config_loader(user_key)
+    wis.add_people(loader, customer, "contacts", people)
+    wis.add_people(loader, customer, "assignees", people)
+    wis.set_default_assignee(loader, customer, people[0])
+
+
+@pytest.mark.postgres
+def test_a_rename_carries_the_customers_contacts_assignees_and_default(client, app_db,
+                                                                       tmp_path, caplog):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _give_contacts(1, "Acme", "ada@acme.test", "bo@acme.test")
+    _give_contacts(1, "Globex", "gus@globex.test")
+    acme, globex = _contacts_of(1, "Acme"), _contacts_of(1, "Globex")
+
+    response = client.put(f"/api/customers/{_customer(db, 'Acme')}",
+                          json=_update(db, "Acme", name=" Acme AB "))
+
+    assert (response.status_code, response.json()["name"]) == (200, "Acme AB")
+    assert _contacts_of(1, "Acme AB") == acme  # under the name as stored
+    assert _contacts_of(1, "Acme") == wis.Contacts()
+    assert _contacts_of(1, "Globex") == globex
+    cached = core_app.get_config_loader(1).get("devops_contacts").customers  # NiceGUI's copy
+    assert (cached["Acme AB"].default_assignee, "Acme" in cached) == ("ada@acme.test", False)
+    assert not [r for r in caplog.records if r.name.startswith("Settings.")]  # no warning
+
+
+@pytest.mark.postgres
+def test_an_update_keeping_the_name_moves_nothing(client, app_db, tmp_path):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _give_contacts(1, "Acme", "ada@acme.test")
+    path = core_app.get_config_loader(1).user_path(wis.CONTACTS_FILE)
+    before = path.read_text("utf-8")
+
+    response = client.put(f"/api/customers/{_customer(db, 'Acme')}",
+                          json=_update(db, "Acme", expected_work_pct=50))
+
+    assert response.status_code == 200
+    assert path.read_text("utf-8") == before
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("name", ["Globex", "Old"])  # another customer's, enabled or not
+def test_a_refused_rename_moves_no_contacts(client, app_db, tmp_path, name):
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _give_contacts(1, "Acme", "ada@acme.test")
+    path = core_app.get_config_loader(1).user_path(wis.CONTACTS_FILE)
+    before = path.read_text("utf-8")
+
+    response = client.put(f"/api/customers/{_customer(db, 'Acme')}",
+                          json=_update(db, "Acme", name=name))
+
+    assert response.status_code == 409
+    assert path.read_text("utf-8") == before
+    assert _contacts_of(1, "Acme").assignees == ("ada@acme.test",)
+
+
+@pytest.mark.postgres
+def test_a_new_name_with_contacts_of_its_own_keeps_them_and_the_rename_is_done(
+        client, app_db, tmp_path, caplog):
+    """Contacts left under a name no customer has now (Hooli, renamed away
+    before): the rename is done, nothing is merged, and the user's log
+    says why the contacts stayed."""
+    db = _data_layer(1, tmp_path)
+    _seed(db)
+    _give_contacts(1, "Acme", "ada@acme.test")
+    _give_contacts(1, "Hooli", "hal@hooli.test")
+    acme, hooli = _contacts_of(1, "Acme"), _contacts_of(1, "Hooli")
+
+    response = client.put(f"/api/customers/{_customer(db, 'Acme')}",
+                          json=_update(db, "Acme", name="Hooli"))
+
+    assert (response.status_code, response.json()["name"]) == (200, "Hooli")
+    assert (_contacts_of(1, "Hooli"), _contacts_of(1, "Acme")) == (hooli, acme)
+    assert [(r.levelno, r.getMessage()) for r in caplog.records
+            if r.name == "Settings.user1"] == [
+        (logging.WARNING,
+         "Customer renamed to 'Hooli', but 'Hooli' has contacts and assignees of its own: they "
+         "are kept, and those of 'Acme' stay under 'Acme' in devops_contacts.yml")]
+
+
+@pytest.mark.postgres
+def test_a_rename_moves_the_signed_in_users_own_contacts(client, app_db, hosted, tmp_path):
+    ada = {ACCESS_HEADER: token(sub=ADA)}
+    her_key = client.get("/api/me", headers=ada).json()["user_key"]
+    hers = _data_layer(her_key, tmp_path)
+    hers.insert_customer("Acme", "2026-01-01", 500)
+    _seed(_data_layer(1, tmp_path))
+    _give_contacts(her_key, "Acme", "ada@hers.test")
+    _give_contacts(1, "Acme", "ada@acme.test")
+    owners = core_app.get_config_loader(1).user_path(wis.CONTACTS_FILE).read_text("utf-8")
+
+    response = client.put(f"/api/customers/{_customer(hers, 'Acme')}", headers=ada,
+                          json=_update(hers, "Acme", name="Acme AB"))
+
+    assert response.status_code == 200
+    assert _contacts_of(her_key, "Acme AB").assignees == ("ada@hers.test",)
+    assert _contacts_of(her_key, "Acme") == wis.Contacts()
+    assert core_app.get_config_loader(1).user_path(wis.CONTACTS_FILE).read_text(
+        "utf-8") == owners  # user 1's Acme keeps its own
 
 
 # ── GET /api/trackers, GET /api/trackers/{name}/projects ────────────────────

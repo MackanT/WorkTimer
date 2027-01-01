@@ -5,8 +5,9 @@
  * a tracker added showing in the list; Sync now and Full sync on the seed's
  * Demo tracker, each reading "Syncing…" / "Syncing everything…" while it runs,
  * notified when done, with its time updated (each sync told from those before
- * it by its time against the click's, ticket 16); the Work item settings' link to
- * the old Settings on its Trackers tab; and the section at a phone's width.
+ * it by its time against the click's, ticket 16); no Work item settings card,
+ * as they have a section of their own (spec next-ui-build-8 D17); and the
+ * section at a phone's width.
  *
  * The specs share one seeded database: the tracker added here is this spec's
  * own (a made-up name and site, on no customer, so no connection is ever made
@@ -266,21 +267,20 @@ test("Sync now and Full sync each read Syncing… while they run, then notify, t
   await expect(shownTime(sync, "Last sync")).toHaveText(syncText(full.last_sync!, day));
 });
 
-test("Work item settings' link loads the old Settings on its Trackers tab", async ({ page }) => {
+test("has no Work item settings card: its cards are Tracker connections and Sync", async ({
+  page,
+}) => {
   const section = await openTrackers(page);
-  const workItems = card(section, "Work item settings");
-  await expect(workItems).toContainText(
-    "Form defaults, description templates, contacts, assignees and tags move here with " +
-      "the Board. Until then they're in the old Settings.",
-  );
-  const link = workItems.getByRole("link", { name: "Open the old Settings" });
-  await expect(link).toHaveAttribute("href", "/settings?tab=devops");
-  const loaded = await page.evaluate(() => performance.timeOrigin);
+  await expect(card(section, "Sync").getByRole("button", { name: "Full sync" })).toBeVisible();
 
-  await link.click();
-
-  await expect(page).toHaveURL(/\/settings\?tab=devops$/);
-  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(loaded);
+  await expect(section.getByRole("region")).toHaveCount(2);
+  await expect(section.getByRole("heading", { level: 3 })).toHaveText([
+    "Tracker connections",
+    "Sync",
+  ]);
+  await expect(card(section, "Work item settings")).toHaveCount(0);
+  await expect(section.getByRole("link", { name: "Open the old Settings" })).toHaveCount(0);
+  await expect(section.locator("a[href='/settings?tab=devops']")).toHaveCount(0);
 });
 
 test.describe("at a phone's width", () => {
@@ -293,9 +293,6 @@ test.describe("at a phone's width", () => {
       connections.getByRole("button", { name: "Demo tracker", exact: true }),
     ).toBeVisible();
     await expect(card(section, "Sync").getByRole("button", { name: "Full sync" })).toBeVisible();
-    await expect(
-      card(section, "Work item settings").getByRole("link", { name: "Open the old Settings" }),
-    ).toBeVisible();
 
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,

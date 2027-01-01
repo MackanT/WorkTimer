@@ -15,14 +15,24 @@
  *   (`data-depth`), whatever its level.
  * - **Links** open in a new tab, unless the caller draws them otherwise
  *   (`components`: Help's go where markdown.ts's docLink says).
+ * - **The trackers' images** (spec next-ui-build-8 D14): an image whose
+ *   address is an https URL with Azure DevOps' `/_apis/wit/attachments/` or
+ *   Jira Cloud's `/rest/api/3/attachment/` in it needs the tracker's token,
+ *   which the browser doesn't have, so it is drawn from the app's proxy,
+ *   `/api/work-item-images/attachment?url=<the URL, encoded>`, which fetches
+ *   it through the user's own connection that owns it
+ *   (src/api/routes_work_item_images.py), as markdown_utils.py's
+ *   `_proxy_devops_attachment` does for NiceGUI. The text keeps the
+ *   tracker's URL; every other image is drawn as written.
  * - Help adds its heading ids (`remarkPlugins`).
  *
  * The element is the caller's (`as`: Help's doc is an article named by the
  * doc), with nothing around the text: Help's tests find no other element in
- * it. Help (Settings › Help) and the update drawer's Preview (forms/
- * WorkItemForm.tsx, which loads this lazily) draw with it. react-markdown and
- * its packages are the build's `markdown` chunk (vite.config.ts), which loads
- * with them alone.
+ * it. Three draw with it: Help (Settings › Help), the description's Preview
+ * (forms/DescriptionField.tsx, in the add form and the update drawer) and the
+ * update drawer's comments (forms/WorkItemComments.tsx); the last two load
+ * this lazily. react-markdown and its packages are the build's `markdown`
+ * chunk (vite.config.ts), which loads with them alone.
  */
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { createContext, useContext, type ComponentProps, type Ref } from "react";
@@ -193,7 +203,30 @@ function Table({ children }: ComponentProps<"table">) {
   );
 }
 
-/** How the headings, links and tables are drawn, unless the caller says otherwise. */
+/**
+ * An image address that is a tracker's attachment: Azure DevOps' or Jira
+ * Cloud's, over https (markdown_utils.py's rule for NiceGUI's preview).
+ */
+const TRACKER_ATTACHMENT =
+  /^https:\/\/.*(?:\/_apis\/wit\/attachments\/|\/rest\/api\/3\/attachment\/)/;
+
+/** The app's proxy for a tracker's attachment (GET /api/work-item-images/attachment). */
+const ATTACHMENT_PROXY = "/api/work-item-images/attachment?url=";
+
+/**
+ * An image of the text: a tracker's attachment from the app's proxy, any
+ * other as written. An address react-markdown emptied (a script's) leaves it
+ * without one, so the browser asks for nothing.
+ */
+function TextImage({ src, alt, title }: ComponentProps<"img">) {
+  const shown =
+    typeof src === "string" && TRACKER_ATTACHMENT.test(src)
+      ? ATTACHMENT_PROXY + encodeURIComponent(src)
+      : src;
+  return <img src={shown || undefined} alt={alt} title={title} />;
+}
+
+/** How the headings, links, tables and images are drawn, unless the caller says otherwise. */
 const COMPONENTS: Components = {
   h1: Heading,
   h2: Heading,
@@ -203,6 +236,7 @@ const COMPONENTS: Components = {
   h6: Heading,
   a: NewTabLink,
   table: Table,
+  img: TextImage,
 };
 
 export interface MarkdownProps {

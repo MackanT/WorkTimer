@@ -11,6 +11,12 @@
  *   title, and "Open in Azure DevOps / Jira / Demo" ("Open in its tracker"
  *   when the customer has none any more): a link to GET …/open, which answers
  *   303 to the item's page, in a new tab, so no popup is blocked.
+ * - **Create branch** (spec next-ui-build-8 D13, ticket 14) beside it, for an
+ *   item whose tracker makes git branches (the detail's `branches`: Azure
+ *   Repos, the Demo Webshop; never while it is not connected): it opens
+ *   BranchDialog.tsx over the drawer, which makes the branch and links it to
+ *   the item. Esc there closes the dialog, not the drawer; nothing the drawer
+ *   holds changes.
  * - **Loading:** GET /api/work-items/{customer_id}/{item_id} (boardKeys'
  *   workItemKey), skeleton rows meanwhile. Each opening loads it anew (a
  *   cached detail is stale: the form waits for this opening's), and nothing
@@ -27,10 +33,13 @@
  *   Assigned To lists Unassigned, then the options (the template's own
  *   "unassigned" left out: Unassigned is the one way to clear it), the
  *   current one chosen. Priority is 1 Critical … 4 Low.
- * - **Description:** a tablist named "Description", Write (a plain text box)
- *   and Preview (shell/Markdown.tsx, as Help draws its docs, raw HTML left
- *   out; loaded when first shown, so react-markdown stays out of the pages
- *   that never preview). It may be empty: "No description." then.
+ * - **Description** (DescriptionField.tsx, spec next-ui-build-8 ticket 10):
+ *   Write and Preview, and while the tracker is connected "Insert image" and
+ *   an image pasted into the Write box, each uploaded at once on the item
+ *   (its id known: no staging, on Azure and Jira alike; every tracker kind
+ *   takes attachments) and put in the text at the cursor. It may be empty:
+ *   "No description." then. While an image uploads Update waits, so what it
+ *   sends never leaves the image out.
  * - **Comments** (WorkItemComments.tsx, ticket 18): under the description,
  *   their thread asked for when the drawer opens, and "Add a comment…" with
  *   Send, posted at once, apart from Update.
@@ -71,7 +80,6 @@
  */
 import {
   Button,
-  createFocusOutlineStyle,
   Field,
   makeStyles,
   mergeClasses,
@@ -81,12 +89,10 @@ import {
   Select,
   Skeleton,
   SkeletonItem,
-  Spinner,
-  Textarea,
   tokens,
 } from "@fluentui/react-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState } from "react";
 import { api, ApiError, buildUrl, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
@@ -98,6 +104,8 @@ import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";
 import { slate } from "../theme";
+import { BranchDialog, CREATE_BRANCH } from "./BranchDialog";
+import { DESCRIPTION, DescriptionField } from "./DescriptionField";
 import {
   DISCARD,
   FormDrawer,
@@ -120,9 +128,6 @@ export const LOAD_ERROR = "Could not load the work item";
 export const DISCARD_UNSAVED = "Discard unsaved changes?";
 export const DISCARD_UNSAVED_TEXT = "Your changes to this work item aren’t saved.";
 export const UNASSIGNED = "Unassigned";
-export const DESCRIPTION = "Description";
-export const DESCRIPTION_PLACEHOLDER = "Markdown: ## for a heading, - for a list, **bold**";
-export const NO_DESCRIPTION = "No description.";
 export const NO_CHANGES = "No changes yet.";
 /** The footer while no field changed and a comment is typed; after Update, the box's note. */
 export const COMMENT_NOT_SENT = "Comment not sent yet";
@@ -138,12 +143,6 @@ const OPEN_ROUTE = "/api/work-items/{customer_id}/{item_id}/open";
 
 /** A refusal: the tracker's, or no connection (some fields may have saved before it). */
 const REFUSED = 409;
-
-/** The description's ground (the mockup's), a step below the drawer's slate-900. */
-const PREVIEW_GROUND = "#0b1222";
-
-/** The drawer's title is an h2 (Fluent's DrawerHeaderTitle): the preview's # is an h3. */
-const TITLE_HEADING_LEVEL = 2;
 
 function doneHalfText(column: string): string {
   return `In the Done half of ${column}. It stays there unless you change the column.`;
@@ -255,9 +254,6 @@ function tabOf(
   return own.find((tab) => tab.project === detail.project) ?? own[0];
 }
 
-/** The Markdown renderer, loaded with the first Preview (the build's `markdown` chunk). */
-const Markdown = lazy(() => import("../shell/Markdown").then((m) => ({ default: m.Markdown })));
-
 const useStyles = makeStyles({
   // The header's line: the priority dot, "#103 · USER STORY" and the customer's badge.
   eyebrow: {
@@ -317,66 +313,6 @@ const useStyles = makeStyles({
     gap: "12px",
   },
   fieldsPhone: { gridTemplateColumns: "minmax(0, 1fr)" },
-  description: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  },
-  descriptionHead: {
-    display: "flex",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: "8px",
-  },
-  label: { fontWeight: tokens.fontWeightSemibold },
-  // Write / Preview: two tabs in one outlined box, the one shown light on dark
-  // text (the mockup's, as the Board's view toggle).
-  tabs: {
-    display: "flex",
-    border: `${tokens.strokeWidthThin} solid ${slate[600]}`,
-    borderRadius: tokens.borderRadiusMedium,
-    overflow: "hidden",
-  },
-  tab: {
-    height: "28px",
-    padding: "0 12px",
-    border: "none",
-    backgroundColor: "transparent",
-    color: slate[300],
-    fontFamily: "inherit",
-    fontSize: "13px",
-    fontWeight: tokens.fontWeightSemibold,
-    cursor: "pointer",
-    ":hover": {
-      backgroundColor: tokens.colorSubtleBackgroundHover,
-      color: tokens.colorNeutralForeground1,
-    },
-    ...createFocusOutlineStyle(),
-  },
-  tabShown: {
-    backgroundColor: slate[100],
-    color: slate[900],
-    cursor: "default",
-    ":hover": { backgroundColor: slate[100], color: slate[900] },
-  },
-  // The Write box spans the panel, as Preview does: Fluent's Textarea is
-  // inline at its default width unless stretched, and no Field stretches this one.
-  textareaRoot: { width: "100%" },
-  textarea: {
-    height: "200px",
-    lineHeight: "20px",
-    fontFamily: tokens.fontFamilyMonospace,
-    fontSize: "13px",
-  },
-  textareaPhone: { height: "180px" },
-  preview: {
-    minHeight: "120px",
-    padding: "10px 12px",
-    border: `${tokens.strokeWidthThin} solid ${slate[700]}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: PREVIEW_GROUND,
-  },
-  none: { margin: 0, color: slate[400] },
   sends: {
     flexGrow: 1,
     flexShrink: 1,
@@ -428,6 +364,10 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const [kept, setKept] = useState(false);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An image is on its way into the description: Update waits for it.
+  const [uploading, setUploading] = useState(false);
+  // Create branch's dialog is open over the drawer.
+  const [branching, setBranching] = useState(false);
   const save = useMutation({
     mutationFn: (body: UpdateWorkItem) =>
       api.patch("/api/work-items/{customer_id}/{item_id}", {
@@ -460,7 +400,7 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
   const leave = () => (unsaved ? setAsking(true) : onClose());
 
   const submit = () => {
-    if (!loaded || !values || !dirty || !connected || busy || reloading) return;
+    if (!loaded || !values || !dirty || !connected || busy || reloading || uploading) return;
     setError(null);
     save.mutate(bodyOf(changed, values), {
       onSuccess: (answer) => {
@@ -518,7 +458,11 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
           Cancel
         </Button>
         {connected && (
-          <Button appearance="primary" disabled={!dirty || busy || reloading} onClick={submit}>
+          <Button
+            appearance="primary"
+            disabled={!dirty || busy || reloading || uploading}
+            onClick={submit}
+          >
             Update
           </Button>
         )}
@@ -534,15 +478,26 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
       eyebrow={loaded && <Eyebrow detail={loaded} tab={tabOf(tabs, loaded)} />}
       actions={
         loaded && (
-          <Button
-            as="a"
-            href={buildUrl(OPEN_ROUTE, { customer_id: loaded.customer_id, item_id: loaded.id })}
-            target="_blank"
-            rel="noopener noreferrer"
-            icon={<Icon name="external" size={16} />}
-          >
-            {openInText(loaded.kind)}
-          </Button>
+          <>
+            <Button
+              as="a"
+              href={buildUrl(OPEN_ROUTE, { customer_id: loaded.customer_id, item_id: loaded.id })}
+              target="_blank"
+              rel="noopener noreferrer"
+              icon={<Icon name="external" size={16} />}
+            >
+              {openInText(loaded.kind)}
+            </Button>
+            {connected && loaded.branches && (
+              <Button
+                icon={<Icon name="branch" size={16} />}
+                disabled={busy}
+                onClick={() => setBranching(true)}
+              >
+                {CREATE_BRANCH}
+              </Button>
+            )}
+          </>
         )
       }
       width={640}
@@ -604,10 +559,13 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
               onChange={(value) => edit("priority", value)}
             />
           </div>
-          <Description
+          <DescriptionField
             value={values.description}
             disabled={locked}
             onChange={(value) => edit("description", value)}
+            // On the item itself, while its tracker is connected (every kind takes attachments).
+            images={connected ? { customerId: loaded.customer_id, itemId: loaded.id } : null}
+            onUploadingChange={setUploading}
           />
           {error && (
             <MessageBar intent="error">
@@ -639,6 +597,13 @@ export function WorkItemForm({ item, onClose }: WorkItemFormProps) {
         note={kept ? COMMENT_NOT_SENT : null}
         boxRef={commentBox}
       />
+      {/* Inside the drawer, so its Esc is the dialog's and never reaches the drawer. */}
+      {branching && loaded && (
+        <BranchDialog
+          item={{ customerId: loaded.customer_id, id: loaded.id }}
+          onClose={() => setBranching(false)}
+        />
+      )}
     </FormDrawer>
   );
 }
@@ -714,94 +679,5 @@ function Choice({ label, value, options, hint, disabled, onChange }: ChoiceProps
         ))}
       </Select>
     </Field>
-  );
-}
-
-type DescriptionTab = "write" | "preview";
-
-const DESCRIPTION_TABS: readonly { tab: DescriptionTab; label: string }[] = [
-  { tab: "write", label: "Write" },
-  { tab: "preview", label: "Preview" },
-];
-
-interface DescriptionProps {
-  value: string;
-  disabled: boolean;
-  onChange: (value: string) => void;
-}
-
-/** The description: Write (a text box) and Preview (as Help draws its docs). */
-function Description({ value, disabled, onChange }: DescriptionProps) {
-  const styles = useStyles();
-  const phone = usePhoneLayout();
-  const id = useId();
-  const [shown, setShown] = useState<DescriptionTab>("write");
-  const tabRefs = useRef<Partial<Record<DescriptionTab, HTMLButtonElement | null>>>({});
-  const tabId = (tab: DescriptionTab) => `${id}-${tab}`;
-  const panelId = `${id}-panel`;
-
-  // The arrows move between the two tabs, as a tablist's do.
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const next: DescriptionTab = shown === "write" ? "preview" : "write";
-    setShown(next);
-    tabRefs.current[next]?.focus();
-  };
-
-  return (
-    <div className={styles.description}>
-      <div className={styles.descriptionHead}>
-        <span className={styles.label}>{DESCRIPTION}</span>
-        <span className={styles.spacer} />
-        <div role="tablist" aria-label={DESCRIPTION} className={styles.tabs} onKeyDown={onKeyDown}>
-          {DESCRIPTION_TABS.map(({ tab, label }) => {
-            const selected = tab === shown;
-            return (
-              <button
-                key={tab}
-                ref={(button) => {
-                  tabRefs.current[tab] = button;
-                }}
-                type="button"
-                role="tab"
-                id={tabId(tab)}
-                aria-selected={selected}
-                aria-controls={panelId}
-                tabIndex={selected ? 0 : -1}
-                className={mergeClasses(styles.tab, selected && styles.tabShown)}
-                onClick={() => setShown(tab)}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      <div role="tabpanel" id={panelId} aria-labelledby={tabId(shown)}>
-        {shown === "write" ? (
-          <Textarea
-            aria-label={DESCRIPTION}
-            value={value}
-            placeholder={DESCRIPTION_PLACEHOLDER}
-            resize="vertical"
-            disabled={disabled}
-            className={styles.textareaRoot}
-            textarea={{ className: mergeClasses(styles.textarea, phone && styles.textareaPhone) }}
-            onChange={(_, data) => onChange(data.value)}
-          />
-        ) : (
-          <div className={styles.preview} data-preview="">
-            {value.trim() === "" ? (
-              <p className={styles.none}>{NO_DESCRIPTION}</p>
-            ) : (
-              <Suspense fallback={<Spinner size="tiny" label="Loading the preview…" />}>
-                <Markdown under={TITLE_HEADING_LEVEL}>{value}</Markdown>
-              </Suspense>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
   );
 }

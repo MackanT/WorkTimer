@@ -1,11 +1,15 @@
 """One work item's API (spec next-ui-build-7 D8, ticket 11): the routes behind
-the Board's update drawer, its moves, its comments and Open in tracker,
-under /api/work-items/{customer_id}/{item_id}.
+the Board's update drawer, its moves, its comments, Open in tracker and its
+branches (spec next-ui-build-8 D8, ticket 08), under
+/api/work-items/{customer_id}/{item_id}.
 
 - GET answers the item for the update drawer (WorkItemDetail): work_items.load's
   detail (the tracker's live values written through to the copy, or the
   cached values with connected false or the reason), its tracker's name, type
-  and connection, and what its fields offer (work_items.options): the states
+  and connection, whether that tracker makes git branches (its capability
+  `branches`, which tells the Demo's Webshop from its Helpdesk where the kind
+  can't; false while not connected), and what its fields offer
+  (work_items.options): the states
   of its type, the board columns (none on the task level or where the status
   is the column, Jira) and the assignees from the user's contacts list, read
   from disk, plus the current one.
@@ -27,6 +31,20 @@ under /api/work-items/{customer_id}/{item_id}.
 - GET …/open answers 303 to the item's page in its tracker (a link the page
   opens in a new tab, so no popup is blocked), or 404 "Could not build the
   <tracker> address for #<id>".
+- GET …/branches answers what a branch for the item can be made of, through
+  src/work_item_branches.py (the plain module the add's branch uses too):
+  the repositories of the item's project, the one named like the project
+  first, each with its branches (the default first) and default branch, and
+  the suggested name (the tracker's per-type branch template among the
+  user's form defaults, else <type>/<id>-<slug>). No repositories: an empty
+  list and the reason, "No repositories found — the token may lack Code
+  (Read & Write) scope". POST …/branches {repository, name, source} makes the
+  branch in that repository (one of the item's project's, else 422) from the
+  source branch's tip and links it to the item: 201 {name, repository,
+  warning, message}, the warning the tracker's words when the branch was
+  made but its link failed ("Branch '<x>' created, but linking it to #<n>
+  failed: …"), else null. A tracker without branches (Jira, the Demo
+  Helpdesk) answers both with 409 "<tracker> has no git branches".
 
 Every route acts as the signed-in user, on their own tracker engine (the one
 their NiceGUI tabs share), and on their enabled customers only: a customer_id
@@ -51,6 +69,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from .. import board_data, work_items
+from .. import work_item_branches as item_branches
 from .deps import ApiUser, CurrentUser
 from .models import (
     MAX_CUSTOMER_KEY,
@@ -58,9 +77,13 @@ from .models import (
     AddComment,
     ApiError,
     BoardParent,
+    BranchCreated,
+    CreateBranch,
+    GitRepository,
     MovedCard,
     MoveWorkItem,
     UpdateWorkItem,
+    WorkItemBranches,
     WorkItemComment,
     WorkItemDetail,
     WorkItemUpdated,
@@ -87,6 +110,12 @@ _REFUSED = {409: {"model": ApiError,
                                  "<tracker>\"), or the tracker refused or failed, in its words"}}
 _BAD_VALUE = {422: {"description": "A value that can't be sent: {\"detail\": \"…\"}, or "
                                    "FastAPI's list for a body that fails validation"}}
+_NO_BRANCHES = {409: {"model": ApiError,
+                      "description": "The trackers are connecting (\"Connecting to "
+                                     "<tracker>…\"), the customer's tracker is not connected "
+                                     "(\"Not connected to <tracker>\"), it has no git branches "
+                                     "(\"<tracker> has no git branches\"), or it refused or "
+                                     "failed, in its words; nothing was made"}}
 
 
 class _Found:
@@ -239,6 +268,54 @@ async def open_work_item(user: CurrentUser, customer_id: CustomerId, item_id: It
     return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
+@router.get("/branches", response_model=WorkItemBranches,
+            responses={**_NOT_FOUND, **_NO_BRANCHES})
+async def work_item_branches(user: CurrentUser, customer_id: CustomerId,
+                             item_id: ItemId) -> JSONResponse:
+    """What a branch for the item can be made of: its project's
+    repositories, each with its branches and default branch, and the
+    suggested name. No repositories: an empty list and why. 409 for a
+    tracker without branches, or one that is not connected."""
+    found = await _find(user, customer_id, item_id)
+    if isinstance(found, JSONResponse):
+        return found
+    listed = await item_branches.load(found.engine, found.customer, item_id,
+                                      user.config_loader.user_folder)
+    if listed is None:
+        return _not_found(NO_SUCH_ITEM)
+    if not listed.ok:
+        return _refused(listed.message)
+    return _answer(WorkItemBranches(
+        repositories=[git_repository(r) for r in listed.repositories],
+        suggested=listed.suggested, message=listed.message))
+
+
+@router.post("/branches", response_model=BranchCreated, status_code=status.HTTP_201_CREATED,
+             responses={**_NOT_FOUND, **_NO_BRANCHES, **_BAD_VALUE})
+async def add_work_item_branch(user: CurrentUser, customer_id: CustomerId, item_id: ItemId,
+                               body: CreateBranch) -> JSONResponse:
+    """Make the branch in one of the item's project's repositories from the
+    source branch's latest commit, and link it to the item. 201, with a
+    warning when it was made but its link failed; 409 with the tracker's
+    message when it refused, or for a tracker without branches; 422 for a
+    repository that is not the item's project's."""
+    found = await _find(user, customer_id, item_id)
+    if isinstance(found, JSONResponse):
+        return found
+    try:
+        made = await item_branches.create(found.engine, found.customer, item_id,
+                                          body.repository, body.name, body.source)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    if made is None:
+        return _not_found(NO_SUCH_ITEM)
+    if not made.ok:
+        return _refused(made.message)
+    return _answer(BranchCreated(name=made.name, repository=made.repository,
+                                 warning=made.warning, message=made.message),
+                   status.HTTP_201_CREATED)
+
+
 # ── internals ───────────────────────────────────────────────────────────────
 
 
@@ -280,8 +357,15 @@ async def _detail(user: ApiUser, found: _Found, detail: work_items.Detail) -> Wo
         state=detail.state, column=detail.column, done_half=detail.done_half,
         assignee=detail.assignee, priority=detail.priority, description=detail.description,
         tracker=tracker, kind=kinds.get(tracker), connected=detail.connected,
+        branches=bool(detail.connected and engine.capabilities(found.customer).branches),
         message=detail.message, state_options=list(offered.states),
         column_options=list(offered.columns), assignee_options=list(offered.assignees))
+
+
+def git_repository(repo: item_branches.Repository) -> GitRepository:
+    """A repository as the API answers it (here and in the add's choices)."""
+    return GitRepository(id=repo.id, name=repo.name, default_branch=repo.default_branch,
+                         branches=list(repo.branches))
 
 
 def _comment(comment: work_items.Comment, zone: tzinfo) -> WorkItemComment:

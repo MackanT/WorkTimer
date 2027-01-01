@@ -2077,6 +2077,11 @@ class WorkItemDetail(BaseModel):
     connected: bool = Field(
         description="Its customer's tracker is connected. False: the values are the last "
                     "sync's, the drawer is read-only, and saves and comments are refused")
+    branches: bool = Field(
+        description="Its tracker makes git branches linked to an item (Azure Repos, the Demo "
+                    "Webshop; not Jira or the Demo Helpdesk, though the Demo's kind is one): "
+                    "\"Create branch\" shows (GET and POST …/branches). False while it is not "
+                    "connected, as the drawer is read-only then")
     message: str | None = Field(
         description="Why the values are the last sync's: \"Not connected to <tracker>\", or "
                     "the tracker's error when reading it failed; null when they are live")
@@ -2174,3 +2179,648 @@ class AddComment(BaseModel):
                                            max_length=MAX_COMMENT_CHARS)] = Field(
         description="The comment, at most 10,000 characters; not empty (spaces around it "
                     "dropped)")
+
+
+# ── Work-item images (/api/work-item-images; next-ui-build-8 D9) ─────────────
+# From src/work_item_images.py, the plain module NiceGUI's image endpoints use
+# too.
+
+MAX_IMAGE_NAME_CHARS = 255
+"""The longest file name an image upload takes."""
+
+MAX_ATTACHMENT_URL_CHARS = 4096
+"""The longest attachment URL the proxy takes."""
+
+
+class ImageUploaded(BaseModel):
+    """An image taken for a description (POST /api/work-item-images)."""
+
+    url: str = Field(
+        description="What to put in the description as ![image](<url>): the tracker's "
+                    "attachment URL, or for a staged image (an add on Jira) "
+                    "/api/work-item-images/staged/<token>, which the create swaps for the "
+                    "tracker's once the item exists")
+
+
+# ── Branches (/api/work-items/{customer_id}/{item_id}/branches; next-ui-build-8 D8) ─
+# From src/work_item_branches.py, the plain module the add's branch uses too.
+
+
+class GitRepository(BaseModel):
+    """A git repository a branch can be made in (Azure Repos)."""
+
+    id: str = Field(description="Its id in the tracker: what a branch's create names it by")
+    name: str = Field(description="Its name")
+    default_branch: str = Field(
+        description="Its default branch: Source branch's preset, following the repository")
+    branches: list[str] = Field(
+        description="Source branch's choices: its branches, the default first; the default "
+                    "alone where none could be listed")
+
+
+class WorkItemBranches(BaseModel):
+    """What a branch for one work item can be made of (GET /api/work-items/
+    {customer_id}/{item_id}/branches)."""
+
+    repositories: list[GitRepository] = Field(
+        description="The repositories of the item's project, the one named like the project "
+                    "first; empty when none were found (message says why)")
+    suggested: str = Field(
+        description="Branch name's preset: the tracker's branch template for the item's type "
+                    "among the form defaults, filled in, else <type>/<id>-<title as a slug>")
+    message: str | None = Field(
+        description="Why there are no repositories: \"No repositories found — the token may "
+                    "lack Code (Read & Write) scope\"; null when there are")
+
+
+BranchName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                              max_length=MAX_FIELD_CHARS)]
+"""A branch's name (spaces around it dropped)."""
+
+
+class CreateBranch(BaseModel):
+    """A branch to make for a work item (POST /api/work-items/{customer_id}/
+    {item_id}/branches), from the tip of its source branch, linked to it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repository: str = Field(
+        min_length=1, max_length=MAX_FIELD_CHARS,
+        description="The repository's id: one of the item's project's (GET …/branches)")
+    name: BranchName = Field(
+        description="The new branch's name, at most 255 characters (a \"/\" at either end "
+                    "dropped, as the tracker drops it)")
+    source: BranchName = Field(
+        description="The branch it is made from, at its latest commit; one the repository has "
+                    "not is the tracker's refusal (409)")
+
+
+class BranchCreated(BaseModel):
+    """A branch made (POST …/branches): it exists in the repository."""
+
+    name: str = Field(description="The branch's name, as made: \"Branch <name> made in <repo>\"")
+    repository: str = Field(description="The repository's name")
+    warning: str | None = Field(
+        description="The branch was made but not linked to the item, in the tracker's words "
+                    "(\"Branch '<name>' created, but linking it to #<id> failed: …\"): a "
+                    "warning to show; null when it is linked")
+    message: str = Field(description="The tracker's words for what it did")
+
+
+# ── Adding a work item (/api/work-items/new, POST /api/work-items; next-ui-build-8 D7) ─
+# From src/work_item_add.py, the plain module NiceGUI's add dialog creates
+# through too.
+
+MAX_TITLE_CHARS = 255
+"""The longest title an add takes (Azure DevOps' and Jira's own limit)."""
+
+MAX_TAGS = 100
+"""The most tags an add takes."""
+
+
+class NewWorkItemCustomer(BaseModel):
+    """A customer the add form offers: one of the user's enabled customers
+    whose own tracker is connected, with or without cached items."""
+
+    customer_id: int = Field(description="The customer's key")
+    customer: str = Field(description="The customer's name")
+    color: Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")] | None = Field(
+        description="The customer's colour, #rrggbb in lower case: its badge; null without one")
+    tracker: str | None = Field(
+        description="The name of the customer's tracker (its row under Settings › Trackers), "
+                    "which the refusals name")
+    kind: TrackerType | None = Field(description="That tracker's type")
+    projects: list[str] = Field(
+        description="The customer's tracker projects, the main one first: Tracker project "
+                    "shows when it has several; empty for a tracker without projects of its own "
+                    "(Jira)")
+    main_project: str | None = Field(
+        description="Its main tracker project (the first of projects); null without projects")
+
+
+class NewWorkItemType(BaseModel):
+    """One of the work-item types a new item in the project can have."""
+
+    name: str = Field(description="The type's name")
+    preferred: bool = Field(
+        description="The type the project's board opens on (its working level's: User Story, "
+                    "Issue, Story): the form's type when none is preset")
+
+
+class NewWorkItemParent(BaseModel):
+    """An item a new one can go under: one of the project's cached items on a
+    higher level."""
+
+    id: int = Field(description="Its work-item id, in the customer's tracker")
+    type: str = Field(description="Its work-item type")
+    title: str = Field(description="Its title (Jira's: the key first, \"HELP-118 …\")")
+
+
+class NewWorkItemTag(BaseModel):
+    """One of the user's tags (Settings › Tags), offered as a chip."""
+
+    name: str = Field(description="The tag, as the tracker gets it")
+    icon: str | None = Field(
+        description="Its icon's Material name (bug_report, star, …); null for the plain tag "
+                    "icon")
+    color: str = Field(description="Its colour, as stored (#rrggbb)")
+
+
+class NewWorkItemDefaults(BaseModel):
+    """The user's form defaults for the customer's tracker and the type
+    (Settings › Work items, \"All types\" overlaid by the type's own), as the
+    form can use them: a value the type does not offer is null."""
+
+    state: str | None = Field(description="One of states; null without a default")
+    priority: int | None = Field(description="1–4; null without a default")
+    column: str | None = Field(
+        description="One of columns (so never where it has none); null without a default")
+    source: str | None = Field(description="Source; null without a default")
+    contact_person: str | None = Field(description="Contact person; null without a default")
+    branch_template: str | None = Field(
+        description="The branch name's template ({{type}}, {{id}}, {{title}} fill in); null "
+                    "without one, and on a tracker without branches")
+
+
+class NewWorkItemCapabilities(BaseModel):
+    """What the customer's tracker can do on an add."""
+
+    attachments: bool = Field(
+        description="It takes images in a description: Insert image shows")
+    staging: bool = Field(
+        description="It keeps images on an existing item only (Jira): an add's images are "
+                    "staged (POST /api/work-item-images with stage) and placed after the create")
+    branches: bool = Field(
+        description="It makes git branches linked to an item (Azure Repos): \"Create a git "
+                    "branch too\" can show")
+
+
+class NewWorkItemChoices(BaseModel):
+    """What the add form offers for one customer, one of its tracker
+    projects and one type."""
+
+    customer_id: int = Field(description="The customer's key")
+    customer: str = Field(description="The customer's name")
+    tracker: str | None = Field(
+        description="The name of the customer's tracker, which the refusals name")
+    kind: TrackerType | None = Field(description="That tracker's type")
+    projects: list[str] = Field(
+        description="The customer's tracker projects, the main one first; empty for a "
+                    "tracker without projects of its own (Jira)")
+    project: str | None = Field(
+        description="The project these are for: the one asked for when it is one of projects, "
+                    "else the main one; null without projects")
+    types: list[NewWorkItemType] = Field(
+        description="The project's work-item types root → leaf, the task level included")
+    type: str = Field(
+        description="The type the fields below are for: the one asked for when it is one of "
+                    "types, else the preferred one")
+    states: list[str] = Field(
+        description="The type's states in workflow order (Jira: the project's statuses): "
+                    "State's choices, the first when none is chosen")
+    columns: list[str] = Field(
+        description="Initial board column's choices: the type's board columns as its tracker "
+                    "gives them; empty (the field hidden) on the task level, whose states are "
+                    "its columns, and where the status is the column (Jira)")
+    status_is_column: bool = Field(
+        description="The tracker's status is its board column (Jira, and the Demo Helpdesk, "
+                    "though its kind is demo): the form says \"Status\" for State, as the "
+                    "update drawer does; false for Azure DevOps and the Demo Webshop")
+    takes_parent: bool = Field(
+        description="The type is below the project's root level: Parent shows")
+    parents: list[NewWorkItemParent] = Field(
+        description="Parent's choices: the project's cached items on a strictly higher level, "
+                    "in the cache's order; empty where it takes none")
+    shows_source: bool = Field(
+        description="The type is on the working level: Source and Contact person show")
+    assignees: list[str] = Field(
+        description="Assigned To's choices besides Unassigned (free entry allowed): the "
+                    "customer's assignees in the user's contacts list, never the list's "
+                    "default block")
+    contacts: list[str] = Field(
+        description="Contact person's choices (free entry allowed): the customer's contacts")
+    default_assignee: str | None = Field(
+        description="Assigned To's preset: the customer's default assignee, one of assignees; "
+                    "null without one")
+    tags: list[NewWorkItemTag] = Field(description="The user's tags, in their order")
+    defaults: NewWorkItemDefaults = Field(
+        description="The form defaults for the tracker and the type, applied when the "
+                    "customer or the type changes")
+    template: str = Field(
+        description="The description template of the type's level (the user's own, else the "
+                    "shipped one), its placeholders unfilled; \"\" without one")
+    placeholders: list[str] = Field(
+        description="The placeholders the template carries, by the names they fill from: "
+                    "today, source, contact_person ({{contact}}), …, each once")
+    today: date = Field(description="Today in the user's zone: what {{today}} fills in")
+    capabilities: NewWorkItemCapabilities = Field(
+        description="What the customer's tracker can do on an add")
+    repository: GitRepository | None = Field(
+        description="With branches: the project's first repository, where \"Create a git "
+                    "branch too\" makes the branch (\"Made in <repo>, the project's first "
+                    "repository, once the item exists\"), with its branches (Base branch's "
+                    "choices) and default branch; null without branches, or where the project "
+                    "has no repositories (the box hidden)")
+
+
+class NewWorkItem(BaseModel):
+    """The add form's choices (GET /api/work-items/new): the customers it
+    offers, and with a customer_id that customer's choices."""
+
+    state: SyncState = Field(
+        description="As GET /api/tracker/sync says it: ready, or none / connecting / "
+                    "not_connected with no customers")
+    customers: list[NewWorkItemCustomer] = Field(
+        description="The customers the add form offers, in the Time Tracker's order: the "
+                    "user's enabled ones whose own tracker is connected, also those without "
+                    "cached items. Empty unless ready")
+    choices: NewWorkItemChoices | None = Field(
+        description="With customer_id: that customer's choices for the project and type "
+                    "asked for; null without one")
+
+
+WorkItemTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                               max_length=MAX_FIELD_CHARS)]
+"""One tag of an add (spaces around it dropped)."""
+
+
+class AddWorkItem(BaseModel):
+    """A new work item (POST /api/work-items), on the customer's own tracker.
+    The project, type, state, parent and initial column must be ones GET
+    /api/work-items/new offers for its project and type; a value left out or
+    null sends nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: int = Field(gt=0, le=MAX_CUSTOMER_KEY, description="The customer's key")
+    project: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="One of the customer's tracker projects; null: its main one")
+    type: str = Field(min_length=1, max_length=MAX_FIELD_CHARS,
+                      description="Its work-item type: one of the project's")
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                            max_length=MAX_TITLE_CHARS)] = Field(
+        description="Its title, at most 255 characters; not empty (spaces around it dropped)")
+    description: str | None = Field(
+        None, max_length=MAX_DESCRIPTION_CHARS,
+        description="Its description as markdown; null or blank sends none. Staged images' "
+                    "lines (/api/work-item-images/staged/<token>) are placed once it exists")
+    state: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="One of the type's states; null: the type's first")
+    priority: int | None = Field(None, ge=1, le=4, description="Its priority, 1 the highest")
+    assignee: str | None = Field(
+        None, max_length=MAX_FIELD_CHARS,
+        description="Who to assign it to (any name or e-mail the tracker knows); null or \"\": "
+                    "unassigned")
+    parent: int | None = Field(
+        None, gt=0, le=MAX_WORK_ITEM_ID,
+        description="Its parent: one of the type's parent choices; null for none")
+    tags: list[WorkItemTag] = Field(
+        default_factory=list, max_length=MAX_TAGS,
+        description="Its tags: Azure DevOps gets them as \"A; B\", Jira as its labels")
+    column: str | None = Field(
+        None, min_length=1, max_length=MAX_FIELD_CHARS,
+        description="Its initial board column, set once it exists: one of the type's columns")
+    branch: bool = Field(
+        False, description="Make a git branch for it once it exists (a tracker with branches), "
+                           "in the first repository of its project, linked to it")
+    branch_name: str | None = Field(
+        None, max_length=MAX_FIELD_CHARS,
+        description="The branch's name, or a template ({{type}}, {{id}}, {{title}}); null or "
+                    "\"\": the tracker's template among the form defaults, else "
+                    "<type>/<id>-<title>")
+    branch_source: str | None = Field(
+        None, max_length=MAX_FIELD_CHARS,
+        description="The branch it is made from; null or \"\": the repository's default")
+
+
+class AddedBranch(BaseModel):
+    """The git branch an add made for its new item (POST /api/work-items),
+    in its project's first repository."""
+
+    name: str = Field(
+        description="The branch's name, as made, the new id filled in: \"Branch <name> made in "
+                    "<repo>\"")
+    repository: str = Field(description="The repository's name")
+
+
+class WorkItemAdded(BaseModel):
+    """What an add made (POST /api/work-items): the item exists in the
+    tracker. WorkTimer's copy gets it from the incremental sync the add
+    starts: GET /api/tracker/sync says running until it has ended."""
+
+    id: int | None = Field(
+        description="The new item's id in the customer's tracker; null when its answer named "
+                    "none (a warning says so)")
+    title: str = Field(description="Its title, as sent")
+    warnings: list[str] = Field(
+        description="Each step that failed once the item existed, in plain words (\"its board "
+                    "column could not be set: …\"): a warning toast; empty when all of it took")
+    branch: AddedBranch | None = Field(
+        description="The git branch made for it once it existed (asked with branch), also one "
+                    "made but not linked to it (a warning says so); null when none was asked "
+                    "for or it could not be made (a warning says why)")
+
+
+# ── Work-item settings (/api/settings/work-items/…, /api/settings/tags; next-ui-build-8 D10) ─
+# From src/work_item_settings.py, the plain module NiceGUI's settings cards
+# save through too: every change reads its file fresh and changes one entry.
+
+ALL_TYPES_KEY = "*"
+"""The form defaults' "All types" (tracker_defaults.ALL_TYPES)."""
+
+MAX_PEOPLE = 1000
+"""The most people one add (an Import selected) takes."""
+
+PeopleField = Literal["contacts", "assignees"]
+"""A customer's two lists of people: Contacts (Contact person's choices) and
+Assignees (Assigned To's)."""
+
+PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                              max_length=MAX_FIELD_CHARS)]
+"""A person, as a list holds them: a name or an e-mail (spaces around it
+dropped)."""
+
+DefaultText = Annotated[str, StringConstraints(strip_whitespace=True,
+                                               max_length=MAX_FIELD_CHARS)]
+"""A form default's text (spaces around it dropped); "" keeps none."""
+
+TagName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                           max_length=MAX_FIELD_CHARS)]
+"""A tag's name (spaces around it dropped)."""
+
+
+class FormDefaults(BaseModel):
+    """One tracker + type's form defaults, as stored: what a new work item of
+    that type on that tracker starts with (All types under the type's own,
+    field by field); null where none is stored."""
+
+    state: str | None = Field(description="State (free entry); null without a default")
+    priority: int | None = Field(
+        description="Priority, 1–4; null without a default (or for a stored one outside 1–4)")
+    column: str | None = Field(
+        description="Initial board column; null without a default, and on a tracker without "
+                    "one (board_column false)")
+    source: str | None = Field(description="Source; null without a default")
+    contact_person: str | None = Field(description="Contact person; null without a default")
+    branch_template: str | None = Field(
+        description="Branch name template ({{type}}, {{id}} and {{title}} fill in); null "
+                    "without one, and on a tracker without branches")
+
+
+class FormDefaultsType(BaseModel):
+    """One of Work item type's choices on the Form defaults card."""
+
+    type: str = Field(description="\"*\" for All types, else the type's name: what a save "
+                                  "names")
+    label: str = Field(description="\"All types\", else the type's name")
+    states: list[str] = Field(
+        description="State's choices (free entry allowed): the add form's for the type, from "
+                    "the first connected customer and project that has it (All types: every "
+                    "type's, each once); empty while none is connected")
+    columns: list[str] = Field(
+        description="Initial board column's choices: the add form's for the type (none on the "
+                    "task level, or where the status is the column; All types: every type's, "
+                    "each once); empty while no customer that has it is connected")
+    defaults: FormDefaults = Field(description="Its defaults as stored")
+
+
+class FormDefaultsTracker(BaseModel):
+    """One of the user's trackers on the Form defaults card."""
+
+    tracker: str = Field(description="The tracker's name (its row under Settings › Trackers): "
+                                     "what a save names")
+    kind: TrackerType | None = Field(description="Its type")
+    board_column: bool = Field(
+        description="Initial board column shows: false on Jira, whose status is its column")
+    branches: bool = Field(
+        description="It makes git branches: Branch name template shows")
+    status_is_column: bool = Field(
+        description="Its status is its board column (Jira, and the Demo Helpdesk, though its "
+                    "kind is demo: every connected customer of it; none connected, its kind's): "
+                    "the card says \"Status\" for State, as the add form does; false for Azure "
+                    "DevOps and the Demo Webshop")
+    types: list[FormDefaultsType] = Field(
+        description="Work item type's choices: All types first, then the tracker's types root "
+                    "→ leaf (its connected customers' projects'; without one connected, its "
+                    "tracker type's own levels)")
+
+
+class FormDefaultsSettings(BaseModel):
+    """The Form defaults card (GET /api/settings/work-items/form-defaults)."""
+
+    state: SyncState = Field(
+        description="As GET /api/tracker/sync says it: the types' states and columns come from "
+                    "the connected customers once ready")
+    trackers: list[FormDefaultsTracker] = Field(
+        description="The user's trackers, by name; empty: \"No trackers configured yet.\"")
+    sources: list[str] = Field(
+        description="Source's choices (free entry allowed), as the add form offers them")
+
+
+class SaveFormDefaults(BaseModel):
+    """A change to one tracker + type's form defaults (PUT /api/settings/
+    work-items/form-defaults): only the fields sent change, in that entry
+    alone, every other one as it is stored. A field left out keeps what the
+    file has for that tracker and type; one sent as null or "" is cleared;
+    with no field left the entry goes. All six sent make them the entry, as
+    NiceGUI's card saves it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tracker: str = Field(min_length=1, max_length=MAX_FIELD_CHARS,
+                         description="One of the user's trackers, by name")
+    type: str = Field(min_length=1, max_length=MAX_FIELD_CHARS,
+                      description="\"*\" for All types, else a work-item type")
+    state: DefaultText | None = Field(
+        None, description="State; left out: kept as stored; null or \"\": cleared")
+    priority: int | None = Field(
+        None, ge=1, le=4,
+        description="Priority, 1 the highest; left out: kept as stored; null: cleared")
+    column: DefaultText | None = Field(
+        None, description="Initial board column; left out: kept as stored; null or \"\": "
+                          "cleared; sent for a tracker without one (Jira): cleared")
+    source: DefaultText | None = Field(
+        None, description="Source; left out: kept as stored; null or \"\": cleared")
+    contact_person: DefaultText | None = Field(
+        None, description="Contact person; left out: kept as stored; null or \"\": cleared")
+    branch_template: DefaultText | None = Field(
+        None, description="Branch name template; left out: kept as stored; null or \"\": "
+                          "cleared; sent for a tracker without branches: cleared")
+
+
+class DescriptionTemplate(BaseModel):
+    """One level's description template: the text a new work item's
+    description starts with."""
+
+    level: str = Field(description="The level (a work-item type)")
+    text: str = Field(
+        description="The user's own template for it, else the shipped one, its placeholders "
+                    "unfilled; \"\" without one (a new item's description starts empty)")
+    shipped: bool = Field(
+        description="The text is the one WorkTimer ships for the level (\"\" where none "
+                    "ships): \"Reset to the shipped one\" would change nothing")
+
+
+class DescriptionTemplates(BaseModel):
+    """The Description templates card (GET /api/settings/work-items/
+    templates)."""
+
+    levels: list[DescriptionTemplate] = Field(
+        description="Level's choices: the connected projects' types, every tracker type's "
+                    "levels, then any other level with a template of the user's")
+
+
+class SaveDescriptionTemplate(BaseModel):
+    """One level's template (PUT /api/settings/work-items/templates), every
+    other level as it is stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level: str = Field(min_length=1, max_length=MAX_FIELD_CHARS, description="The level")
+    text: str = Field(max_length=MAX_DESCRIPTION_CHARS,
+                      description="The template as markdown; \"\": none")
+
+
+class ResetDescriptionTemplate(BaseModel):
+    """A level back to its shipped template (POST /api/settings/work-items/
+    templates/reset): the user's own for it goes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level: str = Field(min_length=1, max_length=MAX_FIELD_CHARS, description="The level")
+
+
+class ContactsCustomer(BaseModel):
+    """A customer on the Contacts and assignees card: one of the user's
+    enabled customers linked to a tracker."""
+
+    customer_id: int = Field(description="The customer's key: what the changes name")
+    customer: str = Field(description="The customer's name")
+    tracker: str = Field(
+        description="Its tracker's name: \"Name or e-mail, as <tracker> knows them\", "
+                    "\"Members of <tracker>\"")
+
+
+class CustomerPeople(ContactsCustomer):
+    """One customer's people, as the add form offers them."""
+
+    contacts: list[str] = Field(
+        description="Contacts, in their order, each person once (names matched case aside, in "
+                    "the first spelling)")
+    assignees: list[str] = Field(
+        description="Assignees, in their order, each person once (names matched case aside, in "
+                    "the first spelling)")
+    default_assignee: str | None = Field(
+        description="The default assignee, one of assignees (matched case aside, in its "
+                    "spelling there); null for none")
+
+
+class ContactsSettings(BaseModel):
+    """The Contacts and assignees card (GET /api/settings/work-items/
+    contacts)."""
+
+    customers: list[ContactsCustomer] = Field(
+        description="The user's enabled customers linked to a tracker, in the Time Tracker's "
+                    "order")
+    people: CustomerPeople | None = Field(
+        description="With customer_id: that customer's lists and default assignee; null "
+                    "without one")
+
+
+class AddPeople(BaseModel):
+    """People to add to one of a customer's lists (POST /api/settings/
+    work-items/contacts/people): Add, or Fetch members' Import selected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: int = Field(gt=0, le=MAX_CUSTOMER_KEY, description="The customer's key")
+    field: PeopleField = Field(description="Which list")
+    names: list[PersonName] = Field(
+        min_length=1, max_length=MAX_PEOPLE,
+        description="Each goes after the ones the list has, as spelled, unless it has them "
+                    "already in any letter case (\"alice smith\" is \"Alice Smith\")")
+
+
+class PeopleAdded(BaseModel):
+    """What an add did (POST …/contacts/people)."""
+
+    added: int = Field(description="How many were added: \"Imported N member(s)\"; 0 when the "
+                                   "list had them all")
+    people: CustomerPeople = Field(description="The customer's people after it")
+
+
+class SaveDefaultAssignee(BaseModel):
+    """A customer's default assignee (PUT /api/settings/work-items/contacts/
+    default-assignee)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: int = Field(gt=0, le=MAX_CUSTOMER_KEY, description="The customer's key")
+    name: str | None = Field(
+        max_length=MAX_FIELD_CHARS,
+        description="One of its assignees, in any letter case (kept in the assignee's "
+                    "spelling); null or \"\": none")
+
+
+class TrackerMember(BaseModel):
+    """One of the people the customer's tracker knows (Fetch members)."""
+
+    name: str = Field(description="Their display name, as an assignee is stored")
+    added: bool = Field(description="One of the customer's assignees already, their name "
+                                    "matched case aside (\"alice smith\" is \"Alice Smith\"): "
+                                    "ticked and locked")
+
+
+class TrackerMembers(BaseModel):
+    """Fetch members (GET /api/settings/work-items/contacts/members): the
+    people of the customer's tracker, every project of the customer's on
+    Azure DevOps."""
+
+    customer_id: int = Field(description="The customer's key")
+    customer: str = Field(description="The customer's name")
+    tracker: str = Field(description="Its tracker's name: \"Members of <tracker>\"")
+    members: list[TrackerMember] = Field(
+        description="By name, case aside, each person once (in the first spelling); empty: "
+                    "\"No members found\"")
+
+
+class Tag(BaseModel):
+    """One of the user's tags (Settings › Tags): offered on a new work item,
+    as an Azure DevOps tag or a Jira label."""
+
+    name: str = Field(description="The tag, as the tracker gets it")
+    icon: str | None = Field(
+        description="Its icon's Material name (bug_report, star, …); null for none (the plain "
+                    "tag icon)")
+    color: str = Field(description="Its colour, as stored (#rrggbb), the default without one")
+
+
+class AddTag(BaseModel):
+    """A new tag (POST /api/settings/tags), after the others."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: TagName = Field(
+        description="Its name: unique, case aside (else 409), and without \";\", which Azure "
+                    "DevOps separates its tags with (else 422)")
+    icon: str | None = Field(None, max_length=MAX_FIELD_CHARS,
+                             description="Its icon's Material name; null or \"\": none")
+    color: HexColor | None = Field(None, description="Its colour, #rrggbb; null: the default")
+
+
+class EditTag(BaseModel):
+    """A tag changed in its place (PUT /api/settings/tags): its name (a
+    rename), icon and colour. One gone meanwhile is added anew."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original: str = Field(min_length=1, max_length=MAX_FIELD_CHARS,
+                          description="The tag's name as it was when the drawer opened")
+    name: TagName = Field(
+        description="Its name: unique, case aside (else 409), and without \";\" (else 422)")
+    icon: str | None = Field(None, max_length=MAX_FIELD_CHARS,
+                             description="Its icon's Material name; null or \"\": the tag's own")
+    color: HexColor | None = Field(None,
+                                   description="Its colour, #rrggbb; null: the tag's own")

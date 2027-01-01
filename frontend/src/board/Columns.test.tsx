@@ -8,7 +8,7 @@ import { createQueryClient } from "../api/client";
 import { setNotifier, type Notification } from "../shell/notify";
 import { findOverlay } from "../test/overlays";
 import { theme } from "../theme";
-import type { BoardCard } from "./Card";
+import type { BoardCard, NewItem } from "./Card";
 import { Columns, DRAG_HINT, type BoardItems } from "./Columns";
 import { START_FILTERS, type BoardFilters, type WorkItemRef } from "./types";
 import type { BoardTab, BoardTabs } from "./useBoard";
@@ -209,18 +209,20 @@ function phoneWidth(phone: boolean) {
   }));
 }
 
-function renderColumns(filters: BoardFilters) {
+/** The view on `filters`; with `adds`, the page's add (onAdd) too. */
+function renderColumns(filters: BoardFilters, { adds = false } = {}) {
   const onOpen = vi.fn<(item: WorkItemRef) => void>();
+  const onAdd = vi.fn<(item: NewItem) => void>();
   const client = createQueryClient();
   const wrap = (shown: BoardFilters): ReactNode => (
     <QueryClientProvider client={client}>
       <FluentProvider theme={theme}>
-        <Columns filters={shown} onOpen={onOpen} />
+        <Columns filters={shown} onOpen={onOpen} onAdd={adds ? onAdd : undefined} />
       </FluentProvider>
     </QueryClientProvider>
   );
   const view = render(wrap(filters));
-  return { onOpen, rerender: (next: BoardFilters) => view.rerender(wrap(next)) };
+  return { onOpen, onAdd, rerender: (next: BoardFilters) => view.rerender(wrap(next)) };
 }
 
 function board() {
@@ -677,6 +679,78 @@ describe("moving a card", () => {
       expect(notifications[0]?.text).toBe("Not connected to Demo board: #103 was not moved."),
     );
     expect(cardNames(column("Active"))).toHaveLength(3);
+  });
+});
+
+describe("adding under a card", () => {
+  it("hands each card the page's add: its ＋ and its ⋮ menu's Add <type>", async () => {
+    const user = userEvent.setup();
+    mockServer(() => json(STORIES));
+    const { onAdd, onOpen } = renderColumns(WEBSHOP_STORIES, { adds: true });
+
+    const story = await within(board()).findByRole("article", { name: /^#103 / });
+    await user.click(within(story).getByRole("button", { name: "Add Task under #103" }));
+    expect(onAdd).toHaveBeenLastCalledWith({
+      customerId: SHOP,
+      project: "Webshop",
+      type: "Task",
+      parent: 103,
+    });
+
+    await user.click(within(board()).getByRole("button", { name: "More for #107" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Add Task" }));
+    expect(onAdd).toHaveBeenLastCalledWith({
+      customerId: SHOP,
+      project: "Webshop",
+      type: "Task",
+      parent: 107,
+    });
+    expect(onAdd).toHaveBeenCalledTimes(2);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("gives no card an add without the page's", async () => {
+    mockServer(() => json(STORIES));
+    renderColumns(WEBSHOP_STORIES);
+
+    await within(board()).findByRole("article", { name: /^#103 / });
+    expect(within(board()).queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
+  });
+
+  it("gives none to the cards of a tracker not connected", async () => {
+    const user = userEvent.setup();
+    const offline = { ...TABS, tabs: [tab(HELPDESK), tab(WEBSHOP, { connected: false })] };
+    mockServer(() => json(STORIES), undefined, offline);
+    renderColumns(WEBSHOP_STORIES, { adds: true });
+
+    const story = await within(board()).findByRole("article", { name: /^#103 / });
+    await vi.waitFor(() =>
+      expect(within(story).queryByRole("button", { name: /^Add / })).not.toBeInTheDocument(),
+    );
+    await user.click(within(story).getByRole("button", { name: "More for #103" }));
+    expect(await screen.findByRole("menuitem", { name: "Open in Demo" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^Add / })).not.toBeInTheDocument();
+  });
+
+  it("on the combined board, gives it to each card whose own tracker is connected", async () => {
+    const user = userEvent.setup();
+    const helpdeskDown = { ...TABS, tabs: [tab(HELPDESK, { connected: false }), tab(WEBSHOP)] };
+    mockServer(() => json(EPICS_101), undefined, helpdeskDown);
+    const { onAdd } = renderColumns(COMBINED_EPICS, { adds: true });
+
+    const doing = await within(board()).findByRole("region", { name: "In progress" });
+    const [shop, help] = within(doing).getAllByRole("article");
+    await vi.waitFor(() =>
+      expect(within(help).queryByRole("button", { name: /^Add / })).not.toBeInTheDocument(),
+    );
+    await user.click(within(shop).getByRole("button", { name: "Add Feature under #101" }));
+
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith({
+      customerId: SHOP,
+      project: "Webshop",
+      type: "Feature",
+      parent: 101,
+    });
   });
 });
 

@@ -7,7 +7,7 @@ import requests
 
 from src.trackers.base import WORK_ITEM_COLUMNS
 from src.trackers.jira import (
-    JiraProvider, _adf_text, _normalise_site, _text_to_adf,
+    JiraProvider, _adf_text, _http_error_detail, _normalise_site, _text_to_adf,
 )
 from src.trackers.registry import create_provider_for_row, get_provider_class
 
@@ -586,6 +586,59 @@ def test_create_item_retries_without_rejected_fields(monkeypatch):
     assert "priority" in attempts[0]["fields"]
     assert "priority" not in attempts[1]["fields"]
     assert attempts[1]["fields"]["issuetype"] == {"id": "1"}  # Epic level
+
+
+class _NeedsFields:
+    """Jira's 400 with several messages, which _http_error_detail joins with
+    "; ": a transition whose screen needs fields, or a create without them."""
+
+    status_code = 400
+    text = "fields required"
+
+    def json(self):
+        return {"errorMessages": ["The move needs a resolution."],
+                "errors": {"fixVersions": "Fix Version is required"}}
+
+
+def test_a_transition_error_with_several_messages_stays_one_create_warning(monkeypatch):
+    """create_item's warnings are joined by "; " too (work_item_add splits
+    on it): inside the transition's warning the messages are joined by " / ",
+    so the add shows one warning, not a second bare fragment."""
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    p._issue_types_cache = _ISSUE_TYPES
+
+    def _fake(method, path, **kw):
+        if (method, path) == ("POST", "/rest/api/3/issue"):
+            return {"id": "10053", "key": "ABC-53"}
+        if path.endswith("?fields=status"):
+            return {"fields": {"status": {"name": "To Do"}}}
+        if method == "GET" and path.endswith("/transitions"):
+            return {"transitions": [{"id": "31", "to": {"name": "Done"}}]}
+        raise requests.HTTPError(response=_NeedsFields())  # the transition's POST
+
+    monkeypatch.setattr(p, "_request", _fake)
+    assert p.create_item("Story", "t", additional_fields={"System.State": "Done"}) == (
+        True, "Created Story with ID 10053 (ABC-53) — The move to 'Done' failed: "
+              "The move needs a resolution. / fixVersions: Fix Version is required")
+
+
+def test_every_other_caller_keeps_the_error_details_wording(monkeypatch):
+    error = requests.HTTPError(response=_NeedsFields())
+    detail = "The move needs a resolution.; fixVersions: Fix Version is required"
+    assert _http_error_detail(error) == detail
+
+    p = create_provider_for_row(_row(), _log)
+    p.project_key = "ABC"
+    p._issue_types_cache = _ISSUE_TYPES
+
+    def _refused(method, path, **kw):
+        raise requests.HTTPError(response=_NeedsFields())
+
+    monkeypatch.setattr(p, "_request", _refused)
+    assert p.create_item("Story", "t") == (False, f"Jira create failed: {detail}")
+    assert p.update_work_item_fields(7, {"Microsoft.VSTS.Common.Priority": 1}) == (
+        False, f"Jira update failed: {detail}")
 
 
 def test_set_board_column_is_a_workflow_transition(monkeypatch):

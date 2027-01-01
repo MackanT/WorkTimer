@@ -7,7 +7,10 @@
  * - The title row: the board icon, "Board", the Board / Hierarchy toggle (a
  *   group named "View", each button with the mockup's icon), which goes to
  *   the other view's address and marks the one shown (aria-pressed), and at
- *   its end the sync line with Sync now (BoardToolbar.tsx's SyncLine).
+ *   its end the sync line with Sync now (BoardToolbar.tsx's SyncLine) and,
+ *   while there is a board to show, Add work item ("Add under #<id>" on a
+ *   focused Hierarchy; BoardToolbar.tsx's AddWorkItemButton, spec
+ *   next-ui-build-8 D12, ticket 13).
  * - Under it, once the tabs are known (useBoard.ts): the toolbar, or instead
  *   "Connecting to your trackers…", the first sync's "Syncing…", that there
  *   is no board, or, when the trackers' last start did not connect
@@ -23,7 +26,12 @@
  *   always there, both with the filters (types.ts; their tab is null while
  *   there is none to show) and `onOpen`: a card's title, a child, a Done-popup
  *   row or a tree row opens the item's update drawer (forms/WorkItemForm.tsx,
- *   ticket 17) in the shell's FormHost, through the page's FormOpener.
+ *   ticket 17) in the shell's FormHost, through the page's FormOpener. Its
+ *   `onAdd` opens the add form there (forms/AddWorkItemForm.tsx) with a new
+ *   item's presets: a card's ＋ and its ⋮ menu's Add <type>, the Hierarchy's
+ *   "＋ Task"; the toolbar's Add work item does too. The Hierarchy tells the
+ *   page its focused item's add (`onAddUnder`), which the toolbar's button
+ *   then is.
  *
  * The view shown is remembered per user (prefs.ts): /next/board, arrived at
  * from elsewhere (the rail, a link, a reload), goes on to the Hierarchy when
@@ -45,11 +53,12 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useMatch, useNavigate } from "react-router";
 import { api, errorMessage } from "../api/client";
 import { SignedOutError } from "../api/session";
 import {
+  AddWorkItemButton,
   BoardNotice,
   BoardToolbar,
   SyncLine,
@@ -57,12 +66,13 @@ import {
   TRACKER_SETTINGS_PATH,
   type BoardNoticeKind,
 } from "../board/BoardToolbar";
+import type { NewItem } from "../board/Card";
 import { Columns } from "../board/Columns";
 import { HierarchyView } from "../board/HierarchyView";
 import { readPrefs, rememberPref } from "../board/prefs";
 import type { BoardView, BoardViewProps } from "../board/types";
 import { useBoard, type Board } from "../board/useBoard";
-import { FormOpener } from "../forms/FormHost";
+import { FormOpener, type OpenForm } from "../forms/FormHost";
 import { Icon, type IconName } from "../shell/icons";
 import { slate } from "../theme";
 
@@ -172,11 +182,18 @@ const useStyles = makeStyles({
   },
 });
 
+/** Opens the add form with a new item's presets. */
+function adder(openForm: OpenForm) {
+  return (item: NewItem) => openForm({ kind: "addWorkItem", ...item });
+}
+
 export function BoardPage() {
   const styles = useStyles();
   const view: BoardView = useMatch(VIEW_PATHS.hierarchy) ? "hierarchy" : "board";
   useRememberedView(view);
   const board = useBoard(view);
+  // The Hierarchy's focused item, as the add under it (none while the Board is shown).
+  const [under, setUnder] = useState<NewItem | null>(null);
 
   return (
     <div className={styles.page}>
@@ -186,16 +203,22 @@ export function BoardPage() {
         <ViewToggle shown={view} />
         <div className={styles.spacer} />
         <SyncLine status={board.status} sync={board.sync} />
+        <AddButton view={view} board={board} under={view === "hierarchy" ? under : null} />
       </div>
       <Toolbar view={view} board={board} />
       <FormOpener>
         {(openForm) => {
-          // The item's update drawer, by its customer and id.
+          // The item's update drawer, by its customer and id; the add form, by a new item's presets.
           const props: BoardViewProps = {
             filters: board.filters,
             onOpen: (item) => openForm({ kind: "workItem", ...item }),
           };
-          return view === "board" ? <Columns {...props} /> : <HierarchyView {...props} />;
+          const onAdd = adder(openForm);
+          return view === "board" ? (
+            <Columns {...props} onAdd={onAdd} />
+          ) : (
+            <HierarchyView {...props} onAdd={onAdd} onAddUnder={setUnder} />
+          );
         }}
       </FormOpener>
     </div>
@@ -259,6 +282,40 @@ function Toolbar({ view, board }: { view: BoardView; board: Board }) {
       onInclDone={board.setInclDone}
       onCombined={board.setCombined}
     />
+  );
+}
+
+/** The board to show, or null while there is none (Toolbar's notices say why). */
+function boardShown(board: Board) {
+  const data = board.tabs.data;
+  if (data === undefined || board.loading || data.state !== "ready" || data.syncing) return null;
+  return board.tab === null ? null : { tabs: data.tabs, tab: board.tab };
+}
+
+interface AddButtonProps {
+  view: BoardView;
+  board: Board;
+  /** The Hierarchy's focused item, as the add under it; null without one. */
+  under: NewItem | null;
+}
+
+/** Add work item at the title row's end, while there is a board to show. */
+function AddButton({ view, board, under }: AddButtonProps) {
+  const shown = boardShown(board);
+  if (shown === null) return null;
+  return (
+    <FormOpener>
+      {(openForm) => (
+        <AddWorkItemButton
+          view={view}
+          tabs={shown.tabs}
+          tab={shown.tab}
+          filters={board.filters}
+          under={under}
+          onAdd={adder(openForm)}
+        />
+      )}
+    </FormOpener>
   );
 }
 

@@ -1,5 +1,5 @@
 /**
- * Settings › Trackers (spec next-ui-build-5 D12, ticket 07; the mockup), three
+ * Settings › Trackers (spec next-ui-build-5 D12, ticket 07; the mockup), two
  * cards below the title and description SettingsPage.tsx shows:
  *
  * - **Tracker connections:** the user's trackers as Manage trackers lists
@@ -44,8 +44,10 @@
  *   status fetches in flight cancelled as for a sync started; the polls then
  *   bring the times, or the message again. A failure is a notification, and
  *   the status is asked for again.
- * - **Work item settings:** they move here with the Board; until then "Open
- *   the old Settings" loads NiceGUI's Settings on its Trackers tab.
+ *
+ * The work item settings have a section of their own, Settings › Work items
+ * (spec next-ui-build-8 D15), so the card that linked to the old Settings for
+ * them is gone (D17).
  */
 import {
   Button,
@@ -64,7 +66,6 @@ import type { components } from "../api/schema";
 import { isSignedOut, SignedOutError } from "../api/session";
 import { FormOpener, type OpenForm } from "../forms/FormHost";
 import { ADD_TRACKER, TrackerRows } from "../forms/TrackersList";
-import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { todayIn } from "../time/clock";
 
@@ -90,14 +91,6 @@ export const COULD_NOT_CONNECT =
   "Could not connect to your trackers. Check their tokens under Settings › Trackers.";
 export const TRY_AGAIN = "Try again";
 export const NO_TRACKER_CUSTOMERS = "No customer uses a tracker yet.";
-
-export const WORK_ITEMS_TITLE = "Work item settings";
-export const WORK_ITEMS_TEXT =
-  "Form defaults, description templates, contacts, assignees and tags move here " +
-  "with the Board. Until then they're in the old Settings.";
-/** NiceGUI's Settings, on its Trackers tab (src/pages/settings.py's `tab`). */
-export const OLD_TRACKER_SETTINGS = "/settings?tab=devops";
-export const OPEN_OLD_SETTINGS = "Open the old Settings";
 
 /** How often the sync status is asked for while a sync runs, the trackers connect or could not. */
 export const SYNC_POLL_MS = 2000;
@@ -187,7 +180,6 @@ const useStyles = makeStyles({
     flexWrap: "wrap",
     gap: "8px",
   },
-  link: { alignSelf: "flex-start" },
 });
 
 export function TrackersSection() {
@@ -197,7 +189,6 @@ export function TrackersSection() {
         <>
           <Connections openForm={openForm} />
           <Sync />
-          <WorkItems />
         </>
       )}
     </FormOpener>
@@ -369,29 +360,4 @@ function Sync() {
 function SyncTime({ iso, today }: { iso: string | null; today: string }) {
   if (iso === null) return <>{NONE_SINCE}</>;
   return <time dateTime={iso}>{syncText(iso, today)}</time>;
-}
-
-/** The work item settings stay in NiceGUI's Settings until the Board moves. */
-function WorkItems() {
-  const styles = useStyles();
-  const headingId = useId();
-  return (
-    <section aria-labelledby={headingId} className={styles.card}>
-      <h3 id={headingId} className={styles.heading}>
-        {WORK_ITEMS_TITLE}
-      </h3>
-      <p className={styles.text}>{WORK_ITEMS_TEXT}</p>
-      {/* A NiceGUI page: a plain link, so the browser loads it. */}
-      <Button
-        as="a"
-        href={OLD_TRACKER_SETTINGS}
-        appearance="outline"
-        icon={<Icon name="external" size={16} />}
-        iconPosition="after"
-        className={styles.link}
-      >
-        {OPEN_OLD_SETTINGS}
-      </Button>
-    </section>
-  );
 }

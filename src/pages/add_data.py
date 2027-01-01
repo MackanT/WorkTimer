@@ -13,7 +13,7 @@ import pandas as pd
 from .. import clock
 from nicegui import ui
 from ..core.app import AppCore
-from .. import helpers
+from .. import helpers, work_item_settings
 from ..ui.dynamic_widgets import WIDGET_CLASSES
 from ..ui.work_item_forms import _setup_conditional_visibility, _with_loading
 
@@ -529,6 +529,30 @@ async def open_entity_dialog(
     return dlg
 
 
+# The renames whose settings follow the new name (spec next-ui-build-8 D3):
+# {action: (work_item_settings function, the old name's field, the new one's)}.
+_RENAMES = {
+    "update_customer": (work_item_settings.rename_customer, "customer_name", "new_customer_name"),
+    "update_tracker": (work_item_settings.rename_tracker, "tracker_name", "new_tracker_name"),
+}
+
+
+async def _carry_rename(core: AppCore, function: str, values: dict) -> None:
+    """After `function` saved `values`: a customer renamed takes its contacts,
+    assignees and default assignee along, a tracker its form defaults, in
+    the user's own files (work_item_settings, as the API's renames do). The
+    data layer renames as given: update_customer always, update_tracker only
+    to a new name it is given. A new name with settings of its own keeps
+    them, and the warning goes to the user's log."""
+    if function not in _RENAMES:
+        return
+    rename, old_field, new_field = _RENAMES[function]
+    old, new = values.get(old_field), values.get(new_field)
+    if not new or new == old:
+        return
+    await asyncio.to_thread(rename, core.config_loader, old, new, core.logger)
+
+
 async def render_entity_form(
     core: AppCore,
     entity_type: str,
@@ -588,6 +612,7 @@ async def render_entity_form(
         )
         try:
             await core.query_engine.function_db(action["function"], **kwargs)
+            await _carry_rename(core, action["function"], kwargs)
             msg_1, msg_2 = helpers.print_success(
                 entity_type,
                 kwargs[action["main_param"]],

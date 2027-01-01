@@ -69,7 +69,9 @@ def test_a_helpdesk_customer_gets_the_jira_like_demo_under_the_same_key(demo_on)
 def test_it_is_built_like_jira(helpdesk):
     caps = helpdesk.capabilities()
 
-    assert (caps.distinct_board_column, caps.attachments) == (False, False)
+    # Images on an existing issue only, as Jira's; no branches (spec next-ui-build-8 D1).
+    assert (caps.distinct_board_column, caps.attachments, caps.attachments_require_item,
+            caps.branches) == (False, True, True, False)
     assert caps.board_columns and caps.hierarchy and caps.comments
     assert helpdesk.process() is None and helpdesk.process(HELPDESK) is None
     assert helpdesk.type_hierarchy() == ("Epic", "Story", "Sub-task")
