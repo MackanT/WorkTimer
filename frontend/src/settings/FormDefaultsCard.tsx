@@ -15,25 +15,35 @@
  *   NiceGUI's card) and **Work item type** ("All types", then the tracker's
  *   types root → leaf, as the API lists them).
  * - Then that tracker + type's defaults as stored: **State** (the type's
- *   states to pick, or anything typed), **Priority** (1 Critical … 4 Low),
+ *   states to pick, or anything typed; "Status" on a tracker whose status is
+ *   its board column, `status_is_column`, as the add form says it, spec D21
+ *   Q23), **Priority** (1 Critical … 4 Low),
  *   **Initial board column** (the type's columns, as the add form offers
  *   them; hidden on Jira, whose status is its column, and where the type has
  *   none: the task level, or a tracker not connected yet, unless one is
  *   stored), **Source** (config_ui.yml's list, or anything typed), **Contact
  *   person** (text) and **Branch name template** (trackers with branches).
  *   Each field can be left at "No default".
- * - **Save defaults** (PUT …/form-defaults) makes them the defaults of that
- *   tracker + type alone; the toast says "Defaults saved for <tracker>
- *   (<type>)", and the card takes the entry as the API saved it. A refusal
- *   is an error toast with the API's message, the edits kept. **Undo
- *   changes** puts the stored ones back. Both are disabled while nothing is
- *   changed (spaces around a value are no change), and the fields while a
- *   save runs. Another tracker or type shows its own stored defaults: edits
- *   not saved are dropped then (the mockup's).
+ * - **Save defaults** (PUT …/form-defaults) sends only the fields whose value
+ *   differs from what the card last showed as stored for that tracker + type
+ *   (spec D21 Q21): a field emptied goes as null, one not changed is left
+ *   out, and the file keeps what it has for it, so a State another tab saved
+ *   meanwhile survives a save here of a Priority alone. The toast says
+ *   "Defaults saved for <tracker> (<type>)", and the card shows the entry
+ *   the API answers, the whole of it as saved. A refusal is an error toast
+ *   with the API's message, the edits kept. **Undo changes** puts the stored
+ *   ones back. Both are disabled while nothing is changed (spaces around a
+ *   value are no change), and the fields while a save runs. Another tracker
+ *   or type shows its own stored defaults: edits not saved are dropped then
+ *   (the mockup's). An edit holds only the fields typed into, so a read that
+ *   brings another tab's values shows them in the fields not touched.
+ * - A read on its way when a save starts is cancelled, so it can never put
+ *   back the defaults from before the save.
  *
  * The choices come from the connected customers: while the trackers connect
- * (`state` "connecting") the card asks again every 2 s, and the types,
- * states and columns follow once they are ready.
+ * (`state` "connecting") the card asks again every 2 s (api/polling.ts's
+ * CONNECTING_POLL_MS), and the types, states and columns follow once they
+ * are ready.
  *
  * The fields wrap in a grid, three to a row on a desktop's section and one
  * a row, each the card's whole width, on a phone.
@@ -54,21 +64,21 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
+import { CONNECTING_POLL_MS } from "../api/polling";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { PRIORITIES } from "../board/labels";
 import { notify } from "../shell/notify";
 
 type Settings = components["schemas"]["FormDefaultsSettings"];
-type Tracker = components["schemas"]["FormDefaultsTracker"];
 type Defaults = components["schemas"]["FormDefaults"];
 type Save = components["schemas"]["SaveFormDefaults"];
 
 /** GET /api/settings/work-items/form-defaults's query. */
 const FORM_DEFAULTS_KEY = ["settings", "work-items", "form-defaults"] as const;
 
-/** How often the card asks again while the trackers connect. */
-export const CONNECTING_POLL_MS = 2_000;
+/** How often the card asks again while the trackers connect: api/polling.ts's, for tests. */
+export { CONNECTING_POLL_MS };
 
 /** All types' key: what a save names (src/tracker_defaults.py's ALL_TYPES). */
 export const ALL_TYPES = "*";
@@ -101,11 +111,18 @@ interface Values {
   branch: string;
 }
 
-/** What the user changed, on the tracker and type it was changed on. */
+type FieldKey = keyof Values;
+
+const FIELDS: readonly FieldKey[] = ["state", "priority", "column", "source", "contact", "branch"];
+
+/**
+ * What the user changed, on the tracker and type it was changed on: only the
+ * fields typed into or picked, so the others keep showing what is stored.
+ */
 interface Draft {
   tracker: string;
   type: string;
-  values: Values;
+  edits: Partial<Values>;
 }
 
 /** A stored entry as the fields' texts. */
@@ -120,9 +137,9 @@ function storedValues(defaults: Defaults): Values {
   };
 }
 
-/** Whether the texts mean the same defaults: spaces around a value are none. */
-function sameValues(a: Values, b: Values): boolean {
-  return (Object.keys(a) as (keyof Values)[]).every((key) => a[key].trim() === b[key].trim());
+/** The fields whose text means another default than the stored one (spaces around are none). */
+function changedFields(values: Values, saved: Values): FieldKey[] {
+  return FIELDS.filter((key) => values[key].trim() !== saved[key].trim());
 }
 
 function orNull(text: string): string | null {
@@ -130,18 +147,21 @@ function orNull(text: string): string | null {
   return trimmed === "" ? null : trimmed;
 }
 
-/** The save's body: the tracker + type, each field's value or null. */
-function saveBody(tracker: Tracker, type: string, values: Values): Save {
-  return {
-    tracker: tracker.tracker,
-    type,
-    state: orNull(values.state),
-    priority: values.priority === "" ? null : Number(values.priority),
-    column: tracker.board_column ? orNull(values.column) : null,
-    source: orNull(values.source),
-    contact_person: orNull(values.contact),
-    branch_template: tracker.branches ? orNull(values.branch) : null,
-  };
+/**
+ * The save's body: the tracker + type and the `changed` fields alone, each its
+ * value or null (emptied). A field left out keeps what the file has.
+ */
+function saveBody(tracker: string, type: string, values: Values, changed: FieldKey[]): Save {
+  const body: Save = { tracker, type };
+  if (changed.includes("state")) body.state = orNull(values.state);
+  if (changed.includes("priority")) {
+    body.priority = values.priority === "" ? null : Number(values.priority);
+  }
+  if (changed.includes("column")) body.column = orNull(values.column);
+  if (changed.includes("source")) body.source = orNull(values.source);
+  if (changed.includes("contact")) body.contact_person = orNull(values.contact);
+  if (changed.includes("branch")) body.branch_template = orNull(values.branch);
+  return body;
 }
 
 /** The settings with that tracker + type's defaults as saved. */
@@ -283,16 +303,21 @@ function DefaultsForm({ settings }: { settings: Settings }) {
   const tracker =
     settings.trackers.find((one) => one.tracker === trackerName) ?? settings.trackers[0];
   const wtype = tracker.types.find((one) => one.type === typeKey) ?? tracker.types[0];
+  // What the card shows as stored, and over it what was edited on this tracker + type.
   const saved = storedValues(wtype.defaults);
-  const values =
+  const edits =
     draft !== null && draft.tracker === tracker.tracker && draft.type === wtype.type
-      ? draft.values
-      : saved;
-  const changed = !sameValues(values, saved);
+      ? draft.edits
+      : {};
+  const values: Values = { ...saved, ...edits };
+  const changedKeys = changedFields(values, saved);
+  const changed = changedKeys.length > 0;
 
   const save = useMutation({
     mutationFn: ({ body }: { body: Save; label: string }) =>
       api.put("/api/settings/work-items/form-defaults", { body }),
+    // A read on its way from before the save must not show the defaults from before it.
+    onMutate: () => queryClient.cancelQueries({ queryKey: FORM_DEFAULTS_KEY }),
     onSuccess: (answer, { body, label }) => {
       queryClient.setQueryData<Settings>(FORM_DEFAULTS_KEY, (old) =>
         old ? withSaved(old, body.tracker, body.type, answer) : old,
@@ -304,11 +329,14 @@ function DefaultsForm({ settings }: { settings: Settings }) {
   });
   const busy = save.isPending;
 
-  const edit = (key: keyof Values, value: string) =>
-    setDraft({ tracker: tracker.tracker, type: wtype.type, values: { ...values, [key]: value } });
+  const edit = (key: FieldKey, value: string) =>
+    setDraft({ tracker: tracker.tracker, type: wtype.type, edits: { ...edits, [key]: value } });
   const onSave = () => {
     if (!changed || busy) return;
-    save.mutate({ body: saveBody(tracker, wtype.type, values), label: wtype.label });
+    save.mutate({
+      body: saveBody(tracker.tracker, wtype.type, values, changedKeys),
+      label: wtype.label,
+    });
   };
 
   const columns = wtype.columns;
@@ -357,7 +385,8 @@ function DefaultsForm({ settings }: { settings: Settings }) {
       <div className={styles.divider} role="presentation" />
       <div className={styles.fields}>
         <FreeChoice
-          label="State"
+          // Where the status is the board column (Jira, the Demo Helpdesk), as the add form.
+          label={tracker.status_is_column ? "Status" : "State"}
           value={values.state}
           options={wtype.states}
           disabled={busy}

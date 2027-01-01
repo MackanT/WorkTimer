@@ -26,9 +26,11 @@
  *   /api/settings/tags/reset): "Tags reset".
  *
  * Every change answers the tags as they are after it, which the card shows.
- * A question shows in a small alert dialog (Escape is Cancel, a click beside
- * it nothing); while its change runs both buttons wait, and a refusal stays
- * in it with the server's message.
+ * Before it is sent, a read of the tags on its way (a refetch on focus) is
+ * cancelled, so its answer can never put back the tags from before the
+ * change. A question shows in a small alert dialog (Escape is Cancel, a
+ * click beside it nothing); while its change runs both buttons wait, and a
+ * refusal stays in it with the server's message.
  */
 import {
   Button,
@@ -257,6 +259,8 @@ export function TagsSection() {
   const [drawer, setDrawer] = useState<Drawer | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
   const show = (answer: Tag[]) => queryClient.setQueryData<Tag[]>(TAGS_KEY, answer);
+  // A read on its way from before a change must not show the tags from before it.
+  const settle = () => queryClient.cancelQueries({ queryKey: TAGS_KEY });
 
   const failure = tags.isError && !(tags.error instanceof SignedOutError) ? tags.error : null;
   const list = tags.data;
@@ -313,9 +317,22 @@ export function TagsSection() {
         {RESET}
       </Button>
       {drawer && list && (
-        <TagDrawer tag={drawer.tag} tags={list} onSaved={show} onClose={() => setDrawer(null)} />
+        <TagDrawer
+          tag={drawer.tag}
+          tags={list}
+          beforeSave={settle}
+          onSaved={show}
+          onClose={() => setDrawer(null)}
+        />
       )}
-      {asking && <Question asking={asking} onDone={show} onClose={() => setAsking(null)} />}
+      {asking && (
+        <Question
+          asking={asking}
+          beforeChange={settle}
+          onDone={show}
+          onClose={() => setAsking(null)}
+        />
+      )}
     </section>
   );
 }
@@ -451,13 +468,15 @@ function TrashIcon({ className }: { className: string }) {
 
 interface QuestionProps {
   asking: Asking;
+  /** The change starts: a read of the tags on its way is stopped; the change is sent after. */
+  beforeChange: () => Promise<unknown>;
   /** Done: the tags as the server answers them after it. */
   onDone: (tags: Tag[]) => void;
   onClose: () => void;
 }
 
 /** Delete's and Reset's question, Cancel and the change; a refusal stays in it. */
-function Question({ asking, onDone, onClose }: QuestionProps) {
+function Question({ asking, beforeChange, onDone, onClose }: QuestionProps) {
   const styles = useStyles();
   const textId = useId();
   const [error, setError] = useState<string | null>(null);
@@ -466,6 +485,7 @@ function Question({ asking, onDone, onClose }: QuestionProps) {
       asking.kind === "delete"
         ? api.delete("/api/settings/tags", { query: { name: asking.tag.name } })
         : api.post("/api/settings/tags/reset"),
+    onMutate: () => beforeChange(),
     onSuccess: (answer) => {
       notify(asking.kind === "delete" ? deletedText(asking.tag.name) : RESET_DONE, "success");
       onDone(answer);

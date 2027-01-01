@@ -3,11 +3,13 @@
  * D15, D2, D10; ticket 16): the Form defaults card opens on the user's first
  * tracker and All types, as NiceGUI's card does; a default saved there is
  * kept after a reload, and NiceGUI's Settings shows it, both apps reading and
- * writing the one tracker_defaults.yml through src/work_item_settings.py; a
- * connected tracker's type offers its own columns, and a Jira tracker shows
- * neither Initial board column nor Branch name template; and at a phone's
- * width the card and each of its fields are the screen's whole width, nothing
- * wider than it.
+ * writing the one tracker_defaults.yml through src/work_item_settings.py; two
+ * tabs saving different fields of one entry both keep theirs, each save
+ * sending only the fields it changed (spec D21 Q21); a connected tracker's
+ * type offers its own columns, and a Jira tracker says Status for State (its
+ * status is its board column, D21 Q23) and shows neither Initial board column
+ * nor Branch name template; and at a phone's width the card and each of its
+ * fields are the screen's whole width, nothing wider than it.
  *
  * The Description templates card (ticket 17): a level's template saved is
  * there after a reload, an edit not saved is kept while another level shows,
@@ -276,7 +278,51 @@ test("a default saved is there after a reload, and NiceGUI's Settings shows it",
   await expect(old.getByLabel("Branch name template")).toHaveValue(SAVED.branch);
 });
 
-test("a type offers its own columns, and a Jira tracker shows no column nor branch template", async ({
+test("two tabs saving different fields of one entry both keep theirs", async ({
+  page,
+  context,
+  request,
+}) => {
+  // Connected: neither card asks again by itself (it does every 2 s while the trackers connect),
+  // so the second tab still shows the entry from before the first tab's save.
+  await expect.poll(async () => (await formDefaults(request)).state).not.toBe("connecting");
+  const first = await openWorkItems(page);
+  const otherPage = await context.newPage();
+  await noUpdateBadge(otherPage);
+  const other = await openWorkItems(otherPage);
+  for (const defaults of [first, other]) {
+    await expect(combobox(defaults, "Tracker")).toHaveValue(DEVOPS);
+    await expect(combobox(defaults, "State")).toHaveValue(original.state ?? "");
+    await expect(combobox(defaults, "Priority")).toHaveValue(String(original.priority ?? ""));
+  }
+  const saved = `Defaults saved for ${DEVOPS} (All types)`;
+
+  // The first tab saves a State.
+  await combobox(first, "State").fill(SAVED.state);
+  await page.keyboard.press("Escape");
+  await first.getByRole("button", { name: "Save defaults" }).click();
+  await expect(notification(page, saved)).toBeVisible();
+
+  // The other, still showing the State from before, saves a Priority alone.
+  await expect(combobox(other, "State")).toHaveValue(original.state ?? "");
+  await combobox(other, "Priority").selectOption(SAVED.priority);
+  await other.getByRole("button", { name: "Save defaults" }).click();
+  await expect(notification(otherPage, saved)).toBeVisible();
+  // It shows the entry as saved: the first tab's State kept, with its Priority.
+  await expect(combobox(other, "State")).toHaveValue(SAVED.state);
+  await expect(combobox(other, "Priority")).toHaveValue(SAVED.priority);
+  expect(
+    (await formDefaults(request)).trackers.find((t) => t.tracker === DEVOPS)!.types[0].defaults,
+  ).toEqual({ ...original, state: SAVED.state, priority: Number(SAVED.priority) });
+  await otherPage.close();
+
+  await page.reload();
+  const reloaded = card(page);
+  await expect(combobox(reloaded, "State")).toHaveValue(SAVED.state);
+  await expect(combobox(reloaded, "Priority")).toHaveValue(SAVED.priority);
+});
+
+test("a type offers its own columns; a Jira tracker says Status, with no column nor branch template", async ({
   page,
 }) => {
   const defaults = await openWorkItems(page);
@@ -290,10 +336,14 @@ test("a type offers its own columns, and a Jira tracker shows no column nor bran
     .poll(() => optionTexts(column))
     .toEqual(["No default", "New", "Active", "Resolved", "Closed"]);
   await expect(textbox(defaults, "Branch name template")).toBeVisible();
+  // Not every one of its customers' status is its column (the Webshop has its own): State.
+  await expect(combobox(defaults, "State")).toBeVisible();
 
+  // Jira, no customer connected: its status is its board column, so "Status", as the add form.
   await combobox(defaults, "Tracker").selectOption(JIRA);
   await expect(combobox(defaults, "Work item type")).toHaveValue("*");
-  await expect(combobox(defaults, "State")).toBeVisible();
+  await expect(combobox(defaults, "Status")).toBeVisible();
+  await expect(combobox(defaults, "State")).toHaveCount(0);
   await expect(combobox(defaults, "Initial board column")).toHaveCount(0);
   await expect(textbox(defaults, "Branch name template")).toHaveCount(0);
   await expect(defaults.getByRole("button", { name: "Save defaults" })).toBeDisabled();

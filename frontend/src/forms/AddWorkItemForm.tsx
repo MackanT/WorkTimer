@@ -24,7 +24,7 @@
  *   connected to <tracker>"), and Add waits. While the trackers connect
  *   (the customers' answer says `connecting`, a customer's is the 409
  *   "Connecting to <tracker>…") the form says so and asks again every 2 s
- *   (Form defaults' CONNECTING_POLL_MS, spec D21 Q24): once they are
+ *   (api/polling.ts' CONNECTING_POLL_MS, spec D21 Q24): once they are
  *   connected it shows the customers and the choices without being
  *   reopened, and asks no more.
  * - **The fields:** Customer; Tracker project (only for a customer with
@@ -118,11 +118,11 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, ApiError, errorMessage } from "../api/client";
+import { CONNECTING_POLL_MS } from "../api/polling";
 import type { components } from "../api/schema";
 import { isSignedOut, SignedOutError } from "../api/session";
 import { SYNC_STATUS_KEY } from "../board/boardKeys";
 import { PRIORITIES } from "../board/labels";
-import { CONNECTING_POLL_MS } from "../settings/FormDefaultsCard";
 import { Icon } from "../shell/icons";
 import { usePhoneLayout } from "../shell/nav";
 import { notify } from "../shell/notify";

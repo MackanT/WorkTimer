@@ -30,13 +30,16 @@
  * so one the server stores that the app can't send (a colour not #rrggbb, an
  * icon of NiceGUI's) stays, and so does another tab's change to it. Each
  * answers the tags as they are after it, which `onSaved` gets; the toast
- * says "Tag <name> saved", or "Renamed <old> to <new>". A refusal (another
+ * says "Tag <name> saved", or "Renamed <old> to <new>". Before it is sent,
+ * `beforeSave` stops a read of the tags on its way (the section's), so that
+ * read can never put back the tags from before the save. A refusal (another
  * tab took the name meanwhile, an unreadable settings file) keeps the drawer
  * open with the server's message.
  *
- * While nothing is changed, ✕, Esc and a click beside it close the drawer;
- * with changes they ask "Discard unsaved changes?" ("The tag isn't saved.",
- * Keep editing / Discard), and while a save runs it stays open.
+ * While nothing is changed, Cancel, ✕, Esc and a click beside it close the
+ * drawer; with changes they ask "Discard unsaved changes?" ("The tag isn't
+ * saved.", Keep editing / Discard; spec D21 Q22), and while a save runs it
+ * stays open.
  *
  * TagIconName and TagColourChip draw a tag's icon and colour for the tags'
  * list (TagsSection.tsx), from the helpers here.
@@ -56,7 +59,7 @@ import { useId, useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
-import { FormDrawer } from "../forms/FormDrawer";
+import { DISCARD, FormDrawer, KEEP_EDITING, type Confirmation } from "../forms/FormDrawer";
 import { Icon } from "../shell/icons";
 import { notify } from "../shell/notify";
 import { knownTagIcon, PLAIN_TAG_ICON, TAG_ICONS, tagIcon } from "../shell/tagIcons";
@@ -316,13 +319,18 @@ export interface TagDrawerProps {
   tag?: Tag;
   /** The user's tags as the section shows them: the names a new one may not take. */
   tags: readonly Tag[];
+  /**
+   * A save starts: a read of the tags on its way is stopped (its answer would put back the tags
+   * from before the save). The save is sent once it resolves.
+   */
+  beforeSave: () => Promise<unknown>;
   /** Saved: the tags as the server answers them after it. */
   onSaved: (tags: Tag[]) => void;
   /** Closes it: after a save, Cancel, ✕, Esc, a click beside it, Discard. */
   onClose: () => void;
 }
 
-export function TagDrawer({ tag, tags, onSaved, onClose }: TagDrawerProps) {
+export function TagDrawer({ tag, tags, beforeSave, onSaved, onClose }: TagDrawerProps) {
   const styles = useStyles();
   const formId = useId();
   const iconLabelId = useId();
@@ -335,6 +343,8 @@ export function TagDrawer({ tag, tags, onSaved, onClose }: TagDrawerProps) {
   );
   const [values, setValues] = useState<Values>(start);
   const [error, setError] = useState<string | null>(null);
+  // Cancel with changes: "Discard unsaved changes?" waits for an answer.
+  const [asking, setAsking] = useState(false);
   const edit = (changes: Partial<Values>) => setValues((now) => ({ ...now, ...changes }));
 
   const save = useMutation({
@@ -342,6 +352,7 @@ export function TagDrawer({ tag, tags, onSaved, onClose }: TagDrawerProps) {
       request.kind === "add"
         ? api.post("/api/settings/tags", { body: request.body })
         : api.put("/api/settings/tags", { body: request.body }),
+    onMutate: () => beforeSave(),
     onSuccess: (answer, request) => {
       notify(savedText(tag?.name, request.body.name), "success");
       onSaved(answer);
@@ -384,6 +395,20 @@ export function TagDrawer({ tag, tags, onSaved, onClose }: TagDrawerProps) {
     });
   };
 
+  // Cancel asks as ✕, Esc and a click beside it do (FormDrawer's), in the same words.
+  const cancel = () => (dirty ? setAsking(true) : onClose());
+  const confirmation: Confirmation | null = asking
+    ? {
+        title: DISCARD_TITLE,
+        children: DISCARD_TEXT,
+        cancelLabel: KEEP_EDITING,
+        confirmLabel: DISCARD,
+        danger: true,
+        onCancel: () => setAsking(false),
+        onConfirm: onClose,
+      }
+    : null;
+
   // A name outside the set: shown as the plain tag, none of the set pressed, kept until a pick.
   const known = knownTagIcon(values.icon);
   const pressed = known?.name ?? (values.icon ? undefined : PLAIN_TAG_ICON);
@@ -399,9 +424,10 @@ export function TagDrawer({ tag, tags, onSaved, onClose }: TagDrawerProps) {
       discard={{ title: DISCARD_TITLE, text: DISCARD_TEXT }}
       busy={busy}
       onClose={onClose}
+      confirmation={confirmation}
       footer={
         <>
-          <Button disabled={busy} onClick={onClose}>
+          <Button disabled={busy} onClick={cancel}>
             Cancel
           </Button>
           <Button appearance="primary" type="submit" form={formId} disabled={!canSave}>

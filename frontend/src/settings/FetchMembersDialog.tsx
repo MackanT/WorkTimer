@@ -48,6 +48,7 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, ApiError, errorMessage } from "../api/client";
+import { CONNECTING_POLL_MS } from "../api/polling";
 import type { components } from "../api/schema";
 import { SignedOutError } from "../api/session";
 import { notify } from "../shell/notify";
@@ -57,8 +58,8 @@ type Customer = components["schemas"]["ContactsCustomer"];
 type People = components["schemas"]["CustomerPeople"];
 type Member = components["schemas"]["TrackerMember"];
 
-/** How often the dialog asks again while the trackers connect. */
-export const CONNECTING_POLL_MS = 2_000;
+/** How often the dialog asks again while the trackers connect: api/polling.ts's, for its tests. */
+export { CONNECTING_POLL_MS };
 
 export const LOADING_MEMBERS = "Loading the members…";
 export const NO_MEMBERS = "No members found";

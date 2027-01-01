@@ -1,6 +1,6 @@
 import { FluentProvider } from "@fluentui/react-components";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/client";
@@ -60,6 +60,15 @@ interface Call {
 let calls: Call[] = [];
 let notifications: Notification[] = [];
 let stopNotifying: () => void = () => {};
+/** Set: the next GET takes the tags as they are then, and answers once it resolves. */
+let heldRead: Promise<void> | null = null;
+
+/** Holds back the next GET's answer; the function returned lets it go. */
+function holdNextRead(): () => void {
+  let release = () => {};
+  heldRead = new Promise<void>((resolve) => (release = resolve));
+  return release;
+}
 
 function writes(): Call[] {
   return calls.filter((call) => call.method !== "GET");
@@ -99,6 +108,12 @@ function mockApi(answers: Answers = {}) {
         body,
       };
       calls.push(call);
+      if (url.pathname === PATH && method === "GET" && heldRead) {
+        const [held, then] = [heldRead, stored];
+        heldRead = null;
+        await held;
+        return json(then);
+      }
       if (url.pathname === PATH && method === "GET") return answers.read?.() ?? json(stored);
       if (!url.pathname.startsWith(PATH)) return json({ detail: "Not found" }, 404);
       const refused = answers.write?.(call);
@@ -144,12 +159,13 @@ beforeEach(() => {
 afterEach(() => {
   stopNotifying();
   vi.unstubAllGlobals();
+  heldRead = null;
 });
 
-function renderSection() {
+function renderSection(client: QueryClient = createQueryClient()) {
   return render(
     <FluentProvider theme={theme}>
-      <QueryClientProvider client={createQueryClient()}>
+      <QueryClientProvider client={client}>
         <TagsSection />
       </QueryClientProvider>
     </FluentProvider>,
@@ -165,8 +181,8 @@ function card(): HTMLElement {
 }
 
 /** The section, its tags loaded. */
-async function renderLoaded() {
-  renderSection();
+async function renderLoaded(client?: QueryClient) {
+  renderSection(client);
   await waitFor(() => expect(within(card()).getByRole("button", { name: ADD_TAG })).toBeEnabled());
   return userEvent.setup();
 }
@@ -449,5 +465,61 @@ describe("reset", () => {
 
     await waitFor(() => expect(anyAlert()).toBeNull());
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("a read on its way when a change starts", () => {
+  type Change = (user: ReturnType<typeof userEvent.setup>) => Promise<void>;
+  const changes: [string, Change, string[]][] = [
+    [
+      "an added tag",
+      async (user) => {
+        await user.click(within(card()).getByRole("button", { name: ADD_TAG }));
+        const drawer = await findOverlay("Add a tag");
+        await user.type(inside(drawer).name(), "Spike");
+        await user.click(inside(drawer).button("Save"));
+        await waitFor(() => expect(anyOverlay()).toBeNull());
+      },
+      ["Bug", "feature", "Launch", "Plain", "Spike"],
+    ],
+    [
+      "a delete",
+      async (user) => {
+        await user.click(within(card()).getByRole("button", { name: "Delete Launch" }));
+        await user.click(inside(await findAlert("Delete Launch?")).button("Delete"));
+        await waitFor(() => expect(anyAlert()).toBeNull());
+      },
+      ["Bug", "feature", "Plain"],
+    ],
+    [
+      "a reset",
+      async (user) => {
+        await user.click(within(card()).getByRole("button", { name: RESET }));
+        await user.click(inside(await findAlert(RESET_TITLE)).button(RESET_CONFIRM));
+        await waitFor(() => expect(anyAlert()).toBeNull());
+      },
+      ["Bug", "Change Request", "Estimate", "Feature", "New"],
+    ],
+  ];
+
+  it.each(changes)("never puts back the tags from before %s", async (_, change, after) => {
+    mockApi();
+    const client = createQueryClient();
+    const user = await renderLoaded(client);
+    const before = names();
+
+    // A read on its way (as a tab's focus starts one), with the tags from before the change.
+    const release = holdNextRead();
+    void client.refetchQueries();
+    await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2));
+    await change(user);
+    await waitFor(() => expect(names()).toEqual(after));
+
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(names()).toEqual(after);
+    expect(names()).not.toEqual(before);
   });
 });

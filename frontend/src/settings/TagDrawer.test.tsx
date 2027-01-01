@@ -91,13 +91,28 @@ function texts(): string[] {
   return notifications.map((notification) => notification.text);
 }
 
-async function renderDrawer(tag?: Tag, tags: Tag[] = SHIPPED) {
+/**
+ * The drawer on `tag` (none: Add tag). `beforeSave` is the section's stop of a
+ * read on its way: done at once unless given.
+ */
+async function renderDrawer(
+  tag?: Tag,
+  tags: Tag[] = SHIPPED,
+  beforeSave: () => Promise<unknown> = async () => {},
+) {
   const onSaved = vi.fn();
   const onClose = vi.fn();
+  const before = vi.fn(beforeSave);
   render(
     <FluentProvider theme={theme}>
       <QueryClientProvider client={createQueryClient()}>
-        <TagDrawer tag={tag} tags={tags} onSaved={onSaved} onClose={onClose} />
+        <TagDrawer
+          tag={tag}
+          tags={tags}
+          beforeSave={before}
+          onSaved={onSaved}
+          onClose={onClose}
+        />
       </QueryClientProvider>
     </FluentProvider>,
   );
@@ -107,6 +122,7 @@ async function renderDrawer(tag?: Tag, tags: Tag[] = SHIPPED) {
     drawer,
     onSaved,
     onClose,
+    beforeSave: before,
     user: userEvent.setup(),
     name: () => q.getByRole("textbox", { name: /^Name/, hidden: true }) as HTMLInputElement,
     button: (name: string) => q.getByRole("button", { name, hidden: true }),
@@ -325,6 +341,58 @@ describe("adding a tag", () => {
 
     expect(form.onClose).toHaveBeenCalled();
     expect(form.question()).toBeNull();
+  });
+
+  it("asks on Cancel with a name typed, as ✕ does", async () => {
+    mockApi();
+    const form = await renderDrawer();
+    await form.user.type(form.name(), "Spike");
+
+    await form.user.click(form.button("Cancel"));
+
+    const question = form.question()!;
+    expect(question).toHaveAccessibleName(DISCARD_TITLE);
+    expect(question).toHaveTextContent(DISCARD_TEXT);
+    // The question stands in for the footer's buttons.
+    expect(within(form.drawer).queryByRole("button", { name: "Cancel", hidden: true })).toBeNull();
+    await form.user.click(form.button("Keep editing"));
+    expect(form.question()).toBeNull();
+    expect(form.name()).toHaveValue("Spike");
+    expect(form.onClose).not.toHaveBeenCalled();
+
+    await form.user.click(form.button("Cancel"));
+    await form.user.click(form.button("Discard"));
+    expect(form.onClose).toHaveBeenCalledTimes(1);
+    expect(writes()).toEqual([]);
+  });
+
+  it("closes at once on Cancel while nothing is changed", async () => {
+    mockApi();
+    const form = await renderDrawer();
+
+    await form.user.click(form.button("Cancel"));
+
+    expect(form.onClose).toHaveBeenCalledTimes(1);
+    expect(form.question()).toBeNull();
+  });
+
+  it("stops a read of the tags on its way before it sends the save", async () => {
+    let stopped = () => {};
+    const stopping = new Promise<void>((resolve) => (stopped = resolve));
+    mockApi();
+    const form = await renderDrawer(undefined, SHIPPED, () => stopping);
+    await form.user.type(form.name(), "Spike");
+
+    await form.user.click(form.button("Save"));
+
+    await waitFor(() => expect(form.beforeSave).toHaveBeenCalledTimes(1));
+    // Sent once the read is stopped, not before.
+    expect(writes()).toEqual([]);
+    stopped();
+    await waitFor(() => expect(form.onClose).toHaveBeenCalled());
+    expect(writes().map((call) => call.body)).toEqual([
+      { name: "Spike", icon: NEW_ICON, color: NEW_COLOUR },
+    ]);
   });
 });
 

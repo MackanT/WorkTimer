@@ -441,7 +441,10 @@ describe("resetting", () => {
     expect(await within(dialog()).findByText(refusal)).toBeInTheDocument();
     expect(texts()).toEqual([]);
     await user.click(within(dialog()).getByRole("button", { name: CANCEL }));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(box()).toHaveValue(OWN.Epic);
+    // The dialog gone first, aria-hidden or not. Fluent's focus manager can leave the page
+    // aria-hidden a moment after the dialog has closed (seen once on a busy worker), so the box
+    // is read hidden or not.
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { hidden: true })).toBeNull());
+    expect(screen.getByRole("textbox", { name: TEMPLATE, hidden: true })).toHaveValue(OWN.Epic);
   });
 });

@@ -19,9 +19,10 @@
  *   To's), each a group of chips with a ✕ (DELETE …/contacts/people;
  *   "Removed <name>."), "None added yet." while empty, and an input with Add
  *   (POST …/contacts/people; Enter adds too), disabled while the text is
- *   empty or the list has it. Assignees' input says "Name or e-mail, as
- *   <tracker> knows them", and **Fetch members** beside it opens
- *   FetchMembersDialog.tsx, the tracker's people to import.
+ *   empty or the list has it, in any letter case ("alice smith" is "Alice
+ *   Smith", as the server takes it; spec D21 Q20). Assignees' input says
+ *   "Name or e-mail, as <tracker> knows them", and **Fetch members** beside
+ *   it opens FetchMembersDialog.tsx, the tracker's people to import.
  * - **Default assignee** ("None", then the assignees): saved when chosen
  *   (PUT …/contacts/default-assignee; "Default assignee saved for
  *   <customer>."). Removing that person from the Assignees leaves no
@@ -105,6 +106,20 @@ function removedText(name: string): string {
 /** The toast once the default is saved: "Default assignee saved for Demo Webshop.". */
 function defaultSavedText(customer: string): string {
   return `Default assignee saved for ${customer}.`;
+}
+
+/**
+ * A name as the server compares it (Python's casefold, near enough: "ß" is
+ * "ss"), so a name in another letter case is the person the list has.
+ */
+function folded(name: string): string {
+  return name.toUpperCase().toLowerCase();
+}
+
+/** Whether `names` has `name`, in any letter case. */
+function listed(names: readonly string[], name: string): boolean {
+  const wanted = folded(name);
+  return names.some((one) => folded(one) === wanted);
 }
 
 /** Takes the API's answer, a customer's lists, into the card's query. */
@@ -332,7 +347,7 @@ function ContactsForm({ customers }: { customers: Customer[] }) {
     const shown = people.data;
     const onAdd = (field: PeopleField) => {
       const name = drafts[field].trim();
-      if (!name || shown[field].includes(name) || busy) return;
+      if (!name || listed(shown[field], name) || busy) return;
       add.mutate({ customer_id: shown.customer_id, field, names: [name] });
     };
     const onRemove = (field: PeopleField, name: string) => {
@@ -454,7 +469,7 @@ function PeopleList({
   const helpId = useId();
   const input = useRef<HTMLInputElement>(null);
   const name = draft.trim();
-  const canAdd = name !== "" && !names.includes(name) && !disabled;
+  const canAdd = name !== "" && !listed(names, name) && !disabled;
   const addClicked = () => {
     // The cursor back in the input for the next name: Add is disabled once it is empty.
     input.current?.focus();

@@ -403,6 +403,25 @@ describe("adding and removing", () => {
     expect(input(ASSIGNEES)).toHaveValue("Robin Demo");
   });
 
+  it("offers no Add for a name the list has in another letter case: one person", async () => {
+    const user = userEvent.setup();
+    mockApi();
+    await renderLoaded();
+
+    await user.type(input(ASSIGNEES), "  robin DEMO {Enter}");
+    expect(button(list(ASSIGNEES), ADD)).toBeDisabled();
+    await user.type(input(CONTACTS), "KIM CONTACT{Enter}");
+    expect(button(list(CONTACTS), ADD)).toBeDisabled();
+    expect(writes()).toEqual([]);
+    expect(chips(ASSIGNEES)).toEqual(["Alex Demo", "Robin Demo"]);
+    expect(chips(CONTACTS)).toEqual(["Kim Contact"]);
+
+    // Another name is another person, whatever its case.
+    await user.clear(input(CONTACTS));
+    await user.type(input(CONTACTS), "kim contacts");
+    expect(button(list(CONTACTS), ADD)).toBeEnabled();
+  });
+
   it("removes a person by their ✕: Removed <name>.", async () => {
     const user = userEvent.setup();
     mockApi();
