@@ -28,11 +28,11 @@
  *
  * The element is the caller's (`as`: Help's doc is an article named by the
  * doc), with nothing around the text: Help's tests find no other element in
- * it. Three draw with it: Help (Settings › Help), and in the update drawer
- * the description's Preview (forms/WorkItemForm.tsx) and the comments
- * (forms/WorkItemComments.tsx), both of which load this lazily. react-markdown
- * and its packages are the build's `markdown` chunk (vite.config.ts), which
- * loads with them alone.
+ * it. Three draw with it: Help (Settings › Help), the description's Preview
+ * (forms/DescriptionField.tsx, in the add form and the update drawer) and the
+ * update drawer's comments (forms/WorkItemComments.tsx); the last two load
+ * this lazily. react-markdown and its packages are the build's `markdown`
+ * chunk (vite.config.ts), which loads with them alone.
  */
 import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import { createContext, useContext, type ComponentProps, type Ref } from "react";

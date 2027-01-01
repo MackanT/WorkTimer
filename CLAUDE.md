@@ -234,6 +234,40 @@ with a bare `datetime.now()` fails there.
   message) when the tracker moved it but the copy did not take the whole move
   (`MoveResult.copy_follows`). A move is told by `MoveResult.moved`, never by its message's
   words.
+- **Adding, branches, images and the work-item settings** (build 8; the modules' and routes'
+  docstrings have the details) live in plain modules both apps use: `src/work_item_add.py` (the
+  create on the customer's own tracker, then the staged images, the initial board column and the
+  branch, each step that fails once the item exists a warning, never a raise; the customers the
+  add form offers, its `options` and `check`), `src/work_item_branches.py`,
+  `src/work_item_images.py` (the staged store, the image check every upload passes, the
+  attachment proxy's fetch; NiceGUI's `/upload_devops_image`, `/staged_image/{token}` and
+  `/devops_attachment` keep their paths and answers until 7.0.0) and `src/work_item_settings.py`
+  (below). Their routes:
+  - `GET /api/work-items/new` (the add form's choices) and `POST /api/work-items`, 201 `{id,
+    title, warnings, branch}` (`branch`: the git branch made, its name and repository, also one
+    made but not linked; null otherwise), in routes_work_item_add.py. The add writes nothing to
+    WorkTimer's copy: it starts the incremental sync in the background, which brings the item.
+    Under `/work-items/` no other path may have two segments: FastAPI takes the first match, and
+    routes_work_items' `{customer_id}/{item_id}` would take it.
+  - `GET` and `POST /api/work-items/{customer_id}/{item_id}/branches` (routes_work_items.py): the
+    item's project's repositories and the suggested name; making one and linking it. A tracker
+    without branches is a 409, and it is not called.
+  - `/api/work-item-images` (routes_work_item_images.py): the upload (the raw image as the body,
+    413 over 10 MB, 415 when it is not a raster image; staged with `stage` and no `item_id`, a
+    Jira add), a staged image (the user's own only), and `attachment?url=`, a tracker's image
+    through the user's own connection that owns the URL (`owns_attachment_url`: any other URL is
+    a 404 and never fetched).
+  - `/api/settings/work-items/…` (form defaults, templates, contacts and Fetch members) and
+    `/api/settings/tags` (routes_work_item_settings.py). Names travel in the body or the query,
+    never as a path segment.
+- **The work-item settings** (the user's tracker_defaults.yml, description_templates.yml,
+  devops_contacts.yml and devops_tags.yml) change only through `src/work_item_settings.py`, in
+  both apps and the API: each change takes its lock, reads the file fresh, changes one entry (a
+  tracker + level, a level's template, a customer's lists, a tag), writes it through a temp file
+  and `os.replace`, and reloads the loader, so two tabs never write back each other's stale copy.
+  src/tracker_defaults.py only reads. A tracker or customer rename carries its entry
+  (`rename_tracker`, `rename_customer`, once the rename succeeded). A file that is not readable
+  YAML is refused (`Unreadable`), never written over.
 - **The API's types:** after any `/api` change, `uv run -m src.api.openapi` writes
   `frontend/openapi.json` and `cd frontend && npm run gen:api` turns it into
   `src/api/schema.d.ts`; commit both with the change (tests/test_api_schema.py fails a stale
@@ -278,7 +312,11 @@ taken out (src/api/routes_tracker.py; tests/test_api_trackers.py proves each).
   the one provider key `demo`: an Azure-like one (Webshop on Agile, with Active split into Doing
   and Done and one story that refuses every move; Data Platform on a Basic-like process), and the
   Jira-like `DemoJiraProvider` for a customer whose `tracker_project` is Helpdesk (no process,
-  Epic → Story → Sub-task, moves as workflow transitions, ids that repeat the Webshop's).
+  Epic → Story → Sub-task, moves as workflow transitions, ids that repeat the Webshop's). Since
+  build 8 both take images (in memory per connection; the Helpdesk stages an add's, as Jira), the
+  Webshop project has git branches (repositories webshop and webshop-infra), an add's tags are
+  kept as the tracker would get them, and a new item's initial column is refused when it is its
+  type's last, so an add's warning shows locally.
 
 ## Monitoring
 
@@ -421,5 +459,14 @@ a page, an endpoint or front-end code.
   the plain modules both apps use (src/board_data.py, src/work_tree.py, src/work_items.py), so
   NiceGUI got the fixes: a move and an Update reach the tracker first, Update sends only what
   changed, one Done rule, items matched by customer + id, each customer on its own tracker; the
-  Demo tracker's Helpdesk and the seed's Demo Helpdesk. Adding items, branches, images, the
-  work-item settings and Tags are build 8 (6.12.0).
+  Demo tracker's Helpdesk and the seed's Demo Helpdesk.
+- **Build 8 (6.12.0), done:** adding work items on `/next/board` (Add work item, Add under #id, a
+  card's ＋ and ⋮ menu, the Hierarchy's ＋ Task; the add drawer with tags, a branch and images),
+  Create branch and images in the update drawer (the tracker's own shown through the proxy), and
+  Settings › Work items (Form defaults, Description templates, Contacts and assignees with Fetch
+  members) and Settings › Tags at `/next/settings/work-items` and `/tags`, on the routes and
+  modules above; Settings › Trackers lost its link card. NiceGUI got the shared fixes: tags reach
+  Azure as "A; B", the description is optional on add, an add warns of each step that failed,
+  the add form offers every connected customer, Fetch members covers every project and page,
+  every settings change reads fresh and changes one entry, renames carry their settings, and
+  removing the default assignee clears it.
