@@ -9,14 +9,17 @@
  *   starts with, per tracker and type.
  * - **Description templates** (TemplatesCard.tsx, ticket 17): the text a new
  *   work item's description starts with, per level.
+ * - **Contacts and assignees** (ContactsCard.tsx, ticket 18): the people the
+ *   add form offers, per customer linked to a tracker, with Fetch members
+ *   (FetchMembersDialog.tsx) and the default assignee.
  *
- * Contacts and assignees (ticket 18) joins below them, a card of its own
- * file, with its own test, as each of these is. Every save goes through
+ * Each card is a file of its own, with its own test. Every save goes through
  * src/work_item_settings.py, as NiceGUI's cards' do, so both apps show the
  * same settings. The section, with its cards, is a chunk of its
  * own (SettingsPage.tsx's lazy()).
  */
 import { makeStyles } from "@fluentui/react-components";
+import { ContactsCard } from "./ContactsCard";
 import { FormDefaultsCard } from "./FormDefaultsCard";
 import { TemplatesCard } from "./TemplatesCard";
 
@@ -35,6 +38,7 @@ export function WorkItemsSection() {
     <div className={styles.cards}>
       <FormDefaultsCard />
       <TemplatesCard />
+      <ContactsCard />
     </div>
   );
 }

@@ -14,11 +14,23 @@
  * and Reset to the shipped one asks first, then puts the shipped one back; at
  * a phone's width its text box is the card's whole width.
  *
+ * The Contacts and assignees card (ticket 18), on the seed's first customer
+ * linked to a tracker (Demo Helpdesk, by name: every customer's sort order is
+ * the same), one of the Demo tracker's: a contact and an
+ * assignee added (by Add and by Enter), the assignee made the default
+ * assignee, both kept after a reload, then removed, which clears the default;
+ * Fetch members listing the Demo's three people, the assignee already there
+ * ticked and locked, and Import selected adding the ticked ones, which
+ * NiceGUI's Settings shows too; and at a phone's width the card and the
+ * dialog inside the screen.
+ *
  * The specs share one database and one settings folder: the form-defaults
  * save is on the seed's Company DevOps, a tracker no customer uses, so no add
  * form reads its defaults; the template saved is Feature's, which no other
- * spec reads. Each test puts back what it changed afterwards, through the
- * API.
+ * spec reads. The contacts are read by the add form and the update drawer
+ * (board-add, board-update: the e2e user starts with none), so every tracker
+ * customer's lists and default assignee are put back as they were. Each test
+ * puts back what it changed afterwards, through the API.
  */
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import type { components } from "../src/api/schema";
@@ -27,9 +39,17 @@ import { discardRunningTimers, noUpdateBadge } from "./global-setup";
 type Settings = components["schemas"]["FormDefaultsSettings"];
 type Defaults = components["schemas"]["FormDefaults"];
 type Templates = components["schemas"]["DescriptionTemplates"];
+type ContactsSettings = components["schemas"]["ContactsSettings"];
+type People = components["schemas"]["CustomerPeople"];
 
 const PATH = "/api/settings/work-items/form-defaults";
 const TEMPLATES = "/api/settings/work-items/templates";
+const CONTACTS = "/api/settings/work-items/contacts";
+const PEOPLE = `${CONTACTS}/people`;
+const DEFAULT_ASSIGNEE = `${CONTACTS}/default-assignee`;
+
+/** The Demo tracker's people (src/trackers/demo.py's PEOPLE), as Fetch members lists them. */
+const DEMO_PEOPLE = ["Alex Demo", "Robin Demo", "Sam Demo"];
 
 /** The seed's trackers, by name: the first (both cards open on it), Jira and the Demo's. */
 const DEVOPS = "Company DevOps";
@@ -62,10 +82,59 @@ async function template(request: APIRequestContext, level: string) {
   return (await templates(request)).levels.find((one) => one.level === level)!;
 }
 
+/** The Contacts and assignees card's customers (without customer_id), or one's lists. */
+async function contacts(
+  request: APIRequestContext,
+  customerId?: number,
+): Promise<ContactsSettings> {
+  const response = await request.get(CONTACTS, {
+    params: customerId === undefined ? {} : { customer_id: customerId },
+  });
+  if (!response.ok()) throw new Error(`${CONTACTS} answered ${response.status()}`);
+  return (await response.json()) as ContactsSettings;
+}
+
+/** One customer's lists and default assignee as the API answers them now. */
+async function people(request: APIRequestContext, customerId: number): Promise<People> {
+  return (await contacts(request, customerId)).people!;
+}
+
+function ok(response: { ok(): boolean; status(): number }, path: string): void {
+  if (!response.ok()) throw new Error(`${path} answered ${response.status()}`);
+}
+
+/** Puts a customer's lists and default assignee back as `before` had them. */
+async function putPeopleBack(request: APIRequestContext, before: People): Promise<void> {
+  const id = before.customer_id;
+  const now = await people(request, id);
+  for (const field of ["contacts", "assignees"] as const) {
+    if (JSON.stringify(now[field]) === JSON.stringify(before[field])) continue;
+    for (const name of now[field]) {
+      ok(await request.delete(PEOPLE, { params: { customer_id: id, field, name } }), PEOPLE);
+    }
+    if (before[field].length > 0) {
+      ok(
+        await request.post(PEOPLE, { data: { customer_id: id, field, names: before[field] } }),
+        PEOPLE,
+      );
+    }
+  }
+  if ((await people(request, id)).default_assignee !== before.default_assignee) {
+    ok(
+      await request.put(DEFAULT_ASSIGNEE, {
+        data: { customer_id: id, name: before.default_assignee },
+      }),
+      DEFAULT_ASSIGNEE,
+    );
+  }
+}
+
 /** Company DevOps's All types defaults as they were before the test. */
 let original: Defaults;
 /** The description templates as they were before the test. */
 let originalTemplates: Templates;
+/** Each tracker customer's lists and default assignee as they were before the test. */
+let originalPeople: People[];
 
 test.beforeEach(async ({ page, request }) => {
   await noUpdateBadge(page);
@@ -73,6 +142,10 @@ test.beforeEach(async ({ page, request }) => {
   const settings = await formDefaults(request);
   original = settings.trackers.find((t) => t.tracker === DEVOPS)!.types[0].defaults;
   originalTemplates = await templates(request);
+  originalPeople = [];
+  for (const customer of (await contacts(request)).customers) {
+    originalPeople.push(await people(request, customer.customer_id));
+  }
 });
 
 test.afterEach(async ({ request }) => {
@@ -88,6 +161,7 @@ test.afterEach(async ({ request }) => {
       : await request.put(TEMPLATES, { data: { level: before.level, text: before.text } });
     if (!back.ok()) throw new Error(`${TEMPLATES} answered ${back.status()}`);
   }
+  for (const before of originalPeople) await putPeopleBack(request, before);
 });
 
 /** The open section: the region its heading names. */
@@ -101,6 +175,10 @@ function card(page: Page) {
 
 function templatesCard(page: Page) {
   return section(page).getByRole("region", { name: "Description templates", exact: true });
+}
+
+function contactsCard(page: Page) {
+  return section(page).getByRole("region", { name: "Contacts and assignees", exact: true });
 }
 
 /** A notification (the shell's toasts are list items named by their text). */
@@ -322,6 +400,164 @@ test("Reset to the shipped one asks first, then puts the shipped one back", asyn
   expect(await template(request, "Feature")).toEqual(shipped);
 });
 
+/** The contacts card, the first customer's lists loaded. */
+async function openContacts(page: Page): Promise<Locator> {
+  await openWorkItems(page);
+  const card = contactsCard(page);
+  await expect(combobox(card, "Default assignee")).toBeVisible();
+  return card;
+}
+
+/** One of the card's lists: the group its label names. */
+function list(card: Locator, name: "Contacts" | "Assignees") {
+  return card.getByRole("group", { name, exact: true });
+}
+
+/**
+ * The names a list shows as chips, in order (each chip's ✕ is "Remove <name>"),
+ * as a screen reader finds them: none while a dialog keeps the page aria-hidden.
+ */
+async function chips(group: Locator): Promise<string[]> {
+  const labels = await group
+    .getByRole("button", { name: /^Remove / })
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") ?? ""));
+  return labels.map((label) => label.replace(/^Remove /, ""));
+}
+
+/** The seed's first customer linked to a tracker (both apps' cards open on it), with no people yet. */
+async function firstCustomer(request: APIRequestContext) {
+  const customer = (await contacts(request)).customers[0];
+  expect(customer.tracker).toBe(DEMO);
+  // The e2e user starts with no contacts (board-update.spec.ts counts on it).
+  expect(await people(request, customer.customer_id)).toMatchObject({
+    contacts: [],
+    assignees: [],
+    default_assignee: null,
+  });
+  return customer;
+}
+
+test("a contact and an assignee added, the default chosen, then removed, which clears it", async ({
+  page,
+  request,
+}) => {
+  const customer = await firstCustomer(request);
+  const card = await openContacts(page);
+  await expect(combobox(card, "Customer")).toHaveValue(String(customer.customer_id));
+  const contactsList = list(card, "Contacts");
+  const assignees = list(card, "Assignees");
+  const defaultAssignee = combobox(card, "Default assignee");
+  await expect(contactsList).toContainText("None added yet.");
+  await expect(assignees).toContainText("None added yet.");
+  await expect(textbox(assignees, "Add to Assignees")).toHaveAttribute(
+    "placeholder",
+    `Name or e-mail, as ${DEMO} knows them`,
+  );
+  // No Add customer, Delete customer or Reset contacts (decision 57's Q2, Q3).
+  await expect(card.getByRole("button", { name: /customer|reset/i })).toHaveCount(0);
+
+  await textbox(contactsList, "Add to Contacts").fill("Kim Contact");
+  await contactsList.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(contactsList.getByRole("button", { name: "Remove Kim Contact" })).toBeVisible();
+  await expect(textbox(contactsList, "Add to Contacts")).toHaveValue("");
+  await textbox(assignees, "Add to Assignees").fill("Alex Demo");
+  await page.keyboard.press("Enter");
+  await expect(assignees.getByRole("button", { name: "Remove Alex Demo" })).toBeVisible();
+
+  expect(await optionTexts(defaultAssignee)).toEqual(["None", "Alex Demo"]);
+  await defaultAssignee.selectOption("Alex Demo");
+  await expect(
+    notification(page, `Default assignee saved for ${customer.customer}.`),
+  ).toBeVisible();
+  expect(await people(request, customer.customer_id)).toMatchObject({
+    contacts: ["Kim Contact"],
+    assignees: ["Alex Demo"],
+    default_assignee: "Alex Demo",
+  });
+
+  // A reload: all of it kept.
+  await page.reload();
+  const reloaded = contactsCard(page);
+  await expect(combobox(reloaded, "Default assignee")).toHaveValue("Alex Demo");
+  await expect.poll(() => chips(list(reloaded, "Contacts"))).toEqual(["Kim Contact"]);
+  await expect.poll(() => chips(list(reloaded, "Assignees"))).toEqual(["Alex Demo"]);
+
+  // The default assignee removed from the Assignees: no default.
+  await list(reloaded, "Assignees").getByRole("button", { name: "Remove Alex Demo" }).click();
+  await expect(notification(page, "Removed Alex Demo.")).toBeVisible();
+  await expect(combobox(reloaded, "Default assignee")).toHaveValue("");
+  expect(await optionTexts(combobox(reloaded, "Default assignee"))).toEqual(["None"]);
+  await list(reloaded, "Contacts").getByRole("button", { name: "Remove Kim Contact" }).click();
+  await expect(notification(page, "Removed Kim Contact.")).toBeVisible();
+  await expect(list(reloaded, "Contacts")).toContainText("None added yet.");
+  await expect(list(reloaded, "Assignees")).toContainText("None added yet.");
+  expect(await people(request, customer.customer_id)).toMatchObject({
+    contacts: [],
+    assignees: [],
+    default_assignee: null,
+  });
+});
+
+test("Fetch members lists the Demo's people, the assignee already there locked, and imports the ticked", async ({
+  page,
+  request,
+}) => {
+  const customer = await firstCustomer(request);
+  ok(
+    await request.post(PEOPLE, {
+      data: { customer_id: customer.customer_id, field: "assignees", names: ["Robin Demo"] },
+    }),
+    PEOPLE,
+  );
+  const card = await openContacts(page);
+  const assignees = list(card, "Assignees");
+  await expect.poll(() => chips(assignees)).toEqual(["Robin Demo"]);
+
+  await assignees.getByRole("button", { name: "Fetch members" }).click();
+  const dialog = page.getByRole("dialog", { name: `Members of ${DEMO}` });
+  await expect(dialog).toContainText(`Tick the ones to add as assignees for ${customer.customer}.`);
+  const boxes = dialog.getByRole("checkbox");
+  await expect(boxes).toHaveCount(DEMO_PEOPLE.length);
+  for (const name of DEMO_PEOPLE) {
+    await expect(dialog.getByRole("checkbox", { name })).toBeVisible();
+  }
+  const robin = dialog.getByRole("checkbox", { name: "Robin Demo" });
+  await expect(robin).toBeChecked();
+  await expect(robin).toBeDisabled();
+  await expect(dialog).toContainText("Added already");
+  const importSelected = dialog.getByRole("button", { name: "Import selected" });
+  await expect(importSelected).toBeDisabled();
+
+  await dialog.getByRole("checkbox", { name: "Alex Demo" }).check();
+  await dialog.getByRole("checkbox", { name: "Sam Demo" }).check();
+  await importSelected.click();
+
+  await expect(notification(page, "Imported 2 member(s)")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  // Polled: Fluent's focus manager gives the page back to a screen reader a moment after.
+  await expect.poll(() => chips(assignees)).toEqual(["Robin Demo", "Alex Demo", "Sam Demo"]);
+  expect((await people(request, customer.customer_id)).assignees).toEqual([
+    "Robin Demo",
+    "Alex Demo",
+    "Sam Demo",
+  ]);
+
+  // Again: every one of them an assignee now, nothing to import.
+  await assignees.getByRole("button", { name: "Fetch members" }).click();
+  await expect(boxes).toHaveCount(DEMO_PEOPLE.length);
+  for (const name of DEMO_PEOPLE) {
+    await expect(dialog.getByRole("checkbox", { name })).toBeDisabled();
+  }
+  await expect(importSelected).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // NiceGUI's Settings, on its Trackers tab: its contacts card opens on the same customer.
+  await page.goto("/settings");
+  const old = page.locator(".q-card").filter({ hasText: "Assignees (email)" });
+  for (const name of DEMO_PEOPLE) await expect(old).toContainText(name);
+});
+
 test.describe("at a phone's width", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -342,6 +578,33 @@ test.describe("at a phone's width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
+  });
+
+  test("the contacts card and its Fetch members dialog are inside the screen", async ({ page }) => {
+    const card = await openContacts(page);
+
+    const box = (await card.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // Each field and input inside the card, less its padding (18 px) and border (1 px).
+    for (const field of await card.locator(".fui-Field, .fui-Input").all()) {
+      const one = (await field.boundingBox())!;
+      expect(one.x).toBeGreaterThanOrEqual(box.x + 19 - 1);
+      expect(one.x + one.width).toBeLessThanOrEqual(box.x + box.width - 19 + 1);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
+
+    await list(card, "Assignees").getByRole("button", { name: "Fetch members" }).click();
+    const dialog = page.getByRole("dialog", { name: `Members of ${DEMO}` });
+    await expect(dialog.getByRole("checkbox")).toHaveCount(DEMO_PEOPLE.length);
+    // The screen's width less 12 px each side.
+    const surface = (await dialog.boundingBox())!;
+    expect(surface.x).toBeGreaterThanOrEqual(12 - 1);
+    expect(surface.x + surface.width).toBeLessThanOrEqual(390 - 12 + 1);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
   });
 
   test("the templates card is inside the screen, its text box the card's whole width", async ({
