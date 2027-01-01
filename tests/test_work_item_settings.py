@@ -18,13 +18,15 @@ import os
 import shutil
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from src import work_item_settings as wis
 from src.config import DEFAULT_TAG_COLOR, ConfigLoader
-from src.tracker_defaults import load_tracker_defaults
+from src.tracker_defaults import ALL_TYPES, load_tracker_defaults
+from src.trackers.base import TrackerCapabilities
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 TAGS_TEMPLATE = yaml.safe_load((REPO_CONFIG / "devops_tags.yml.template").read_text("utf-8"))
@@ -147,6 +149,138 @@ def test_a_file_that_is_not_yaml_is_refused_and_kept(loader):
     assert path.read_text("utf-8") == "trackers: [not closed\n"
 
 
+def _counting_writes(monkeypatch) -> list:
+    """Each path the module writes from now on."""
+    written = []
+    write = wis._write
+
+    def counted(path, how):
+        written.append(path)
+        write(path, how)
+
+    monkeypatch.setattr(wis, "_write", counted)
+    return written
+
+
+def test_two_tabs_updating_one_entry_keep_each_others_fields(loader):
+    """The API's PUT (spec D21 Q21): a field left out keeps what the file
+    has, so a State saved in one tab survives a Priority saved in another."""
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {"state": " New "}) == {
+        "state": "New"}  # tab A
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {"priority": 2}) == {
+        "state": "New", "priority": 2}  # tab B, which never saw tab A's State
+
+    assert wis.read_form_defaults(loader) == {"Ops": {"*": {"priority": 3},
+                                                      "Bug": {"state": "New", "priority": 2}}}
+
+
+def test_an_update_clears_a_field_given_as_none_or_empty_and_an_empty_entry_goes(loader):
+    wis.save_form_defaults(loader, "Ops", "*", {"priority": 3})
+    wis.save_form_defaults(loader, "Ops", "Bug", {"state": "New", "priority": 2,
+                                                   "source": "Teams"})
+    wis.save_form_defaults(loader, "Jira", "*", {"source": "Email"})
+
+    saved = wis.update_form_defaults(loader, "Ops", "Bug", {
+        "state": None, "source": "  ", "contact_person": " Ada "})
+    assert saved == {"priority": 2, "contact_person": "Ada"}  # the whole entry as saved
+
+    # With no field left the entry goes; a tracker's last entry takes the tracker with it.
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {"priority": None,
+                                                           "contact_person": ""}) == {}
+    assert wis.read_form_defaults(loader) == {"Ops": {"*": {"priority": 3}},
+                                              "Jira": {"*": {"source": "Email"}}}
+    assert wis.update_form_defaults(loader, "Ops", None, {"priority": None}) == {}
+    assert _file(loader, wis.FORM_DEFAULTS_FILE) == {"trackers": {"Jira": {"*": {
+        "source": "Email"}}}}
+
+
+def test_an_update_that_changes_nothing_writes_nothing(loader, monkeypatch):
+    path = loader.user_path(wis.FORM_DEFAULTS_FILE)
+    written = _counting_writes(monkeypatch)
+
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {"state": None}) == {}
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {}) == {}
+    assert not path.exists() and written == []
+
+    wis.update_form_defaults(loader, "Ops", "Bug", {"state": "New", "board_column": None})
+    assert written == [path]
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {}) == {"state": "New"}
+    assert wis.update_form_defaults(loader, "Ops", "Bug", {"state": " New ",
+                                                           "priority": None}) == {
+        "state": "New"}
+    assert wis.update_form_defaults(loader, "Ops", "Epic", {"source": ""}) == {}
+    assert written == [path]
+
+
+def test_an_update_keeps_a_legacy_flat_entry_as_all_types_and_refuses_another_field(loader):
+    path = loader.user_path(wis.FORM_DEFAULTS_FILE)
+    path.write_text("note: kept\ntrackers:\n  Old:\n    state: New\n    priority: 1\n", "utf-8")
+
+    assert wis.update_form_defaults(loader, "Old", "*", {"priority": 2}) == {
+        "state": "New", "priority": 2}
+    assert wis.update_form_defaults(loader, "Old", "Bug", {"source": "Call"}) == {
+        "source": "Call"}
+    assert _file(loader, wis.FORM_DEFAULTS_FILE) == {"note": "kept", "trackers": {"Old": {
+        "*": {"state": "New", "priority": 2}, "Bug": {"source": "Call"}}}}
+
+    before = path.read_text("utf-8")
+    with pytest.raises(ValueError, match="area_path"):
+        wis.update_form_defaults(loader, "Old", "*", {"area_path": "Ops\\Team"})
+    with pytest.raises(ValueError):
+        wis.update_form_defaults(loader, " ", "*", {"priority": 2})
+    assert path.read_text("utf-8") == before
+
+    path.write_text("trackers: [not closed\n", "utf-8")
+    with pytest.raises(wis.Unreadable):
+        wis.update_form_defaults(loader, "Old", "*", {"priority": 3})
+    assert path.read_text("utf-8") == "trackers: [not closed\n"
+
+
+class _Engine:
+    """A ready engine whose customers are connected with the given
+    distinct_board_column, with no projects of their own."""
+
+    def __init__(self, own_column: dict):
+        self.manager = SimpleNamespace(clients=dict.fromkeys(own_column))
+        self._own_column = own_column
+
+    def capabilities(self, customer):
+        return TrackerCapabilities(distinct_board_column=self._own_column[customer])
+
+    def projects(self, customer):
+        return []
+
+    def levels(self, customer, project):
+        return []
+
+
+def test_a_trackers_status_is_its_column_where_the_add_form_says_status(loader):
+    """Q23: as work_item_add.options decides it (the capability
+    distinct_board_column off), from the tracker's connected customers;
+    with none connected, from its kind."""
+    engine = _Engine({"Shop": True, "Desk": False, "Alone": False, "Cloud co": False})
+    found = wis.form_default_trackers(
+        engine, loader,
+        {"Azure": "devops", "Jira": "jira", "Idle Jira": "jira", "Both": "demo",
+         "Helpdesk": "demo"},
+        {"Shop": "Both", "Desk": "Both", "Alone": "Helpdesk", "Cloud co": "Jira"})
+
+    assert {t.name: t.status_is_column for t in found} == {
+        "Azure": False,  # none connected: Azure DevOps' own board column
+        "Jira": True,  # its connected customer's status is its column
+        "Idle Jira": True,  # none connected: Jira's
+        "Both": False,  # a customer of it has its own board column (the Demo Webshop)
+        "Helpdesk": True}  # the Demo Helpdesk alone
+    assert all(t.levels[0].level == ALL_TYPES for t in found)
+
+    unconnected = wis.form_default_trackers(None, loader, {"Azure": "devops", "Jira": "jira"},
+                                            {"Shop": "Azure"})
+    assert [(t.name, t.status_is_column) for t in unconnected] == [("Azure", False),
+                                                                    ("Jira", True)]
+
+
 # ── description templates ───────────────────────────────────────────────────
 
 
@@ -266,6 +400,63 @@ def test_the_default_assignee_is_one_of_the_assignees(loader):
     wis.set_default_assignee(loader, "Acme", "ada@acme.test")
     wis.set_default_assignee(loader, "Acme", None)
     assert wis.customer_contacts(loader, "Acme").default_assignee is None
+
+
+def _acme(loader) -> dict:
+    return _file(loader, wis.CONTACTS_FILE)["customers"]["Acme"]
+
+
+def test_names_that_differ_only_in_letter_case_are_one_person(loader):
+    """Spec D21 Q20, in both apps: a read lists each person once, in the
+    first spelling; Add and Import selected skip one there in another case;
+    the default assignee matches its assignee case aside."""
+    loader.user_path(wis.CONTACTS_FILE).write_text(yaml.safe_dump({"customers": {"Acme": {
+        "contacts": ["Alice Smith", "alice smith", "Bo"],
+        "assignees": ["Alice Smith", "ALICE SMITH", "bo@acme.test"],
+        "default_assignee": "alice smith"}}}), "utf-8")
+
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts(
+        ("Alice Smith", "Bo"), ("Alice Smith", "bo@acme.test"), "Alice Smith")
+
+    assert not wis.add_person(loader, "Acme", "contacts", " alice SMITH ")
+    assert wis.add_people(loader, "Acme", "assignees",
+                          ["BO@acme.test", "Cy Jones", "cy jones", "alice smith"]) == 1
+    assert _acme(loader)["assignees"] == ["Alice Smith", "ALICE SMITH", "bo@acme.test",
+                                          "Cy Jones"]  # as spelled, the file's own kept
+
+    wis.set_default_assignee(loader, "Acme", "CY JONES")  # accepted, in the list's spelling
+    assert _acme(loader)["default_assignee"] == "Cy Jones"
+    assert wis.customer_contacts(loader, "Acme").default_assignee == "Cy Jones"
+
+
+def test_removing_a_person_takes_out_every_spelling(loader):
+    loader.user_path(wis.CONTACTS_FILE).write_text(yaml.safe_dump({"customers": {"Acme": {
+        "contacts": ["Alice Smith", "alice smith", "Bo"],
+        "assignees": ["Alice Smith", "ALICE SMITH", "bo@acme.test"],
+        "default_assignee": "alice smith"}}}), "utf-8")
+
+    assert wis.remove_person(loader, "Acme", "contacts", "ALICE smith")
+    assert _acme(loader)["contacts"] == ["Bo"]
+    assert _acme(loader)["default_assignee"] == "alice smith"  # a contact's removal keeps it
+
+    # The default assignee removed from the Assignees, in any case: no default.
+    assert wis.remove_person(loader, "Acme", "assignees", "Alice SMITH")
+    assert _acme(loader)["assignees"] == ["bo@acme.test"]
+    assert _acme(loader)["default_assignee"] is None
+    assert wis.customer_contacts(loader, "Acme") == wis.Contacts(("Bo",), ("bo@acme.test",))
+    assert not wis.remove_person(loader, "Acme", "assignees", "alice smith")
+
+
+def test_fetch_members_tells_an_assignee_case_aside():
+    """NiceGUI's Fetch members dialog and the API tick and lock a member by
+    has_person."""
+    assignees = ("Alice Smith", "bo@acme.test")
+
+    assert wis.has_person(assignees, "alice smith")
+    assert wis.has_person(assignees, " BO@ACME.TEST ")
+    assert not wis.has_person(assignees, "Alice")
+    assert not wis.has_person(assignees, "")
+    assert not wis.has_person((), "Alice Smith")
 
 
 def test_a_first_change_without_a_file_keeps_the_templates_entries(config):

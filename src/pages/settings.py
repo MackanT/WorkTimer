@@ -1106,11 +1106,9 @@ async def _render_devops_contacts_tab(core: AppCore):
                                 if not res:
                                     ui.notify("No members found", type="info")
                                     return
-                                existing = set(
-                                    work_item_settings.customer_contacts(
-                                        loader, c
-                                    ).assignees
-                                )
+                                existing = work_item_settings.customer_contacts(
+                                    loader, c
+                                ).assignees
                                 with ui.dialog() as mdlg, ui.card().classes(
                                     "rounded-lg"
                                 ).style("min-width: 380px; max-width: 90vw;"):
@@ -1132,7 +1130,11 @@ async def _render_devops_contacts_tab(core: AppCore):
                                         "max-height: 50vh; overflow-y: auto;"
                                     ):
                                         for name in res:
-                                            already = name in existing
+                                            # An assignee in another letter case is
+                                            # the same person: ticked and locked.
+                                            already = work_item_settings.has_person(
+                                                existing, name
+                                            )
                                             cb = ui.checkbox(
                                                 name, value=already
                                             ).props("dense")

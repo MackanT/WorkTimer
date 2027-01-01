@@ -29,9 +29,20 @@ A file that is not YAML, or not a mapping, is refused with Unreadable (a
 ValueError) before anything is written, since writing over it would drop
 what it holds; the reads give nothing from it.
 
-Contacts: `default_assignee` is one of the customer's assignees; removing
-that person from the Assignees clears it. The contacts file's `default`
-block is kept as it is and never read here (57's Q3).
+Form defaults: NiceGUI's card saves a tracker + level's whole entry
+(`save_form_defaults`); the API's PUT changes only the fields it is sent
+(`update_form_defaults`, spec D21 Q21), so a field saved meanwhile in
+another tab, or in NiceGUI, is kept.
+
+Contacts: a name that differs from another only in letter case (casefold)
+is the same person (spec D21 Q20), in the contacts and in the assignees: a
+read lists each person once, in the first spelling the list has; an add
+skips one that is there in another case (`has_person`, which NiceGUI's
+Fetch members and the API's tick them by too); a removal takes out every
+spelling. `default_assignee` is one of the customer's assignees, matched
+case aside and given in the assignee's spelling; removing that person from
+the Assignees clears it. The contacts file's `default` block is kept as it
+is and never read here (57's Q3).
 
 Tags: a tag's name is unique, case aside: an add or a rename onto a name
 another tag has is refused with NameTaken ("A tag named 'x' already
@@ -285,6 +296,56 @@ def save_form_defaults(loader: ConfigLoader, tracker: str, level: str | None,
     return _change(loader, FORM_DEFAULTS_FILE, change)
 
 
+def _blank(value) -> bool:
+    """A form default's value that keeps none: None, or text with nothing
+    but spaces."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def update_form_defaults(loader: ConfigLoader, tracker: str, level: str | None,
+                         changes: Mapping) -> dict:
+    """Change only the fields in `changes` of `tracker` + `level`'s defaults
+    (None or "*": all types), in the file as it is now (the API's PUT, spec
+    D21 Q21): a field left out keeps what the file has for that tracker and
+    level, one given as None or "" (or spaces) is cleared, and any other
+    value replaces it (text stripped). With no field left the entry goes (a
+    tracker with no entries goes too); the tracker's other levels and every
+    other tracker stay as the file has them. Returns the entry as saved ({}
+    when it went). ValueError for a field that is not a form default
+    (DEFAULT_FIELDS), before the file is touched."""
+    tracker = _key(tracker, "A tracker")
+    level = level if _text(level) else ALL_TYPES
+    unknown = sorted(set(changes) - set(DEFAULT_FIELDS))
+    if unknown:
+        raise ValueError(f"Not a form default: {', '.join(unknown)}")
+    cleared = {field for field, value in changes.items() if _blank(value)}
+    given = {field: value.strip() if isinstance(value, str) else value
+             for field, value in changes.items() if field not in cleared}
+
+    def change(data):
+        stored = data.get("trackers")
+        entry = (normalise_entry(stored.get(tracker)) if isinstance(stored, dict) else None) or {}
+        before = entry.get(level)
+        values = {f: v for f, v in (before or {}).items() if f not in cleared}
+        values.update(given)
+        if values and values == before:
+            return dict(values)  # nothing changes: nothing is written
+        if not values and before is None:
+            return {}  # nothing there, nothing given
+        if values:
+            entry[level] = values
+        else:
+            entry.pop(level, None)
+        trackers = _mapping(data, "trackers")
+        if entry:
+            trackers[tracker] = entry
+        else:
+            trackers.pop(tracker, None)
+        return dict(values)
+
+    return _change(loader, FORM_DEFAULTS_FILE, change)
+
+
 # ── description templates (description_templates.yml) ───────────────────────
 
 
@@ -369,15 +430,33 @@ def _person(item) -> str:
 
 
 def _people(value) -> list:
-    """A list of people as text, each once, empty ones left out."""
+    """A list of people as text, each once, case aside, in the first
+    spelling the list has; empty ones left out."""
     if not isinstance(value, list):
         return []
-    found = []
+    found, seen = [], set()
     for item in value:
         text = _person(item)
-        if text and text not in found:
+        if text and text.casefold() not in seen:
+            seen.add(text.casefold())
             found.append(text)
     return found
+
+
+def _spelling(people: Iterable, name: str) -> str | None:
+    """How `people` spell `name`, matched case aside; None when they don't
+    hold it."""
+    folded = _text(name).casefold()
+    if not folded:
+        return None
+    return next((p for p in people if _person(p).casefold() == folded), None)
+
+
+def has_person(people: Iterable, name: str) -> bool:
+    """`people` (a list of names) hold `name`, case aside: the same person
+    (spec D21 Q20). Fetch members ticks and locks such a member, in both
+    apps."""
+    return _spelling(people, name) is not None
 
 
 def _customers(data: dict) -> dict:
@@ -391,17 +470,17 @@ def contact_customers(loader: ConfigLoader) -> list:
 
 
 def customer_contacts(loader: ConfigLoader, customer: str) -> Contacts:
-    """`customer`'s contacts, assignees and default assignee (None when it is
-    not one of the assignees); empty for a customer the file has no entry
-    for."""
+    """`customer`'s contacts, assignees and default assignee: each list with
+    each person once, case aside, in the first spelling; the default in its
+    assignee's spelling (matched case aside), None when it is not one of the
+    assignees. Empty for a customer the file has no entry for."""
     entry = _customers(_readable(loader, CONTACTS_FILE)).get(customer)
     if not isinstance(entry, dict):
         return Contacts()
     assignees = _people(entry.get("assignees"))
-    default = _text(entry.get("default_assignee"))
     return Contacts(contacts=tuple(_people(entry.get("contacts"))),
                     assignees=tuple(assignees),
-                    default_assignee=default if default in assignees else None)
+                    default_assignee=_spelling(assignees, entry.get("default_assignee")))
 
 
 def _field(field: str) -> str:
@@ -424,8 +503,10 @@ def _list(entry: dict, field: str) -> list:
 
 def add_people(loader: ConfigLoader, customer: str, field: str, names: Iterable) -> int:
     """Add each of `names` to the customer's `field` (contacts or assignees)
-    that it lacks, after the ones it has; the customer's entry is made when
-    it has none. Returns how many were added."""
+    that it lacks, case aside (a name there in another letter case is the
+    same person, and so are two of `names`), after the ones it has, as
+    spelled; the customer's entry is made when it has none. Returns how many
+    were added."""
     customer = _key(customer, "A customer")
     field = _field(field)
     wanted = [n for n in (_text(name) for name in names) if n]
@@ -434,10 +515,12 @@ def add_people(loader: ConfigLoader, customer: str, field: str, names: Iterable)
 
     def change(data):
         listed = _list(_entry(data, customer), field)
+        held = {person.casefold() for person in _people(listed)}
         added = 0
         for name in wanted:
-            if name not in _people(listed):
+            if name.casefold() not in held:
                 listed.append(name)
+                held.add(name.casefold())
                 added += 1
         return added
 
@@ -446,25 +529,28 @@ def add_people(loader: ConfigLoader, customer: str, field: str, names: Iterable)
 
 def add_person(loader: ConfigLoader, customer: str, field: str, name: str) -> bool:
     """Add `name` to the customer's `field` (contacts or assignees): True
-    when it was added, False when it was there already."""
+    when it was added, False when it was there already, in any letter
+    case."""
     return add_people(loader, customer, field, [_required(name, "A name")]) == 1
 
 
 def remove_person(loader: ConfigLoader, customer: str, field: str, name: str) -> bool:
-    """Take `name` out of the customer's `field`: True when it was there.
-    Removing the default assignee from the assignees clears the default."""
+    """Take `name` out of the customer's `field`, every spelling of it (case
+    aside): True when it was there. Removing the default assignee (in any
+    letter case) from the assignees clears the default."""
     customer = _key(customer, "A customer")
     field = _field(field)
-    name = _required(name, "A name")
+    folded = _required(name, "A name").casefold()
 
     def change(data):
         entry = _customers(data).get(customer)
         listed = entry.get(field) if isinstance(entry, dict) else None
         if not isinstance(listed, list):
             return False
-        kept = [item for item in listed if _person(item) != name]
+        kept = [item for item in listed if _person(item).casefold() != folded]
         entry[field] = kept
-        if field == "assignees" and _person(entry.get("default_assignee")) == name:
+        if (field == "assignees"
+                and _person(entry.get("default_assignee")).casefold() == folded):
             entry["default_assignee"] = None
         return len(kept) != len(listed)
 
@@ -472,8 +558,9 @@ def remove_person(loader: ConfigLoader, customer: str, field: str, name: str) ->
 
 
 def set_default_assignee(loader: ConfigLoader, customer: str, name: str | None) -> None:
-    """Make `name` the customer's default assignee (None or "": none).
-    ValueError for a name that is not one of its assignees."""
+    """Make `name` the customer's default assignee (None or "": none), in
+    the spelling its assignees have it (matched case aside). ValueError for
+    a name that is not one of its assignees."""
     customer = _key(customer, "A customer")
     name = _text(name) or None
 
@@ -483,9 +570,11 @@ def set_default_assignee(loader: ConfigLoader, customer: str, name: str | None) 
             if isinstance(entry, dict) and _person(entry.get("default_assignee")):
                 entry["default_assignee"] = None
             return
-        if not isinstance(entry, dict) or name not in _people(entry.get("assignees")):
+        listed = (_spelling(_people(entry.get("assignees")), name)
+                  if isinstance(entry, dict) else None)
+        if listed is None:
             raise ValueError(f"{name} is not one of {customer}'s assignees")
-        entry["default_assignee"] = name
+        entry["default_assignee"] = listed
 
     _change(loader, CONTACTS_FILE, change)
 
@@ -723,6 +812,10 @@ class DefaultsTracker:
     """It makes git branches: a Branch name template applies."""
     levels: tuple
     """DefaultsLevel: All types first, then its types root → leaf."""
+    status_is_column: bool
+    """Its status is its board column (the capability distinct_board_column
+    off: Jira, the Demo Helpdesk), as work_item_add.options decides it for
+    the add form: the card says "Status" for State (spec D21 Q23)."""
 
 
 def tracker_shows(kind: str | None) -> tuple[bool, bool]:
@@ -734,6 +827,23 @@ def tracker_shows(kind: str | None) -> tuple[bool, bool]:
 
     provider = get_provider_class(kind or "devops")
     return kind != "jira", bool(provider and provider.capabilities().branches)
+
+
+def _status_is_column(engine, customers: list, kind: str | None) -> bool:
+    """The tracker's status is its board column: each of its connected
+    `customers`' trackers has no board column of its own (the capability
+    distinct_board_column off), as work_item_add.options decides it for the
+    add form; with none connected, its tracker type's own capability (Jira:
+    True; Azure DevOps and the Demo: False)."""
+    from .trackers.registry import get_provider_class
+
+    manager = getattr(engine, "manager", None) if engine is not None else None
+    clients = (manager.clients or {}) if manager else {}
+    connected = [c for c in clients if c in customers]
+    if connected:
+        return not any(engine.capabilities(c).distinct_board_column for c in connected)
+    provider = get_provider_class(kind or "devops")
+    return bool(provider) and not provider.capabilities().distinct_board_column
 
 
 def _type_places(engine, customers: list) -> dict:
@@ -775,7 +885,8 @@ def form_default_trackers(engine, loader: ConfigLoader, trackers: Mapping,
     them (those of its connected customers' projects, as engine_types; with
     none connected, its tracker type's own hierarchy), and for each type the
     add form's State and Initial board column choices, from the first
-    connected customer and project that has it. `customer_trackers` is
+    connected customer and project that has it, and whether its status is
+    its board column (_status_is_column). `customer_trackers` is
     {customer: its tracker's name}; `engine` the user's ready tracker engine
     or None; `loader` the user's ConfigLoader. Blocking (Jira's statuses,
     Azure's board columns once per board): run it in a worker thread."""
@@ -798,7 +909,8 @@ def form_default_trackers(engine, loader: ConfigLoader, trackers: Mapping,
         board_column, branches = tracker_shows(kind)
         found.append(DefaultsTracker(
             name=name, kind=kind or None, board_column=board_column, branches=branches,
-            levels=(every, *(DefaultsLevel(t, *choices[t]) for t in types if t != ALL_TYPES))))
+            levels=(every, *(DefaultsLevel(t, *choices[t]) for t in types if t != ALL_TYPES)),
+            status_is_column=_status_is_column(engine, customers, kind)))
     return found
 
 

@@ -9,20 +9,27 @@ both keep theirs.
 
 - GET /api/settings/work-items/form-defaults answers the user's trackers by
   name, each with its type, whether an Initial board column applies (not on
-  Jira) and a Branch name template (a tracker type with branches), and its
-  Work item type choices: All types ("*") and the tracker's types root →
-  leaf (its connected customers' projects', else its tracker type's own
-  levels), each with the add form's State and Initial board column choices
-  for it (work_item_add.options, from the first connected customer and
-  project that has it; All types: every type's) and its defaults as stored,
-  a column or template the tracker doesn't show left out; plus Source's
+  Jira) and a Branch name template (a tracker type with branches), whether
+  its status is its board column (`status_is_column`: the capability
+  distinct_board_column off, Jira and the Demo Helpdesk, as the add form
+  decides it, so the card says "Status" for State), and its Work item type
+  choices: All types ("*") and the tracker's types root → leaf (its
+  connected customers' projects', else its tracker type's own levels), each
+  with the add form's State and Initial board column choices for it
+  (work_item_add.options, from the first connected customer and project
+  that has it; All types: every type's) and its defaults as stored, a
+  column or template the tracker doesn't show left out; plus Source's
   choices and the trackers' state as GET /api/tracker/sync says it (the
   choices come from the connected customers once ready; it never waits).
   PUT …/form-defaults {tracker, type, state?, priority?, column?, source?,
-  contact_person?, branch_template?} makes those the defaults of that
-  tracker + type alone (empty values left out; with none left the entry
-  goes), a column not kept on Jira nor a template without branches, as
-  NiceGUI's card saves them, and answers the entry as saved.
+  contact_person?, branch_template?} changes only the fields it is sent, of
+  that tracker + type alone, in the file as it is then
+  (work_item_settings.update_form_defaults, spec D21 Q21): a field left out
+  keeps what the file has, one sent as null or "" is cleared, and with no
+  field left the entry goes. A column sent for a tracker without one (Jira),
+  or a branch template for one without branches, is cleared, as NiceGUI's
+  card leaves them out. It answers the whole entry as saved (as GET shows
+  it), so a body of all six fields saves what NiceGUI's card would.
 - GET /api/settings/work-items/templates answers the levels as NiceGUI's
   card lists them, each with its template (the user's own, else the shipped
   one) and whether that is the shipped text. PUT …/templates {level, text}
@@ -42,7 +49,13 @@ both keep theirs.
   customer's), each marked when it is an assignee already; 409 "Connecting
   to <tracker>…" while the trackers connect (started in the background,
   never waited for), "Not connected to <tracker>" without a live connection,
-  or the tracker's message when it could not list them.
+  or the tracker's message when it could not list them. Names are matched
+  case aside (spec D21 Q20): "alice smith" and "Alice Smith" are one person,
+  so a list gives each once, an add skips a name there in another case, a
+  removal takes out every spelling, the default assignee is one of the
+  assignees in any case (answered in the assignee's spelling), and a member
+  is marked added when an assignee has their name in any case (members
+  listed once each, in the first spelling).
 - GET /api/settings/tags answers the user's tags in their order. POST
   {name, icon?, color?} adds one after them (201), PUT {original, name,
   icon?, color?} changes one in its place (a rename included), DELETE
@@ -157,24 +170,27 @@ async def form_defaults(user: CurrentUser) -> JSONResponse:
     },
 )
 async def save_form_defaults(user: CurrentUser, body: SaveFormDefaults) -> JSONResponse:
-    """Make the values the defaults of that tracker + type alone, and answer
-    them as saved: empty values are left out, and with none left the entry
-    goes. A column is not kept on Jira, nor a branch template on a tracker
-    without branches."""
+    """Change only the fields sent, of that tracker + type alone, and answer
+    the whole entry as saved: a field left out keeps what the file has, one
+    sent as null or "" is cleared, and with no field left the entry goes. A
+    column sent for Jira, or a branch template for a tracker without
+    branches, is cleared."""
     trackers = _tracker_kinds(await user.call("get_tracker_types"))
     if body.tracker not in trackers:
         return _error(status.HTTP_404_NOT_FOUND, NO_SUCH_TRACKER)
     board_column, branches = settings.tracker_shows(trackers[body.tracker])
-    values = {"state": body.state, "priority": body.priority,
-              "board_column": body.column if board_column else None,
-              "source": body.source, "contact_person": body.contact_person,
-              "branch_template": body.branch_template if branches else None}
+    changes = {_STORED_AS[field]: getattr(body, field)
+               for field in body.model_fields_set if field in _STORED_AS}
+    if not board_column and "board_column" in changes:
+        changes["board_column"] = None
+    if not branches and "branch_template" in changes:
+        changes["branch_template"] = None
     try:
-        saved = await asyncio.to_thread(settings.save_form_defaults, user.config_loader,
-                                        body.tracker, body.type, values)
+        saved = await asyncio.to_thread(settings.update_form_defaults, user.config_loader,
+                                        body.tracker, body.type, changes)
     except settings.Unreadable as e:
         return _unreadable(e)
-    return _answer(_form_defaults(saved))
+    return _answer(_shown(_form_defaults(saved), board_column, branches))
 
 
 # ── Description templates ───────────────────────────────────────────────────
@@ -288,11 +304,12 @@ async def remove_person(
     customer_id: CustomerId,
     field: Annotated[PeopleField, Query(description="Which list")],
     name: Annotated[str, Query(min_length=1, max_length=MAX_FIELD_CHARS,
-                               description="The person, as the list has them")],
+                               description="The person, in any letter case: every spelling "
+                                           "of them goes")],
 ) -> JSONResponse:
-    """Take the person out of the customer's list, and answer the lists:
-    removing the default assignee from the Assignees leaves no default. One
-    the list lacks changes nothing."""
+    """Take the person out of the customer's list, every spelling of them
+    (case aside), and answer the lists: removing the default assignee from
+    the Assignees leaves no default. One the list lacks changes nothing."""
     found = await _customer(user, customer_id)
     if isinstance(found, JSONResponse):
         return found
@@ -358,9 +375,12 @@ async def tracker_members(user: CurrentUser, customer_id: CustomerId) -> JSONRes
     if not listed:
         return _error(status.HTTP_409_CONFLICT,
                       str(names or NOT_LISTED.format(tracker=found.tracker)))
-    assignees = set(settings.customer_contacts(user.config_loader, found.customer).assignees)
-    members = [TrackerMember(name=str(n), added=str(n) in assignees)
-               for n in dict.fromkeys(names or ())]
+    assignees = settings.customer_contacts(user.config_loader, found.customer).assignees
+    once: dict = {}  # each person once, case aside, in the first spelling
+    for name in names or ():
+        once.setdefault(str(name).casefold(), str(name))
+    members = [TrackerMember(name=name, added=settings.has_person(assignees, name))
+               for name in once.values()]
     return _answer(TrackerMembers(customer_id=found.customer_id, customer=found.customer,
                                   tracker=found.tracker, members=members))
 
@@ -440,20 +460,34 @@ async def reset_tags(user: CurrentUser) -> JSONResponse:
 
 def _tracker(found: settings.DefaultsTracker, stored: dict) -> FormDefaultsTracker:
     def defaults(level: str) -> FormDefaults:
-        shown = _form_defaults(stored.get(level) or {})
-        hidden = {"column": None} if not found.board_column else {}
-        if not found.branches:
-            hidden["branch_template"] = None
-        return shown.model_copy(update=hidden)
+        return _shown(_form_defaults(stored.get(level) or {}), found.board_column,
+                      found.branches)
 
     return FormDefaultsTracker(
         tracker=found.name, kind=found.kind, board_column=found.board_column,
-        branches=found.branches,
+        branches=found.branches, status_is_column=found.status_is_column,
         types=[FormDefaultsType(type=level.level,
                                 label=ALL_TYPES_LABEL if level.level == ALL_TYPES else level.level,
                                 states=list(level.states), columns=list(level.columns),
                                 defaults=defaults(level.level))
                for level in found.levels])
+
+
+_STORED_AS = {"state": "state", "priority": "priority", "column": "board_column",
+              "source": "source", "contact_person": "contact_person",
+              "branch_template": "branch_template"}
+"""SaveFormDefaults' fields by the names tracker_defaults.yml keeps them
+under."""
+
+
+def _shown(defaults: FormDefaults, board_column: bool, branches: bool) -> FormDefaults:
+    """The defaults as the card shows them: a column on a tracker without one
+    (Jira) and a branch template on one without branches left out, though
+    stored."""
+    hidden = {} if board_column else {"column": None}
+    if not branches:
+        hidden["branch_template"] = None
+    return defaults.model_copy(update=hidden)
 
 
 def _form_defaults(entry: dict) -> FormDefaults:

@@ -46,6 +46,7 @@ from src.trackers.jira import JiraProvider
 SYNC_SECONDS = 15
 DEMO_ORG = "https://demo.invalid"
 TRACKER, JIRA = "Demo board", "Jira board"
+HELP_TRACKER = "Helpdesk board"
 SHOP, HELP = "Demo Webshop", "Demo Helpdesk"
 FORM_DEFAULTS = "/api/settings/work-items/form-defaults"
 TEMPLATES = "/api/settings/work-items/templates"
@@ -295,8 +296,10 @@ def test_the_form_defaults_card_offers_each_tracker_with_its_types(client, db):
     assert answer["state"] == "ready"
     assert answer["sources"] == ["Teams", "Email", "Call", "In person", "Other"]
     demo, jira = answer["trackers"]  # by name
+    # Its status is not its board column: the Demo Webshop has a column of its own.
     assert {k: v for k, v in demo.items() if k != "types"} == {
-        "tracker": TRACKER, "kind": "demo", "board_column": True, "branches": True}
+        "tracker": TRACKER, "kind": "demo", "board_column": True, "branches": True,
+        "status_is_column": False}
     # All types, then its connected customers' projects' types, each root → leaf, each once,
     # as NiceGUI's card lists them.
     listed = [t["type"] for t in demo["types"]]
@@ -326,7 +329,8 @@ def test_the_form_defaults_card_offers_each_tracker_with_its_types(client, db):
 
     # No customer of it connected: its tracker type's own levels, nothing to offer.
     assert {k: v for k, v in jira.items() if k != "types"} == {
-        "tracker": JIRA, "kind": "jira", "board_column": False, "branches": False}
+        "tracker": JIRA, "kind": "jira", "board_column": False, "branches": False,
+        "status_is_column": True}
     assert [t["type"] for t in jira["types"]] == ["*", *JiraProvider.type_hierarchy()]
     assert all(t["states"] == [] and t["columns"] == [] for t in jira["types"])
     # Jira's status is its column and it makes no branches: neither shows, though stored;
@@ -338,8 +342,10 @@ def test_the_form_defaults_card_offers_each_tracker_with_its_types(client, db):
 def test_before_the_trackers_connect_each_has_its_own_levels(client, db, slow_connect):
     answer = _ok(client.get(FORM_DEFAULTS))
     assert answer["state"] == "connecting"  # started in the background, never waited for
-    demo = answer["trackers"][0]
+    demo, jira = answer["trackers"]
     assert [t["type"] for t in demo["types"]] == ["*", *DemoProvider.type_hierarchy()]
+    # Each its kind's: the Demo (Azure-like) has a column of its own, Jira's status is it.
+    assert (demo["status_is_column"], jira["status_is_column"]) == (False, True)
     assert all(t["states"] == [] and t["columns"] == [] for t in demo["types"])
     assert _types(demo)["User Story"]["defaults"]["state"] == "Active"
     assert 1 in core_app._tracker_background_starts
@@ -372,10 +378,51 @@ def test_a_save_changes_its_entry_alone_and_two_tabs_keep_both(client, db):
     types = _types(_ok(client.get(FORM_DEFAULTS))["trackers"][0])
     assert types["Feature"]["defaults"] == _defaults(source="Teams")
 
-    # Empty values drop the entry, the rest as they were.
+    # null or "" clears a field, the ones left out as they were; with none left the entry goes.
     assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "Epic",
-                                               "state": "", "source": None})) == _defaults()
+                                               "state": "", "source": None})) == _defaults(
+        priority=1, column="New")
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "Epic",
+                                               "priority": None, "column": ""})) == _defaults()
     assert "Epic" not in load_tracker_defaults(get_config_loader(1).user_folder)[TRACKER]
+
+
+@pytest.mark.postgres
+def test_a_save_changes_only_the_fields_it_is_sent(client, db):
+    """Spec D21 Q21: a State saved in one tab survives a Priority saved in
+    another, which sends only what it changed."""
+    # Tab A changes the State of User Story, tab B (loaded before it) only its Priority.
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "User Story",
+                                               "state": "Resolved"})) == _defaults(
+        state="Resolved", column="Resolved", contact_person="Kim Contact",
+        branch_template="feat/{{id}}-{{title}}")  # the whole entry as saved
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "User Story",
+                                               "priority": 2})) == _defaults(
+        state="Resolved", priority=2, column="Resolved", contact_person="Kim Contact",
+        branch_template="feat/{{id}}-{{title}}")
+    # Sent as null or "": cleared; left out: kept.
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "User Story",
+                                               "column": None, "contact_person": " "})) == (
+        _defaults(state="Resolved", priority=2, branch_template="feat/{{id}}-{{title}}"))
+    stored = load_tracker_defaults(get_config_loader(1).user_folder)
+    assert stored[TRACKER]["User Story"] == {"state": "Resolved", "priority": 2,
+                                             "branch_template": "feat/{{id}}-{{title}}"}
+    assert stored[TRACKER]["*"] == {"priority": 3, "source": "Email"}  # its other entry
+
+    # Nothing sent changes nothing; a new entry takes what is sent.
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "User Story"})) == (
+        _defaults(state="Resolved", priority=2, branch_template="feat/{{id}}-{{title}}"))
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": TRACKER, "type": "Bug",
+                                               "source": "Teams"})) == _defaults(
+        source="Teams")
+
+    # All six fields make them the entry, as the card sends it and NiceGUI's save writes it.
+    assert _ok(client.put(FORM_DEFAULTS, json={
+        "tracker": TRACKER, "type": "User Story", "state": "New", "priority": None,
+        "column": None, "source": "", "contact_person": None, "branch_template": None})) == (
+        _defaults(state="New"))
+    assert load_tracker_defaults(get_config_loader(1).user_folder)[TRACKER]["User Story"] == {
+        "state": "New"}
 
 
 @pytest.mark.postgres
@@ -387,6 +434,21 @@ def test_a_save_keeps_only_what_the_tracker_shows(client, db):
     assert _file(work_item_settings.FORM_DEFAULTS_FILE)["trackers"][JIRA]["*"] == {
         "state": "Done"}
 
+    # Left out, a stored column and template stay in the file, still answered as none; sent,
+    # they are cleared, as NiceGUI's save leaves them out.
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": JIRA, "type": "Story",
+                                               "state": "In Progress"})) == _defaults(
+        state="In Progress")
+    assert _file(work_item_settings.FORM_DEFAULTS_FILE)["trackers"][JIRA]["Story"] == {
+        "state": "In Progress", "board_column": "Doing", "branch_template": "x/{{id}}",
+        "priority": 9}
+    assert _ok(client.put(FORM_DEFAULTS, json={"tracker": JIRA, "type": "Story",
+                                               "column": "Done",
+                                               "branch_template": "y/{{id}}"})) == _defaults(
+        state="In Progress")
+    assert _file(work_item_settings.FORM_DEFAULTS_FILE)["trackers"][JIRA]["Story"] == {
+        "state": "In Progress", "priority": 9}
+
     response = client.put(FORM_DEFAULTS, json={"tracker": "Nobody's", "type": "*"})
     assert (response.status_code, response.json()) == (
         404, {"detail": routes_work_item_settings.NO_SUCH_TRACKER})
@@ -394,6 +456,25 @@ def test_a_save_keeps_only_what_the_tracker_shows(client, db):
                  {"tracker": TRACKER, "type": "", "state": "x"},
                  {"tracker": TRACKER, "type": "*", "colour": "red"}):
         assert client.put(FORM_DEFAULTS, json=body).status_code == 422, body
+
+
+@pytest.mark.postgres
+def test_each_tracker_says_whether_its_status_is_its_board_column(client, db):
+    """Spec D21 Q23: as work_item_add.options decides it for the add form
+    (the capability distinct_board_column off), so the card says "Status"
+    where the add form does."""
+    db.insert_tracker(HELP_TRACKER, "demo", org_url=DEMO_ORG, pat_token="no token needed")
+    db.update_customer(HELP, HELP, tracker_name=HELP_TRACKER)  # the Demo Helpdesk alone
+    engine = _ready(client)
+
+    trackers = {t["tracker"]: t for t in _ok(client.get(FORM_DEFAULTS))["trackers"]}
+    loader = get_config_loader(1)
+    for tracker, customer, status_is_column in ((TRACKER, SHOP, False),
+                                                (HELP_TRACKER, HELP, True)):
+        offered = work_item_add.options(engine, loader, customer, with_repository=False)
+        assert offered.status_is_column is status_is_column, customer
+        assert trackers[tracker]["status_is_column"] is status_is_column, tracker
+    assert trackers[JIRA]["status_is_column"] is True  # none connected: Jira's own
 
 
 @pytest.mark.postgres
@@ -518,6 +599,43 @@ def test_people_are_added_and_removed_one_list_at_a_time(client, db):
 
 
 @pytest.mark.postgres
+def test_names_that_differ_only_in_letter_case_are_one_person(client, db):
+    """Spec D21 Q20: an add skips a name there in another case, a removal
+    takes out every spelling, and the default assignee matches its assignee
+    case aside, answered in the assignee's spelling."""
+    shop = _ids(db)[SHOP]
+
+    added = _ok(client.post(PEOPLE_URL, json={"customer_id": shop, "field": "assignees",
+                                              "names": ["robin DEMO", "Pat Demo", "pat demo"]}))
+    assert (added["added"], added["people"]["assignees"]) == (
+        1, ["Robin Demo", "Sam Demo", "Pat Demo"])
+    assert _ok(client.post(PEOPLE_URL, json={"customer_id": shop, "field": "contacts",
+                                             "names": ["KIM CONTACT"]}))["added"] == 0
+
+    people = _ok(client.put(DEFAULT_ASSIGNEE, json={"customer_id": shop,
+                                                    "name": "robin demo"}))
+    assert people["default_assignee"] == "Robin Demo"
+    assert _file(work_item_settings.CONTACTS_FILE)["customers"][SHOP]["default_assignee"] == (
+        "Robin Demo")
+
+    # A spelling the file has besides: listed once, and removed with the rest.
+    work_item_settings.add_people(get_config_loader(1), SHOP, "assignees", ["Other"])
+    path = get_config_loader(1).user_path(work_item_settings.CONTACTS_FILE)
+    stored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    stored["customers"][SHOP]["assignees"].append("ROBIN DEMO")
+    path.write_text(yaml.safe_dump(stored), encoding="utf-8")
+    listed = _ok(client.get(CONTACTS, params={"customer_id": shop}))["people"]
+    assert listed["assignees"] == ["Robin Demo", "Sam Demo", "Pat Demo", "Other"]
+
+    removed = _ok(client.delete(PEOPLE_URL, params={"customer_id": shop, "field": "assignees",
+                                                    "name": "ROBIN demo"}))
+    assert (removed["assignees"], removed["default_assignee"]) == (
+        ["Sam Demo", "Pat Demo", "Other"], None)
+    assert _file(work_item_settings.CONTACTS_FILE)["customers"][SHOP]["assignees"] == [
+        "Sam Demo", "Pat Demo", "Other"]
+
+
+@pytest.mark.postgres
 def test_the_default_assignee_is_one_of_the_assignees_and_goes_with_them(client, db):
     shop = _ids(db)[SHOP]
 
@@ -556,6 +674,26 @@ def test_fetch_members_marks_the_ones_already_added(client, db):
     assert imported["added"] == 1
     assert all(m["added"] for m in
                _ok(client.get(MEMBERS, params={"customer_id": shop}))["members"])
+
+
+@pytest.mark.postgres
+def test_fetch_members_marks_an_assignee_in_another_case_as_added(client, db, monkeypatch):
+    """Spec D21 Q20: ticked and locked, so Import selected never adds them
+    twice; a person the tracker lists in two spellings shows once."""
+    _ready(client)
+    shop = _ids(db)[SHOP]
+    monkeypatch.setattr(DemoProvider, "list_members",
+                        lambda self: (True, ["pat demo", "robin demo", "ROBIN DEMO",
+                                             "SAM DEMO"]))
+
+    assert _ok(client.get(MEMBERS, params={"customer_id": shop}))["members"] == [
+        {"name": "pat demo", "added": False}, {"name": "robin demo", "added": True},
+        {"name": "SAM DEMO", "added": True}]
+    # Had they been sent anyway, the add skips them.
+    imported = _ok(client.post(PEOPLE_URL, json={"customer_id": shop, "field": "assignees",
+                                                 "names": ["pat demo", "robin demo"]}))
+    assert (imported["added"], imported["people"]["assignees"]) == (
+        1, ["Robin Demo", "Sam Demo", "pat demo"])
 
 
 @pytest.mark.postgres

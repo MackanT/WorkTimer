@@ -1163,9 +1163,9 @@ export interface paths {
         post: operations["add_people"];
         /**
          * Remove Person
-         * @description Take the person out of the customer's list, and answer the lists:
-         *     removing the default assignee from the Assignees leaves no default. One
-         *     the list lacks changes nothing.
+         * @description Take the person out of the customer's list, every spelling of them
+         *     (case aside), and answer the lists: removing the default assignee from
+         *     the Assignees leaves no default. One the list lacks changes nothing.
          */
         delete: operations["remove_person"];
         options?: never;
@@ -1190,10 +1190,11 @@ export interface paths {
         get: operations["form_defaults"];
         /**
          * Save Form Defaults
-         * @description Make the values the defaults of that tracker + type alone, and answer
-         *     them as saved: empty values are left out, and with none left the entry
-         *     goes. A column is not kept on Jira, nor a branch template on a tracker
-         *     without branches.
+         * @description Change only the fields sent, of that tracker + type alone, and answer
+         *     the whole entry as saved: a field left out keeps what the file has, one
+         *     sent as null or "" is cleared, and with no field left the entry goes. A
+         *     column sent for Jira, or a branch template for a tracker without
+         *     branches, is cleared.
          */
         put: operations["save_form_defaults"];
         post?: never;
@@ -2079,7 +2080,7 @@ export interface components {
             field: "contacts" | "assignees";
             /**
              * Names
-             * @description Each goes after the ones the list has, unless it has them already
+             * @description Each goes after the ones the list has, as spelled, unless it has them already in any letter case ("alice smith" is "Alice Smith")
              */
             names: string[];
         };
@@ -3191,12 +3192,12 @@ export interface components {
         CustomerPeople: {
             /**
              * Assignees
-             * @description Assignees, in their order
+             * @description Assignees, in their order, each person once (names matched case aside, in the first spelling)
              */
             assignees: string[];
             /**
              * Contacts
-             * @description Contacts, in their order
+             * @description Contacts, in their order, each person once (names matched case aside, in the first spelling)
              */
             contacts: string[];
             /**
@@ -3211,7 +3212,7 @@ export interface components {
             customer_id: number;
             /**
              * Default Assignee
-             * @description The default assignee, one of assignees; null for none
+             * @description The default assignee, one of assignees (matched case aside, in its spelling there); null for none
              */
             default_assignee: string | null;
             /**
@@ -3746,6 +3747,11 @@ export interface components {
              * @description Its type
              */
             kind: ("devops" | "jira" | "demo") | null;
+            /**
+             * Status Is Column
+             * @description Its status is its board column (Jira, and the Demo Helpdesk, though its kind is demo: every connected customer of it; none connected, its kind's): the card says "Status" for State, as the add form does; false for Azure DevOps and the Demo Webshop
+             */
+            status_is_column: boolean;
             /**
              * Tracker
              * @description The tracker's name (its row under Settings › Trackers): what a save names
@@ -5478,7 +5484,7 @@ export interface components {
             customer_id: number;
             /**
              * Name
-             * @description One of its assignees; null or "": none
+             * @description One of its assignees, in any letter case (kept in the assignee's spelling); null or "": none
              */
             name: string | null;
         };
@@ -5501,40 +5507,42 @@ export interface components {
         };
         /**
          * SaveFormDefaults
-         * @description One tracker + type's form defaults (PUT /api/settings/work-items/
-         *     form-defaults): they replace that entry alone, every other one as it is
-         *     stored. A value left out, null or "" keeps no default; with none left the
-         *     entry goes.
+         * @description A change to one tracker + type's form defaults (PUT /api/settings/
+         *     work-items/form-defaults): only the fields sent change, in that entry
+         *     alone, every other one as it is stored. A field left out keeps what the
+         *     file has for that tracker and type; one sent as null or "" is cleared;
+         *     with no field left the entry goes. All six sent make them the entry, as
+         *     NiceGUI's card saves it.
          */
         SaveFormDefaults: {
             /**
              * Branch Template
-             * @description Branch name template; not kept on a tracker without branches
+             * @description Branch name template; left out: kept as stored; null or "": cleared; sent for a tracker without branches: cleared
              */
             branch_template?: string | null;
             /**
              * Column
-             * @description Initial board column; not kept on a tracker without one (Jira)
+             * @description Initial board column; left out: kept as stored; null or "": cleared; sent for a tracker without one (Jira): cleared
              */
             column?: string | null;
             /**
              * Contact Person
-             * @description Contact person
+             * @description Contact person; left out: kept as stored; null or "": cleared
              */
             contact_person?: string | null;
             /**
              * Priority
-             * @description Priority, 1 the highest
+             * @description Priority, 1 the highest; left out: kept as stored; null: cleared
              */
             priority?: number | null;
             /**
              * Source
-             * @description Source
+             * @description Source; left out: kept as stored; null or "": cleared
              */
             source?: string | null;
             /**
              * State
-             * @description State
+             * @description State; left out: kept as stored; null or "": cleared
              */
             state?: string | null;
             /**
@@ -6108,7 +6116,7 @@ export interface components {
         TrackerMember: {
             /**
              * Added
-             * @description One of the customer's assignees already: ticked and locked
+             * @description One of the customer's assignees already, their name matched case aside ("alice smith" is "Alice Smith"): ticked and locked
              */
             added: boolean;
             /**
@@ -6136,7 +6144,7 @@ export interface components {
             customer_id: number;
             /**
              * Members
-             * @description By name, case aside; empty: "No members found"
+             * @description By name, case aside, each person once (in the first spelling); empty: "No members found"
              */
             members: components["schemas"]["TrackerMember"][];
             /**
@@ -9604,7 +9612,7 @@ export interface operations {
                 customer_id: number;
                 /** @description Which list */
                 field: "contacts" | "assignees";
-                /** @description The person, as the list has them */
+                /** @description The person, in any letter case: every spelling of them goes */
                 name: string;
             };
             header?: never;

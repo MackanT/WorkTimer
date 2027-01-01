@@ -2596,6 +2596,11 @@ class FormDefaultsTracker(BaseModel):
         description="Initial board column shows: false on Jira, whose status is its column")
     branches: bool = Field(
         description="It makes git branches: Branch name template shows")
+    status_is_column: bool = Field(
+        description="Its status is its board column (Jira, and the Demo Helpdesk, though its "
+                    "kind is demo: every connected customer of it; none connected, its kind's): "
+                    "the card says \"Status\" for State, as the add form does; false for Azure "
+                    "DevOps and the Demo Webshop")
     types: list[FormDefaultsType] = Field(
         description="Work item type's choices: All types first, then the tracker's types root "
                     "→ leaf (its connected customers' projects'; without one connected, its "
@@ -2615,10 +2620,12 @@ class FormDefaultsSettings(BaseModel):
 
 
 class SaveFormDefaults(BaseModel):
-    """One tracker + type's form defaults (PUT /api/settings/work-items/
-    form-defaults): they replace that entry alone, every other one as it is
-    stored. A value left out, null or "" keeps no default; with none left the
-    entry goes."""
+    """A change to one tracker + type's form defaults (PUT /api/settings/
+    work-items/form-defaults): only the fields sent change, in that entry
+    alone, every other one as it is stored. A field left out keeps what the
+    file has for that tracker and type; one sent as null or "" is cleared;
+    with no field left the entry goes. All six sent make them the entry, as
+    NiceGUI's card saves it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -2626,14 +2633,21 @@ class SaveFormDefaults(BaseModel):
                          description="One of the user's trackers, by name")
     type: str = Field(min_length=1, max_length=MAX_FIELD_CHARS,
                       description="\"*\" for All types, else a work-item type")
-    state: DefaultText | None = Field(None, description="State")
-    priority: int | None = Field(None, ge=1, le=4, description="Priority, 1 the highest")
+    state: DefaultText | None = Field(
+        None, description="State; left out: kept as stored; null or \"\": cleared")
+    priority: int | None = Field(
+        None, ge=1, le=4,
+        description="Priority, 1 the highest; left out: kept as stored; null: cleared")
     column: DefaultText | None = Field(
-        None, description="Initial board column; not kept on a tracker without one (Jira)")
-    source: DefaultText | None = Field(None, description="Source")
-    contact_person: DefaultText | None = Field(None, description="Contact person")
+        None, description="Initial board column; left out: kept as stored; null or \"\": "
+                          "cleared; sent for a tracker without one (Jira): cleared")
+    source: DefaultText | None = Field(
+        None, description="Source; left out: kept as stored; null or \"\": cleared")
+    contact_person: DefaultText | None = Field(
+        None, description="Contact person; left out: kept as stored; null or \"\": cleared")
     branch_template: DefaultText | None = Field(
-        None, description="Branch name template; not kept on a tracker without branches")
+        None, description="Branch name template; left out: kept as stored; null or \"\": "
+                          "cleared; sent for a tracker without branches: cleared")
 
 
 class DescriptionTemplate(BaseModel):
@@ -2692,10 +2706,15 @@ class ContactsCustomer(BaseModel):
 class CustomerPeople(ContactsCustomer):
     """One customer's people, as the add form offers them."""
 
-    contacts: list[str] = Field(description="Contacts, in their order")
-    assignees: list[str] = Field(description="Assignees, in their order")
+    contacts: list[str] = Field(
+        description="Contacts, in their order, each person once (names matched case aside, in "
+                    "the first spelling)")
+    assignees: list[str] = Field(
+        description="Assignees, in their order, each person once (names matched case aside, in "
+                    "the first spelling)")
     default_assignee: str | None = Field(
-        description="The default assignee, one of assignees; null for none")
+        description="The default assignee, one of assignees (matched case aside, in its "
+                    "spelling there); null for none")
 
 
 class ContactsSettings(BaseModel):
@@ -2720,7 +2739,8 @@ class AddPeople(BaseModel):
     field: PeopleField = Field(description="Which list")
     names: list[PersonName] = Field(
         min_length=1, max_length=MAX_PEOPLE,
-        description="Each goes after the ones the list has, unless it has them already")
+        description="Each goes after the ones the list has, as spelled, unless it has them "
+                    "already in any letter case (\"alice smith\" is \"Alice Smith\")")
 
 
 class PeopleAdded(BaseModel):
@@ -2740,15 +2760,17 @@ class SaveDefaultAssignee(BaseModel):
     customer_id: int = Field(gt=0, le=MAX_CUSTOMER_KEY, description="The customer's key")
     name: str | None = Field(
         max_length=MAX_FIELD_CHARS,
-        description="One of its assignees; null or \"\": none")
+        description="One of its assignees, in any letter case (kept in the assignee's "
+                    "spelling); null or \"\": none")
 
 
 class TrackerMember(BaseModel):
     """One of the people the customer's tracker knows (Fetch members)."""
 
     name: str = Field(description="Their display name, as an assignee is stored")
-    added: bool = Field(description="One of the customer's assignees already: ticked and "
-                                    "locked")
+    added: bool = Field(description="One of the customer's assignees already, their name "
+                                    "matched case aside (\"alice smith\" is \"Alice Smith\"): "
+                                    "ticked and locked")
 
 
 class TrackerMembers(BaseModel):
@@ -2760,7 +2782,8 @@ class TrackerMembers(BaseModel):
     customer: str = Field(description="The customer's name")
     tracker: str = Field(description="Its tracker's name: \"Members of <tracker>\"")
     members: list[TrackerMember] = Field(
-        description="By name, case aside; empty: \"No members found\"")
+        description="By name, case aside, each person once (in the first spelling); empty: "
+                    "\"No members found\"")
 
 
 class Tag(BaseModel):

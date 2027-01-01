@@ -313,7 +313,7 @@
             "type": "string"
           },
           "names": {
-            "description": "Each goes after the ones the list has, unless it has them already",
+            "description": "Each goes after the ones the list has, as spelled, unless it has them already in any letter case (\"alice smith\" is \"Alice Smith\")",
             "items": {
               "maxLength": 255,
               "minLength": 1,
@@ -2241,7 +2241,7 @@
         "description": "One customer's people, as the add form offers them.",
         "properties": {
           "assignees": {
-            "description": "Assignees, in their order",
+            "description": "Assignees, in their order, each person once (names matched case aside, in the first spelling)",
             "items": {
               "type": "string"
             },
@@ -2249,7 +2249,7 @@
             "type": "array"
           },
           "contacts": {
-            "description": "Contacts, in their order",
+            "description": "Contacts, in their order, each person once (names matched case aside, in the first spelling)",
             "items": {
               "type": "string"
             },
@@ -2275,7 +2275,7 @@
                 "type": "null"
               }
             ],
-            "description": "The default assignee, one of assignees; null for none",
+            "description": "The default assignee, one of assignees (matched case aside, in its spelling there); null for none",
             "title": "Default Assignee"
           },
           "tracker": {
@@ -3132,6 +3132,11 @@
             "description": "Its type",
             "title": "Kind"
           },
+          "status_is_column": {
+            "description": "Its status is its board column (Jira, and the Demo Helpdesk, though its kind is demo: every connected customer of it; none connected, its kind's): the card says \"Status\" for State, as the add form does; false for Azure DevOps and the Demo Webshop",
+            "title": "Status Is Column",
+            "type": "boolean"
+          },
           "tracker": {
             "description": "The tracker's name (its row under Settings › Trackers): what a save names",
             "title": "Tracker",
@@ -3151,6 +3156,7 @@
           "kind",
           "board_column",
           "branches",
+          "status_is_column",
           "types"
         ],
         "title": "FormDefaultsTracker",
@@ -6021,7 +6027,7 @@
                 "type": "null"
               }
             ],
-            "description": "One of its assignees; null or \"\": none",
+            "description": "One of its assignees, in any letter case (kept in the assignee's spelling); null or \"\": none",
             "title": "Name"
           }
         },
@@ -6059,7 +6065,7 @@
       },
       "SaveFormDefaults": {
         "additionalProperties": false,
-        "description": "One tracker + type's form defaults (PUT /api/settings/work-items/\nform-defaults): they replace that entry alone, every other one as it is\nstored. A value left out, null or \"\" keeps no default; with none left the\nentry goes.",
+        "description": "A change to one tracker + type's form defaults (PUT /api/settings/\nwork-items/form-defaults): only the fields sent change, in that entry\nalone, every other one as it is stored. A field left out keeps what the\nfile has for that tracker and type; one sent as null or \"\" is cleared;\nwith no field left the entry goes. All six sent make them the entry, as\nNiceGUI's card saves it.",
         "properties": {
           "branch_template": {
             "anyOf": [
@@ -6071,7 +6077,7 @@
                 "type": "null"
               }
             ],
-            "description": "Branch name template; not kept on a tracker without branches",
+            "description": "Branch name template; left out: kept as stored; null or \"\": cleared; sent for a tracker without branches: cleared",
             "title": "Branch Template"
           },
           "column": {
@@ -6084,7 +6090,7 @@
                 "type": "null"
               }
             ],
-            "description": "Initial board column; not kept on a tracker without one (Jira)",
+            "description": "Initial board column; left out: kept as stored; null or \"\": cleared; sent for a tracker without one (Jira): cleared",
             "title": "Column"
           },
           "contact_person": {
@@ -6097,7 +6103,7 @@
                 "type": "null"
               }
             ],
-            "description": "Contact person",
+            "description": "Contact person; left out: kept as stored; null or \"\": cleared",
             "title": "Contact Person"
           },
           "priority": {
@@ -6111,7 +6117,7 @@
                 "type": "null"
               }
             ],
-            "description": "Priority, 1 the highest",
+            "description": "Priority, 1 the highest; left out: kept as stored; null: cleared",
             "title": "Priority"
           },
           "source": {
@@ -6124,7 +6130,7 @@
                 "type": "null"
               }
             ],
-            "description": "Source",
+            "description": "Source; left out: kept as stored; null or \"\": cleared",
             "title": "Source"
           },
           "state": {
@@ -6137,7 +6143,7 @@
                 "type": "null"
               }
             ],
-            "description": "State",
+            "description": "State; left out: kept as stored; null or \"\": cleared",
             "title": "State"
           },
           "tracker": {
@@ -7106,7 +7112,7 @@
         "description": "One of the people the customer's tracker knows (Fetch members).",
         "properties": {
           "added": {
-            "description": "One of the customer's assignees already: ticked and locked",
+            "description": "One of the customer's assignees already, their name matched case aside (\"alice smith\" is \"Alice Smith\"): ticked and locked",
             "title": "Added",
             "type": "boolean"
           },
@@ -7137,7 +7143,7 @@
             "type": "integer"
           },
           "members": {
-            "description": "By name, case aside; empty: \"No members found\"",
+            "description": "By name, case aside, each person once (in the first spelling); empty: \"No members found\"",
             "items": {
               "$ref": "#/components/schemas/TrackerMember"
             },
@@ -11899,7 +11905,7 @@
     },
     "/api/settings/work-items/contacts/people": {
       "delete": {
-        "description": "Take the person out of the customer's list, and answer the lists:\nremoving the default assignee from the Assignees leaves no default. One\nthe list lacks changes nothing.",
+        "description": "Take the person out of the customer's list, every spelling of them\n(case aside), and answer the lists: removing the default assignee from\nthe Assignees leaves no default. One the list lacks changes nothing.",
         "operationId": "remove_person",
         "parameters": [
           {
@@ -11931,12 +11937,12 @@
             }
           },
           {
-            "description": "The person, as the list has them",
+            "description": "The person, in any letter case: every spelling of them goes",
             "in": "query",
             "name": "name",
             "required": true,
             "schema": {
-              "description": "The person, as the list has them",
+              "description": "The person, in any letter case: every spelling of them goes",
               "maxLength": 255,
               "minLength": 1,
               "title": "Name",
@@ -12104,7 +12110,7 @@
         ]
       },
       "put": {
-        "description": "Make the values the defaults of that tracker + type alone, and answer\nthem as saved: empty values are left out, and with none left the entry\ngoes. A column is not kept on Jira, nor a branch template on a tracker\nwithout branches.",
+        "description": "Change only the fields sent, of that tracker + type alone, and answer\nthe whole entry as saved: a field left out keeps what the file has, one\nsent as null or \"\" is cleared, and with no field left the entry goes. A\ncolumn sent for Jira, or a branch template for a tracker without\nbranches, is cleared.",
         "operationId": "save_form_defaults",
         "requestBody": {
           "content": {

@@ -67,6 +67,7 @@ function trackers(): Tracker[] {
       kind: "devops",
       board_column: true,
       branches: true,
+      status_is_column: false,
       types: [
         {
           type: "*",
@@ -96,6 +97,7 @@ function trackers(): Tracker[] {
       kind: "jira",
       board_column: false,
       branches: false,
+      status_is_column: true,
       types: [
         { type: "*", label: "All types", states: JIRA_STATES, columns: [], defaults: defaults() },
         {
